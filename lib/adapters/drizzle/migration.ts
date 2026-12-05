@@ -1,92 +1,70 @@
-import { FREEZE_TRIGGER_DDL } from "../../core/setup.js";
+// `createSchema()` declares every table, key, CHECK, FK, index, RLS flag and
+// policy, so `drizzle-kit generate` emits them. Drizzle cannot declare the
+// rest of what `setup()` creates; it goes in two custom migrations
+// (`drizzle-kit generate --custom`), one on each side of the schema:
+//
+// 1. `preMigrationSQL()`: the extensions the tables use (ltree columns, the
+//    bm25 and hnsw indexes). Must run before the tables are created.
+// 2. `postMigrationSQL()`: the frozen-version trigger, FORCE ROW LEVEL
+//    SECURITY, and fs_entries' fillfactor. Must run after.
+//
+// Both are idempotent.
 
-export interface MigrationOptions {
-  enableRLS?: boolean;
-  enableFullTextSearch?: boolean;
-  enableVectorSearch?: boolean;
-}
+import { FREEZE_TRIGGER_DDL, RLS_TABLES } from "../../core/setup.js";
+import type { SchemaOptions } from "./schema.js";
 
-const RLS_TABLES = [
-  "fs_version_roots",
-  "fs_versions",
-  "version_ancestors",
-  "fs_version_merges",
-  "fs_entries",
-  "fs_blobs",
-  "fs_blob_chunks",
-];
+/** The `createSchema()` options that change the custom migrations. Pass the
+ *  same values given to `createSchema()`. */
+export type MigrationOptions = Pick<
+  SchemaOptions,
+  "enableRLS" | "enableFullTextSearch" | "enableVectorSearch"
+>;
 
 /**
- * Returns SQL for a custom Drizzle migration covering what `createSchema()`
- * cannot express: extensions and RLS policies.
+ * Extensions the schema needs. Put it in a custom migration that sorts before
+ * the one creating the tables:
  *
- * The tables and indexes are handled by the Drizzle schema (`createSchema()`),
- * so `drizzle-kit generate` picks those up automatically. This function
- * produces the SQL for everything else.
- *
- * @example
- * ```ts
- * import { generateMigrationSQL } from "bash-gres/drizzle";
- * console.log(generateMigrationSQL());
- * // Paste into a custom migration: drizzle-kit generate --custom
+ * ```sh
+ * npx drizzle-kit generate --custom --name=bash-gres-pre
+ * # paste preMigrationSQL() into it, then:
+ * npx drizzle-kit generate
+ * npx drizzle-kit generate --custom --name=bash-gres-post
+ * # paste postMigrationSQL() into it
  * ```
  */
-export function generateMigrationSQL(options: MigrationOptions = {}): string {
-  const {
-    enableRLS = true,
-    enableFullTextSearch = true,
-    enableVectorSearch = false,
-  } = options;
-
-  const parts: string[] = [];
-
-  parts.push("CREATE EXTENSION IF NOT EXISTS ltree;");
-
+export function preMigrationSQL(options: MigrationOptions = {}): string {
+  const { enableFullTextSearch = true, enableVectorSearch = false } = options;
+  const parts = ["CREATE EXTENSION IF NOT EXISTS ltree;"];
   if (enableFullTextSearch) {
     parts.push("CREATE EXTENSION IF NOT EXISTS pg_textsearch;");
   }
+  if (enableVectorSearch) parts.push("CREATE EXTENSION IF NOT EXISTS vector;");
+  return parts.join("\n");
+}
 
-  if (enableVectorSearch) {
-    parts.push("CREATE EXTENSION IF NOT EXISTS vector;");
-  }
-
-  // Frozen versions refuse content writes (trigger on fs_versions).
-  parts.push(FREEZE_TRIGGER_DDL.trim());
-
-  // createSchema() declares no foreign keys, so the chunk-cleanup cascade
-  // (fs_blob_chunks rows die with their blob) rides the custom migration.
-  parts.push(`
-DO $$ BEGIN
-  ALTER TABLE fs_blob_chunks
-    ADD CONSTRAINT fs_blob_chunks_blob_fkey
-    FOREIGN KEY (workspace_id, blob_hash)
-    REFERENCES fs_blobs(workspace_id, hash) ON DELETE CASCADE;
-EXCEPTION WHEN duplicate_object THEN
-  NULL;
-END $$;`);
-
+/**
+ * What `setup()` adds to the tables and Drizzle cannot declare. Put it in a
+ * custom migration that sorts after the one creating the tables.
+ *
+ * - The `fs_versions_frozen_guard` trigger: frozen versions refuse content
+ *   writes.
+ * - FORCE ROW LEVEL SECURITY: the `workspace_isolation` policy applies to
+ *   the table owner too (`createSchema()` only enables RLS).
+ * - `fillfactor = 100` on fs_entries, as `setup()` creates the table.
+ */
+export function postMigrationSQL(options: MigrationOptions = {}): string {
+  const { enableRLS = true, enableVectorSearch = false } = options;
+  const parts = [
+    FREEZE_TRIGGER_DDL.trim(),
+    "ALTER TABLE fs_entries SET (fillfactor = 100);",
+  ];
   if (enableRLS) {
-    // fs_chunk_embeddings only exists when vector search is on.
     const tables = enableVectorSearch
       ? [...RLS_TABLES, "fs_chunk_embeddings"]
       : RLS_TABLES;
     for (const table of tables) {
-      parts.push(`
-ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;
-ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;
-
-DO $$ BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE tablename = '${table}' AND policyname = 'workspace_isolation'
-    ) THEN
-        CREATE POLICY workspace_isolation ON ${table} FOR ALL
-            USING (workspace_id = current_setting('app.workspace_id', true))
-            WITH CHECK (workspace_id = current_setting('app.workspace_id', true));
-    END IF;
-END $$;`);
+      parts.push(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;`);
     }
   }
-
-  return parts.join("\n");
+  return parts.join("\n\n");
 }

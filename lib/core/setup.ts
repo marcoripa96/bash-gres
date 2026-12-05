@@ -244,6 +244,18 @@ CREATE INDEX IF NOT EXISTS idx_fs_blob_chunks_content_bm25
   WITH (text_config = 'english');
 `;
 
+/** Tables that get RLS and the `workspace_isolation` policy. The vector-search
+ *  table `fs_chunk_embeddings` is added separately, only when it exists. */
+export const RLS_TABLES = [
+  "fs_version_roots",
+  "fs_versions",
+  "version_ancestors",
+  "fs_version_merges",
+  "fs_entries",
+  "fs_blobs",
+  "fs_blob_chunks",
+] as const;
+
 function rlsDdl(table: string): string {
   return `
 ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;
@@ -343,7 +355,7 @@ export async function setup(
   }
 
   if (enableRLS) {
-    for (const table of ["fs_version_roots", "fs_versions", "version_ancestors", "fs_version_merges", "fs_entries", "fs_blobs", "fs_blob_chunks"]) {
+    for (const table of RLS_TABLES) {
       await ddl(client, rlsDdl(table));
     }
   }

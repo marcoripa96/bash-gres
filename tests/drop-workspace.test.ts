@@ -319,7 +319,7 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
   it("works with a Drizzle transaction through bash-gres/drizzle", async () => {
     const sql = createTestSql();
     try {
-      const db = drizzle(sql);
+      const db = drizzle({ client: sql });
       await populate(client, WS);
       await expect(
         db.transaction(async (tx) => {

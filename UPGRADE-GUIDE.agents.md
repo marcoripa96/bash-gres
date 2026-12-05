@@ -5,6 +5,87 @@ version and the target, oldest first.
 
 ---
 
+# 3.4 → next (unreleased)
+
+Breaking for `bash-gres/drizzle` only. Projects on `bash-gres/postgres` or
+`bash-gres/node-postgres` (runtime `setup()`) need no change.
+
+- The peer dependency is now `drizzle-orm >= 1.0.0-rc.6`. Drizzle v1 removed
+  `drizzle(client)`; build the db with `drizzle({ client })`.
+- `createSchema()` now declares everything `setup()` creates that Drizzle can
+  express: identity ids (were `bigserial`), the
+  `unique_workspace_version_root_path` UNIQUE constraint (was a unique index),
+  every CHECK, the `fs_versions` and `fs_blob_chunks` foreign keys, RLS and
+  the `workspace_isolation` policy (new option `enableRLS`, default `true`).
+- `generateMigrationSQL()` is removed. What Drizzle cannot declare is split
+  in two: `preMigrationSQL()` (extensions, runs before the tables) and
+  `postMigrationSQL()` (freeze trigger, `fillfactor`, FORCE ROW LEVEL
+  SECURITY, runs after).
+
+## Step 0 — REQUIRED: find how the database was created
+
+Ask the user, or check the migration history:
+
+- **Through drizzle-kit** (`createSchema()` in the drizzle-kit schema plus a
+  custom migration pasted from `generateMigrationSQL()`): do Steps 1–4.
+- **By `setup()`**, with `createSchema()` used only for query typing: do
+  Step 1 only. The database already has the 4.0 shape.
+
+## Step 1 — upgrade drizzle
+
+```sh
+npm install drizzle-orm@^1.0.0-rc.6 && npm install -D drizzle-kit@^1.0.0-rc.6
+npx drizzle-kit up   # upgrade existing snapshots to the v1 format
+```
+
+Replace every `drizzle(client)` / `drizzle(client, config)` with
+`drizzle({ client, ...config })`. If the project passed `schema` to
+`drizzle()`, follow Drizzle's v1 relational-queries migration.
+
+## Step 2 — generate, then edit, the schema migration
+
+Pass `createSchema()` the options the old `generateMigrationSQL()` used
+(add `enableRLS: false` if it was called with `enableRLS: false`), then
+`npx drizzle-kit generate`. Before applying it, edit the generated file:
+
+1. **Delete** `ALTER TABLE "fs_blob_chunks" ADD CONSTRAINT
+   "fs_blob_chunks_blob_fkey" ...` and every `CREATE POLICY
+   "workspace_isolation" ...`: the old custom migration already created
+   them, and the statements fail on duplicates.
+2. **Change** the last argument of both `SELECT setval(...)` lines (after
+   the identity conversion of `fs_version_roots.id` and `fs_versions.id`)
+   from `false` to `true`. drizzle-kit emits `setval(seq, MAX(id), false)`,
+   which makes the next insert reuse the highest existing id and fail with
+   a duplicate key.
+
+Leave the rest: the `ENABLE ROW LEVEL SECURITY` lines are no-ops on tables
+that have it, and the new CHECKs and `fs_versions` FKs validate existing rows
+(rows written by bash-gres satisfy them).
+
+## Step 3 — add the post migration
+
+```sh
+npx drizzle-kit generate --custom --name=bash-gres-post
+```
+
+Paste `postMigrationSQL(options)` (same options as `createSchema()`). The
+trigger and FORCE RLS already exist from the old custom migration; the SQL
+is idempotent, and it adds `fillfactor = 100` on `fs_entries`.
+
+The extensions already exist in an upgraded database, so it needs no pre
+migration.
+
+## Step 4 — verify
+
+Apply the migrations to a copy of production, then create a scratch
+workspace through the app (`await new PgFileSystem({ db, workspaceId:
+"upgrade-check" }).init()`, then `dropWorkspace(db, "upgrade-check")`). It
+inserts into both identity tables, so it fails if a sequence restarted
+below the existing ids. A database upgraded this way has
+the same schema as one created by `setup()`.
+
+---
+
 # 3.3 → 3.4
 
 Additive: no schema change, no migration, no change to any option default.

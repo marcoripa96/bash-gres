@@ -232,7 +232,7 @@ describe.each(TEST_ADAPTERS)("freeze, materialize, history [%s]", (_name, factor
     it("works on a handle built from a Drizzle transaction", async () => {
       const sql = createTestSql();
       try {
-        const db = drizzle(sql);
+        const db = drizzle({ client: sql });
         const { main } = await artifactRoot();
         await main.writeFile("/app.jsx", "v0");
         await main.freeze();

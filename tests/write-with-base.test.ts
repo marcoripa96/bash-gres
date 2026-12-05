@@ -554,7 +554,7 @@ describe.each(TEST_ADAPTERS)("writeFileWithBase [%s]", (_name, factory) => {
 
 describe("writeFileWithBase in a Drizzle transaction", () => {
   const sql = createTestSql();
-  const db = drizzle(sql);
+  const db = drizzle({ client: sql });
   const plain = createDrizzleClient(db);
 
   beforeAll(async () => {

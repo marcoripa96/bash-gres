@@ -13,7 +13,7 @@ const WORKSPACE_ID = "drizzle-adapter-test";
 
 describe("drizzle adapter", () => {
   const sql = postgresLib(TEST_DB_URL, { onnotice: () => {} });
-  const db = drizzle(sql);
+  const db = drizzle({ client: sql });
   const client = createDrizzleClient(db);
 
   beforeAll(async () => {

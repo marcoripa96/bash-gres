@@ -9,7 +9,7 @@ import type { SqlClient } from "../lib/core/types.js";
 // Re-export for convenience
 export type { SqlClient };
 
-const TEST_DB_URL =
+export const TEST_DB_URL =
   process.env["TEST_DATABASE_URL"] ??
   "postgres://postgres:postgres@localhost:5433/bashgres_test";
 
@@ -36,7 +36,7 @@ function createPreparedPostgresTestClient(): TestClient {
 
 function createDrizzleTestClient(): TestClient {
   const sql = postgres(TEST_DB_URL, { onnotice: () => {} });
-  const db = drizzle(sql);
+  const db = drizzle({ client: sql });
   const client = createDrizzleClient(db);
   return { client, teardown: () => sql.end() };
 }

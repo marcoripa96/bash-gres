@@ -268,7 +268,7 @@ describe.each(TEST_ADAPTERS)("collectOrphanBlobs [%s]", (_name, factory) => {
 
 describe("collectOrphanBlobs in a caller's transaction", () => {
   const sql = createTestSql();
-  const db = drizzle(sql);
+  const db = drizzle({ client: sql });
   const plain = createDrizzleClient(db);
 
   beforeAll(async () => {

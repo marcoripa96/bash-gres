@@ -62,7 +62,7 @@ async function makeNodePgAdapter(): Promise<AdapterHandle> {
 
 async function makeDrizzleAdapter(): Promise<AdapterHandle> {
   const sql = postgresLib(TEST_DB_URL, { onnotice: () => {} });
-  const db = drizzle(sql);
+  const db = drizzle({ client: sql });
   return {
     name: "drizzle",
     client: createDrizzleClient(db),

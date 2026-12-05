@@ -43,8 +43,8 @@ Record the answers; several later steps branch on them.
 npm install bash-gres just-bash
 
 # plus exactly one driver stack:
-npm install drizzle-orm postgres      # Path A (Drizzle over postgres.js)
-npm install drizzle-orm pg           # Path A (Drizzle over node-postgres)
+npm install drizzle-orm@^1.0.0-rc.6 postgres   # Path A (Drizzle over postgres.js)
+npm install drizzle-orm@^1.0.0-rc.6 pg         # Path A (Drizzle over node-postgres)
 npm install postgres                  # Path B (postgres.js)
 npm install pg                        # Path B (node-postgres)
 ```
@@ -53,7 +53,7 @@ Subpath exports — always import from the adapter matching the user's answer:
 
 ```
 bash-gres                 core types (MountSpec, VersionDiffEntry, FsStat, ...)
-bash-gres/drizzle         createDrizzleClient, createSchema, generateMigrationSQL, PgFileSystem
+bash-gres/drizzle         createDrizzleClient, createSchema, preMigrationSQL, postMigrationSQL, PgFileSystem
 bash-gres/postgres        postgres.js adapter (setup, PgFileSystem, createPostgresClient)
 bash-gres/node-postgres   pg adapter (setup, PgFileSystem, createNodePgClient)
 ```
@@ -103,56 +103,66 @@ migration pipeline in two parts:
 
 ### A.1 — Expose the tables to drizzle-kit
 
-Create a schema module that calls `createSchema()` and re-exports the five
-tables, then include it in the drizzle-kit `schema` config:
+Create a schema module that calls `createSchema()` and re-exports every table,
+then include it in the drizzle-kit `schema` config:
 
 ```ts
 // e.g. packages/database/src/schema/fs.ts
 import { createSchema } from "bash-gres/drizzle"
 
 // Options MUST match the user's Step-0 answers, and MUST stay identical
-// to the generateMigrationSQL options in A.2.
-const bashGres = createSchema({
+// to the preMigrationSQL/postMigrationSQL options in A.2.
+export const {
+  fsVersionRoots,
+  fsVersions,
+  versionAncestors,
+  fsVersionMerges,
+  fsBlobs,
+  fsEntries,
+  fsBlobChunks,
+  // fsChunkEmbeddings,          // only with enableVectorSearch: true
+} = createSchema({
+  enableRLS: true,
   enableFullTextSearch: false,
   enableVectorSearch: false,
   // embeddingDimensions: 1536,   // only with enableVectorSearch: true
 })
-
-export const fsVersionRoots = bashGres.fsVersionRoots
-export const fsVersions = bashGres.fsVersions
-export const versionAncestors = bashGres.versionAncestors
-export const fsBlobs = bashGres.fsBlobs
-export const fsEntries = bashGres.fsEntries
 ```
 
-Run `drizzle-kit generate` so the tables and indexes land in a normal migration.
+`createSchema()` declares everything `setup()` creates that Drizzle can
+express: columns, keys, CHECKs, foreign keys, indexes, RLS and the
+`workspace_isolation` policy on every table. `drizzle-kit generate` emits all
+of it.
 
-### A.2 — Hand-commit the bootstrap SQL createSchema() cannot express
+### A.2 — Two custom migrations around the generated one
 
-`createSchema()` cannot emit `CREATE EXTENSION` or RLS policies. Generate them
-once with `generateMigrationSQL()` and paste the output into a committed SQL
-migration (keeping the generation script in the repo makes regeneration easy on
-upgrades):
+Drizzle cannot declare extensions, triggers, `FORCE ROW LEVEL SECURITY` or
+table storage options. bash-gres returns that SQL in two parts, which go into
+custom migrations on either side of the generated one:
+
+```sh
+npx drizzle-kit generate --custom --name=bash-gres-pre   # 1. paste preMigrationSQL()
+npx drizzle-kit generate                                 # 2. the tables (A.1)
+npx drizzle-kit generate --custom --name=bash-gres-post  # 3. paste postMigrationSQL()
+```
 
 ```ts
-import { generateMigrationSQL } from "bash-gres/drizzle"
+import { preMigrationSQL, postMigrationSQL } from "bash-gres/drizzle"
 
 // Options MUST be identical to createSchema() in A.1.
-console.log(generateMigrationSQL({
-  enableRLS: true,
-  enableFullTextSearch: false,
-  enableVectorSearch: false,
-}))
+const options = { enableRLS: true, enableFullTextSearch: false, enableVectorSearch: false }
+console.log(preMigrationSQL(options))   // CREATE EXTENSION ltree (+ pg_textsearch, vector)
+console.log(postMigrationSQL(options))  // freeze trigger, fillfactor, FORCE ROW LEVEL SECURITY
 ```
 
-The output contains `CREATE EXTENSION IF NOT EXISTS ltree;` plus
-`ENABLE/FORCE ROW LEVEL SECURITY` and a `workspace_isolation` policy keyed on
-`current_setting('app.workspace_id', true)` for every `fs_*` table. Commit it as
-a migration and note in a comment which options produced it, so it can be
-regenerated when bash-gres is upgraded.
+The pre migration must sort before the generated one (the tables use the
+`ltree` type and the `bm25`/`hnsw` index methods); the post migration must
+sort after it (it alters the tables). Both are idempotent. Note in each a
+comment with the options that produced it. The resulting database is the one
+`setup()` builds: `tests/drizzle-schema-parity.test.ts` checks this.
 
-> `CREATE EXTENSION` and concurrent-index DDL may need to run outside a
-> transaction depending on the project's migrator.
+> `CREATE EXTENSION` may need to run outside a transaction depending on the
+> project's migrator.
 
 ### A.3 — Construct the filesystem
 
@@ -162,7 +172,7 @@ import postgres from "postgres"
 import { PgFileSystem } from "bash-gres/drizzle"
 
 const client = postgres(process.env.DATABASE_URL!)
-const db = drizzle(client, { casing: "snake_case" })
+const db = drizzle({ client, casing: "snake_case" })
 
 const fs = new PgFileSystem({ db, workspaceId: "tenant:acme" })
 await fs.init()   // idempotent provisioning (INSERT ... ON CONFLICT DO NOTHING)
@@ -321,8 +331,8 @@ For per-entity version graphs inside one workspace, use versioned directories:
 
 - **Never mix Path A and Path B.** In a Drizzle project, calling `setup()`
   double-applies DDL and drifts from the migration history.
-- **`createSchema()` and `generateMigrationSQL()` options must be identical**,
-  and must be regenerated together on bash-gres upgrades.
+- **`createSchema()`, `preMigrationSQL()` and `postMigrationSQL()` options
+  must be identical**, and must be regenerated together on bash-gres upgrades.
 - **RLS depends on the adapter.** Policies key on
   `current_setting('app.workspace_id', true)`; the bash-gres adapters set that
   GUC via `SET LOCAL` in every transaction. If you query `fs_*` tables directly
