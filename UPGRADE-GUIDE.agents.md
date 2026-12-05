@@ -5,7 +5,7 @@ version and the target, oldest first.
 
 ---
 
-# 3.4 → next (unreleased)
+# 3.4 → 4.0
 
 Breaking for `bash-gres/drizzle` only. Projects on `bash-gres/postgres` or
 `bash-gres/node-postgres` (runtime `setup()`) need no change.
