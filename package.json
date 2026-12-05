@@ -1,6 +1,6 @@
 {
   "name": "bash-gres",
-  "version": "3.4.0",
+  "version": "4.0.0",
   "description": "PostgreSQL-backed virtual filesystem with bash command interface",
   "type": "module",
   "exports": {
@@ -59,7 +59,7 @@
   ],
   "license": "MIT",
   "peerDependencies": {
-    "drizzle-orm": ">=0.30.0",
+    "drizzle-orm": ">=1.0.0-rc.6",
     "just-bash": ">=2.0.0",
     "pg": ">=8.0.0",
     "postgres": ">=3.0.0"
@@ -82,7 +82,8 @@
     "@testcontainers/postgresql": "^10.0.0",
     "@types/node": "^25.5.2",
     "@types/pg": "^8.20.0",
-    "drizzle-orm": "^0.44.6",
+    "drizzle-kit": "^1.0.0-rc.6",
+    "drizzle-orm": "^1.0.0-rc.6",
     "just-bash": "^2.14.0",
     "pg": "^8.20.0",
     "postgres": "^3.4.8",

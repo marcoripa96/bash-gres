@@ -6,7 +6,7 @@ export type {
 } from "./schema.js";
 export { createDrizzleClient, dropWorkspace, PgFileSystem, setup } from "./adapter.js";
 export type { DrizzleDb, DrizzlePgFileSystemOptions } from "./adapter.js";
-export { generateMigrationSQL } from "./migration.js";
+export { preMigrationSQL, postMigrationSQL } from "./migration.js";
 export type { MigrationOptions } from "./migration.js";
 export {
   FsQuotaError,

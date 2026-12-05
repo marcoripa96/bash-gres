@@ -21,7 +21,7 @@ The core operates on a `SqlClient` interface (`query(text, params)` + `transacti
 
 Then pass the resulting `SqlClient` to `PgFileSystem({ db: client })` and `setup(client)`. Core has zero knowledge of any specific driver.
 
-The Drizzle adapter (`lib/adapters/drizzle/adapter.ts`) converts `$1, $2` positional params into Drizzle's `sql` tagged template.
+The Drizzle adapter (`lib/adapters/drizzle/adapter.ts`, drizzle-orm v1) turns the core's `$1, $2` text into one flat `sql.fromList` of `StringChunk`s and `sql.param` values; the split of each distinct text is cached (`parsedTexts`). Arrays go as a pg array literal: Bun SQL (checked on 1.4.5) sends a native array as `a,b` without braces for non-builtin types, so `$n::ltree[]`/`$n::lquery[]` fail with 22P02. Dates go as ISO strings.
 
 ### Bash integration
 
@@ -44,7 +44,7 @@ await bash.exec("echo hello > /file.txt");
 - `lib/core/search.ts`: BM25 full-text search via pg_textsearch, optional pgvector semantic/hybrid. Every signal ranks only the chunks of blobs the handle can see (`visible` CTE + `IN_SCOPE`), so cost follows the search scope. Keep `IN_SCOPE`'s `IS TRUE` (a hashed SubPlan filter: as a semi-join the ~1-row estimate for `visible` picks nested loops) and the `MATERIALIZED` fence on BM25 scoring (otherwise `score > 0` can run in the chunk scan ahead of the scope test)
 - `lib/core/mounts.ts`: `mount` allow-list (default-deny scoping to subtrees of one workspace). Sibling to `exclude.ts`: `compileMounts` + `mountVisible`/`mountWritable` (JS guards) + `mountWhereSql` (threaded into every listing/walk/glob/search query via `buildMountClause`). Roots are grouped by depth, so cost scales with distinct root depths, not mount count: one `subpath(path, 0, k)::text IN (SELECT unnest($n::text[]))` per depth plus one for the roots' strict ancestors. Keep the `IN (SELECT unnest(...))` form: it plans as a hashed SubPlan even under a generic plan, where `= ANY($n)` scans the array per row
 - `lib/adapters/drizzle/adapter.ts`: converts Drizzle `db` into `SqlClient` (`DrizzleDb` interface, `createDrizzleClient`)
-- `lib/adapters/drizzle/schema.ts`: Drizzle `pgTable` with all indexes (GiST, BM25, partial)
+- `lib/adapters/drizzle/schema.ts`: `createSchema()` mirrors `setup()`'s DDL exactly (identity ids, CHECKs, FKs, indexes, RLS via `pgTable.withRLS` + `pgPolicy`, constraint names match the names Postgres gives `setup()`'s inline constraints). What Drizzle cannot declare is in `migration.ts`: `preMigrationSQL()` (extensions, before the tables) and `postMigrationSQL()` (freeze trigger, fillfactor, FORCE RLS, after). `tests/drizzle-schema-parity.test.ts` builds both databases and compares catalogs: change `setup()`'s DDL and `createSchema()` together
 - `lib/adapters/node-postgres/index.ts`: wraps `pg.Pool` into `SqlClient` (structural `NodePgPool` interface)
 - `lib/adapters/postgres/index.ts`: wraps `postgres.Sql` into `SqlClient`
 

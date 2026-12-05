@@ -1,4 +1,5 @@
-import { sql } from "drizzle-orm";
+import { sql, StringChunk } from "drizzle-orm";
+import type { SQL, SQLChunk, SQLWrapper } from "drizzle-orm";
 import type {
   SqlClient,
   QueryResult,
@@ -14,18 +15,13 @@ import { setup as coreSetup } from "../../core/setup.js";
 import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
 
 /**
- * Structural interface for any Drizzle PG database or transaction.
- * Matches PgDatabase / PgTransaction without importing their
- * higher-kinded type parameters.
+ * Structural interface for any Drizzle PG database or transaction: the two
+ * methods the adapter calls. Matches PgDatabase / PgTransaction without
+ * importing their higher-kinded type parameters.
  */
 export interface DrizzleDb {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  execute(query: any): PromiseLike<unknown>;
-  transaction<T>(
-    transaction: (tx: DrizzleDb) => Promise<T>,
-    config?: { isolationLevel?: string },
-  ): Promise<T>;
-  query?: unknown;
+  execute(query: SQLWrapper): PromiseLike<unknown>;
+  transaction<T>(transaction: (tx: DrizzleDb) => Promise<T>): Promise<T>;
 }
 
 // -- SQL builder --------------------------------------------------------------
@@ -56,34 +52,69 @@ function pgArrayLiteral(arr: unknown[]): string {
   );
 }
 
-function buildQuery(text: string, params: SqlParam[]) {
-  if (params.length === 0) return sql.raw(text);
+/** A query text split at its `$n` placeholders: `strings[i]` precedes
+ *  `params[slots[i] - 1]`, and the last string follows the last slot. */
+interface ParsedText {
+  strings: StringChunk[];
+  slots: number[];
+}
 
-  const parts = text.split(/(\$\d+)/);
-  const chunks: ReturnType<typeof sql.raw>[] = [];
+/**
+ * Parsed texts by query text. The core sends a bounded set of query shapes
+ * (texts vary with mount depth or batch width, not with values), so this
+ * stays small; the cap only guards against a caller generating texts.
+ */
+const parsedTexts = new Map<string, ParsedText>();
+const PARSED_TEXTS_MAX = 1000;
 
-  for (const part of parts) {
-    const match = part.match(/^\$(\d+)$/);
-    if (match) {
-      const idx = parseInt(match[1], 10) - 1;
-      if (idx >= 0 && idx < params.length) {
-        const value = params[idx];
-        if (Array.isArray(value)) {
-          chunks.push(sql`${pgArrayLiteral(value)}`);
-        } else if (value instanceof Date) {
-          chunks.push(sql`${value.toISOString()}`);
-        } else {
-          chunks.push(sql`${value}`);
-        }
-      } else {
-        chunks.push(sql.raw(part));
-      }
-    } else if (part) {
-      chunks.push(sql.raw(part));
-    }
+function parseText(text: string): ParsedText {
+  const cached = parsedTexts.get(text);
+  if (cached) return cached;
+  const strings: StringChunk[] = [];
+  const slots: number[] = [];
+  const placeholder = /\$(\d+)/g;
+  let last = 0;
+  for (let m = placeholder.exec(text); m !== null; m = placeholder.exec(text)) {
+    strings.push(new StringChunk(text.slice(last, m.index)));
+    slots.push(parseInt(m[1], 10));
+    last = m.index + m[0].length;
   }
+  strings.push(new StringChunk(text.slice(last)));
+  const parsed = { strings, slots };
+  if (parsedTexts.size >= PARSED_TEXTS_MAX) parsedTexts.clear();
+  parsedTexts.set(text, parsed);
+  return parsed;
+}
 
-  return sql.join(chunks, sql.raw(""));
+function toDriverValue(value: SqlParam): unknown {
+  // Arrays go as a pg array literal. Bun SQL (drizzle-orm/bun-sql, checked on
+  // Bun 1.4.5) encodes a JS array as `a,b` without braces for types it does
+  // not know, so the core's `$n::ltree[]` / `$n::lquery[]` casts fail with
+  // 22P02 "malformed array literal"; the literal works on every driver.
+  if (Array.isArray(value)) return pgArrayLiteral(value);
+  if (value instanceof Date) return value.toISOString();
+  return value;
+}
+
+/**
+ * One flat SQL object: the text's literal pieces as `StringChunk`s and each
+ * `$n` as a bound `sql.param`, so drizzle renders it back to `$1..$k` in a
+ * single pass and hands every value to the driver as one parameter.
+ */
+function buildQuery(text: string, params: SqlParam[]): SQL {
+  if (params.length === 0) return sql.raw(text);
+  const { strings, slots } = parseText(text);
+  const chunks: SQLChunk[] = [strings[0]];
+  for (let i = 0; i < slots.length; i++) {
+    const idx = slots[i] - 1;
+    chunks.push(
+      idx >= 0 && idx < params.length
+        ? sql.param(toDriverValue(params[idx]))
+        : new StringChunk(`$${slots[i]}`),
+      strings[i + 1],
+    );
+  }
+  return sql.fromList(chunks);
 }
 
 // -- Result normalization -----------------------------------------------------
@@ -178,7 +209,7 @@ function wrapError(e: unknown): Error {
  * import { drizzle } from "drizzle-orm/postgres-js";
  * import { createDrizzleClient } from "bash-gres/drizzle";
  *
- * const db = drizzle(sql);
+ * const db = drizzle({ client: sql });
  * const client = createDrizzleClient(db);
  * ```
  */
@@ -213,7 +244,7 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
  * import { drizzle } from "drizzle-orm/postgres-js";
  * import { setup } from "bash-gres/drizzle";
  *
- * const db = drizzle(sql);
+ * const db = drizzle({ client: sql });
  * await setup(db);
  * ```
  */
@@ -260,7 +291,7 @@ export type DrizzlePgFileSystemOptions = Omit<PgFileSystemOptions, "db"> & {
  * import { drizzle } from "drizzle-orm/postgres-js";
  * import { PgFileSystem } from "bash-gres/drizzle";
  *
- * const db = drizzle(sql);
+ * const db = drizzle({ client: sql });
  * const fs = new PgFileSystem({ db, workspaceId: "ws-1" });
  * ```
  */

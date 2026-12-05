@@ -22,7 +22,7 @@ interface BunSqlModule {
   SQL: new (url: string, options: { max: number }) => { close(): Promise<void> };
 }
 interface BunDrizzleModule {
-  drizzle: (client: unknown) => DrizzleDb;
+  drizzle: (config: { client: unknown }) => DrizzleDb;
 }
 
 /**
@@ -42,7 +42,7 @@ export async function connect(
     const { SQL } = (await import(bunSpecifier)) as BunSqlModule;
     const { drizzle } = (await import(drizzleSpecifier)) as BunDrizzleModule;
     const sql = new SQL(url.href, { max: pool });
-    return { client: createDrizzleClient(drizzle(sql)), close: () => sql.close() };
+    return { client: createDrizzleClient(drizzle({ client: sql })), close: () => sql.close() };
   }
   const sql = postgresLib(url.href, { onnotice: () => {}, max: pool });
   return {

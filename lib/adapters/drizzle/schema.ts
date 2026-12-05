@@ -1,17 +1,21 @@
 import {
   pgTable,
+  pgPolicy,
   bigint,
-  bigserial,
   text,
   integer,
   timestamp,
   customType,
+  check,
+  foreignKey,
+  unique,
   uniqueIndex,
   index,
   primaryKey,
   vector,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import type { PgPolicy } from "drizzle-orm/pg-core";
 
 export const ltreeType = customType<{ data: string }>({
   dataType() {
@@ -26,6 +30,9 @@ const byteaType = customType<{ data: Uint8Array }>({
 });
 
 export interface SchemaOptions {
+  /** Row-level security on every table, with the `workspace_isolation`
+   *  policy `setup()` creates. Default true, as in `setup()`. */
+  enableRLS?: boolean;
   enableFullTextSearch?: boolean;
   enableVectorSearch?: boolean;
   embeddingDimensions?: number;
@@ -47,11 +54,38 @@ export interface BashGresSchemaWithVector extends BashGresSchema {
   fsChunkEmbeddings: ReturnType<typeof buildChunkEmbeddings>;
 }
 
-function buildVersionRoots() {
-  return pgTable(
+/** `pgTable`, or `pgTable.withRLS` when RLS is on (the default). */
+function pgTableFor(options: SchemaOptions): typeof pgTable.withRLS {
+  return options.enableRLS === false ? pgTable : pgTable.withRLS;
+}
+
+/** The policy `setup()` creates on every table: a handle reads and writes
+ *  only the rows of the workspace its transaction set in `app.workspace_id`. */
+function workspacePolicies(options: SchemaOptions): PgPolicy[] {
+  if (options.enableRLS === false) return [];
+  const own = sql`workspace_id = current_setting('app.workspace_id', true)`;
+  return [
+    pgPolicy("workspace_isolation", { for: "all", using: own, withCheck: own }),
+  ];
+}
+
+/** `setup()` declares `workspace_id ... CHECK (length(workspace_id) > 0)`
+ *  inline; Postgres names it `<table>_workspace_id_check`. */
+function workspaceIdCheck(tableName: string) {
+  return check(`${tableName}_workspace_id_check`, sql`length(workspace_id) > 0`);
+}
+
+// Every table mirrors its `setup()` DDL (lib/core/setup.ts): same columns,
+// keys, CHECKs, FKs, indexes and constraint names, so `drizzle-kit generate`
+// builds the database `setup()` would. What drizzle cannot declare (the
+// extensions, FORCE ROW LEVEL SECURITY, the freeze trigger, fs_entries'
+// fillfactor) is in `preMigrationSQL()` / `postMigrationSQL()` (migration.ts).
+
+function buildVersionRoots(options: SchemaOptions) {
+  return pgTableFor(options)(
     "fs_version_roots",
     {
-      id: bigserial({ mode: "number" }).primaryKey(),
+      id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
       workspaceId: text("workspace_id").notNull(),
       path: ltreeType("path").notNull(),
       createdAt: timestamp("created_at", { withTimezone: true })
@@ -59,7 +93,8 @@ function buildVersionRoots() {
         .defaultNow(),
     },
     (table) => [
-      uniqueIndex("unique_workspace_version_root_path").on(
+      workspaceIdCheck("fs_version_roots"),
+      unique("unique_workspace_version_root_path").on(
         table.workspaceId,
         table.path,
       ),
@@ -67,15 +102,19 @@ function buildVersionRoots() {
         "gist",
         sql`${table.path} gist_ltree_ops(siglen=124)`,
       ),
+      ...workspacePolicies(options),
     ],
   );
 }
 
-function buildVersions() {
-  return pgTable(
+function buildVersions(
+  options: SchemaOptions,
+  versionRoots: ReturnType<typeof buildVersionRoots>,
+) {
+  return pgTableFor(options)(
     "fs_versions",
     {
-      id: bigserial({ mode: "number" }).primaryKey(),
+      id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
       workspaceId: text("workspace_id").notNull(),
       versionRootId: bigint("version_root_id", { mode: "number" }),
       label: text().notNull(),
@@ -90,6 +129,18 @@ function buildVersions() {
       frozenAt: timestamp("frozen_at", { withTimezone: true }),
     },
     (table) => [
+      workspaceIdCheck("fs_versions"),
+      check("fs_versions_label_check", sql`length(label) > 0`),
+      foreignKey({
+        name: "fs_versions_version_root_id_fkey",
+        columns: [table.versionRootId],
+        foreignColumns: [versionRoots.id],
+      }).onDelete("restrict"),
+      foreignKey({
+        name: "fs_versions_parent_version_id_fkey",
+        columns: [table.parentVersionId],
+        foreignColumns: [table.id],
+      }).onDelete("restrict"),
       uniqueIndex("unique_workspace_version_root_label")
         .on(table.workspaceId, table.versionRootId, table.label)
         .where(sql`${table.versionRootId} IS NOT NULL AND ${table.deletedAt} IS NULL`),
@@ -98,12 +149,13 @@ function buildVersions() {
         table.versionRootId,
         table.parentVersionId,
       ),
+      ...workspacePolicies(options),
     ],
   );
 }
 
-function buildAncestors() {
-  return pgTable(
+function buildAncestors(options: SchemaOptions) {
+  return pgTableFor(options)(
     "version_ancestors",
     {
       workspaceId: text("workspace_id").notNull(),
@@ -115,6 +167,7 @@ function buildAncestors() {
       primaryKey({
         columns: [table.workspaceId, table.descendantId, table.ancestorId],
       }),
+      check("version_ancestors_depth_check", sql`depth >= 0`),
       index("idx_version_ancestors_depth_cover").on(
         table.workspaceId,
         table.descendantId,
@@ -125,12 +178,13 @@ function buildAncestors() {
         table.workspaceId,
         table.ancestorId,
       ),
+      ...workspacePolicies(options),
     ],
   );
 }
 
-function buildVersionMerges() {
-  return pgTable(
+function buildVersionMerges(options: SchemaOptions) {
+  return pgTableFor(options)(
     "fs_version_merges",
     {
       workspaceId: text("workspace_id").notNull(),
@@ -144,16 +198,18 @@ function buildVersionMerges() {
       primaryKey({
         columns: [table.workspaceId, table.versionId, table.sourceId],
       }),
+      workspaceIdCheck("fs_version_merges"),
       index("idx_fs_version_merges_source").on(
         table.workspaceId,
         table.sourceId,
       ),
+      ...workspacePolicies(options),
     ],
   );
 }
 
-function buildBlobs() {
-  return pgTable(
+function buildBlobs(options: SchemaOptions) {
+  return pgTableFor(options)(
     "fs_blobs",
     {
       workspaceId: text("workspace_id").notNull(),
@@ -165,17 +221,23 @@ function buildBlobs() {
         .notNull()
         .defaultNow(),
     },
-    (table) => [primaryKey({ columns: [table.workspaceId, table.hash] })],
+    (table) => [
+      primaryKey({ columns: [table.workspaceId, table.hash] }),
+      workspaceIdCheck("fs_blobs"),
+      ...workspacePolicies(options),
+    ],
   );
 }
 
 // Section-level slices of text blobs for chunk-granular search; content-
 // addressed like fs_blobs (see lib/core/setup.ts for the column semantics).
-// The FK to fs_blobs is declared in the core DDL only — this schema mirrors
-// tables for query typing, and no table here declares FKs.
-function buildBlobChunks(options: SchemaOptions) {
+// Chunk rows die with their blob (ON DELETE CASCADE).
+function buildBlobChunks(
+  options: SchemaOptions,
+  blobs: ReturnType<typeof buildBlobs>,
+) {
   const { enableFullTextSearch = true } = options;
-  return pgTable(
+  return pgTableFor(options)(
     "fs_blob_chunks",
     {
       workspaceId: text("workspace_id").notNull(),
@@ -190,29 +252,40 @@ function buildBlobChunks(options: SchemaOptions) {
         .notNull()
         .defaultNow(),
     },
-    (table) => {
-      const indexes: unknown[] = [
-        primaryKey({
-          columns: [table.workspaceId, table.blobHash, table.chunkIndex],
-        }),
-      ];
-      if (enableFullTextSearch) {
-        indexes.push(
-          index("idx_fs_blob_chunks_content_bm25")
-            .using("bm25", table.content)
-            .with({ text_config: "english" }),
-        );
-      }
-      return indexes as ReturnType<typeof index>[];
-    },
+    (table) => [
+      primaryKey({
+        columns: [table.workspaceId, table.blobHash, table.chunkIndex],
+      }),
+      workspaceIdCheck("fs_blob_chunks"),
+      check("fs_blob_chunks_chunk_index_check", sql`chunk_index >= 0`),
+      check("fs_blob_chunks_start_line_check", sql`start_line >= 1`),
+      // References two columns, so Postgres names setup()'s inline CHECK `<table>_check`.
+      check("fs_blob_chunks_check", sql`end_line >= start_line`),
+      foreignKey({
+        name: "fs_blob_chunks_blob_fkey",
+        columns: [table.workspaceId, table.blobHash],
+        foreignColumns: [blobs.workspaceId, blobs.hash],
+      }).onDelete("cascade"),
+      ...(enableFullTextSearch
+        ? [
+            index("idx_fs_blob_chunks_content_bm25")
+              .using("bm25", table.content)
+              .with({ text_config: "english" }),
+          ]
+        : []),
+      ...workspacePolicies(options),
+    ],
   );
 }
 
 // Per-content embedding cache for chunk-level semantic search. Deliberately
 // no FK to fs_blob_chunks — the cache outlives its chunk rows (see
 // lib/core/setup.ts for the semantics).
-function buildChunkEmbeddings(embeddingDimensions: number) {
-  return pgTable(
+function buildChunkEmbeddings(
+  options: SchemaOptions,
+  embeddingDimensions: number,
+) {
+  return pgTableFor(options)(
     "fs_chunk_embeddings",
     {
       workspaceId: text("workspace_id").notNull(),
@@ -226,16 +299,17 @@ function buildChunkEmbeddings(embeddingDimensions: number) {
     },
     (table) => [
       primaryKey({ columns: [table.workspaceId, table.contentHash] }),
-      index("idx_fs_chunk_embeddings_hnsw").using(
-        "hnsw",
-        table.embedding.op("vector_cosine_ops"),
-      ),
+      workspaceIdCheck("fs_chunk_embeddings"),
+      index("idx_fs_chunk_embeddings_hnsw")
+        .using("hnsw", table.embedding.op("vector_cosine_ops"))
+        .with({ m: 16, ef_construction: 64 }),
+      ...workspacePolicies(options),
     ],
   );
 }
 
-function buildEntries() {
-  return pgTable(
+function buildEntries(options: SchemaOptions) {
+  return pgTableFor(options)(
     "fs_entries",
     {
       workspaceId: text("workspace_id").notNull(),
@@ -255,6 +329,16 @@ function buildEntries() {
       primaryKey({
         columns: [table.workspaceId, table.versionId, table.path],
       }),
+      workspaceIdCheck("fs_entries"),
+      check(
+        "fs_entries_node_type_check",
+        sql`node_type IN ('file', 'directory', 'symlink', 'tombstone')`,
+      ),
+      check(
+        "fs_entries_symlink_target_check",
+        sql`symlink_target IS NULL OR length(symlink_target) <= 4096`,
+      ),
+      check("fs_entries_mode_check", sql`mode >= 0 AND mode <= 4095`),
       index("idx_fs_entries_path_version").on(
         table.workspaceId,
         table.path,
@@ -267,6 +351,7 @@ function buildEntries() {
       index("idx_fs_entries_blob_hash")
         .on(table.workspaceId, table.blobHash)
         .where(sql`${table.blobHash} IS NOT NULL`),
+      ...workspacePolicies(options),
     ],
   );
 }
@@ -286,17 +371,22 @@ export function createSchema(
     );
   }
 
+  const fsVersionRoots = buildVersionRoots(options);
+  const fsBlobs = buildBlobs(options);
   const base = {
-    fsVersionRoots: buildVersionRoots(),
-    fsVersions: buildVersions(),
-    versionAncestors: buildAncestors(),
-    fsVersionMerges: buildVersionMerges(),
-    fsBlobs: buildBlobs(),
-    fsEntries: buildEntries(),
-    fsBlobChunks: buildBlobChunks(options),
+    fsVersionRoots,
+    fsVersions: buildVersions(options, fsVersionRoots),
+    versionAncestors: buildAncestors(options),
+    fsVersionMerges: buildVersionMerges(options),
+    fsBlobs,
+    fsEntries: buildEntries(options),
+    fsBlobChunks: buildBlobChunks(options, fsBlobs),
   };
   if (enableVectorSearch && embeddingDimensions) {
-    return { ...base, fsChunkEmbeddings: buildChunkEmbeddings(embeddingDimensions) };
+    return {
+      ...base,
+      fsChunkEmbeddings: buildChunkEmbeddings(options, embeddingDimensions),
+    };
   }
   return base;
 }

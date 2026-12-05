@@ -21,7 +21,7 @@ describe("createSchema drizzle typing", () => {
   });
 
   it("keeps fs_blobs usable in queries when vector search is off", async () => {
-    const db = drizzle(sql);
+    const db = drizzle({ client: sql });
     const schema = createSchema({
       enableFullTextSearch: false,
       enableVectorSearch: false,
