@@ -5,6 +5,33 @@ version and the target, oldest first.
 
 ---
 
+# 4.1 → 4.2
+
+Additive: no schema change, no migration, no change to any option default.
+
+- New `fs.readFiles(paths)`: `Promise.all(paths.map(readFile))` in a few
+  statements instead of one per file. Returns the contents in the order of
+  `paths`, each with `readFile`'s semantics (symlinks followed, `ENOENT`,
+  `EISDIR`, `ELOOP`, `E2BIG` past `maxReadSize`, binary decoded as UTF-8,
+  `/dev/null` empty, mounts and excludes). If any path fails, it throws the
+  error of the first failing path in `paths`. One statement covers up to
+  1000 paths and 16 MiB of content (the first file always fits), plus one
+  per symlink hop. Not one snapshot outside `fs.transaction()`.
+- New `fs.readFilesBuffer(paths)`: the same for `readFileBuffer`, returning
+  `Uint8Array[]` (bytes as stored, text encoded as UTF-8, no `maxReadSize`
+  check).
+- Optional adoption: code that loads many files with a sequential
+  `readFile` loop, or inside `fs.transaction()` (where concurrent reads are
+  not batched), can switch to `readFiles`. A cold load of a tree is
+  `walk(dir)` then `readFiles` of its file paths: two statements. Use
+  `walk`'s stats rather than a per-file `exists`/`stat`, which still cost a
+  query each.
+- `readFile` no longer fetches the content of files over `maxReadSize` when
+  concurrent calls are batched; they fail with `E2BIG` as before. No caller
+  change.
+
+---
+
 # 4.0 → 4.1
 
 Additive: no schema change, no migration, no change to any option default.
