@@ -5,7 +5,7 @@ version and the target, oldest first.
 
 ---
 
-# 4.0 → next (unreleased)
+# 4.0 → 4.1
 
 Additive: no schema change, no migration, no change to any option default.
 
