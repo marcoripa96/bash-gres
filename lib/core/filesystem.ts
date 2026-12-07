@@ -42,6 +42,14 @@ import {
   type BumpedRow,
 } from "./filesystem/internals/bump-version.js";
 import { Coalescer } from "./filesystem/internals/coalescer.js";
+import {
+  checkReadRow,
+  fetchReadRows,
+  rowBytes,
+  rowText,
+  symlinkLoopError,
+  UNBOUNDED,
+} from "./filesystem/internals/read-rows.js";
 import type {
   ChunkRow,
   EntryRow,
@@ -105,7 +113,16 @@ export class PgFileSystem extends FsWriteOpsBase {
       get historyRetention() {
         return self.historyRetention;
       },
+      get maxReadSize() {
+        return self.maxReadSize;
+      },
+      get maxSymlinkDepth() {
+        return self.maxSymlinkDepth;
+      },
       guardRead: (userPath) => self.guardRead(userPath),
+      isHiddenFromReads: (internalPath) => self.isHiddenFromReads(internalPath),
+      resolveLinkTargetPath: (linkPath, target) =>
+        self.resolveLinkTargetPath(linkPath, target),
       guardWrite: (userPath) => {
         const internal = self.guardWrite(userPath);
         self.guardExcludedWrite(internal, "open", userPath);
@@ -348,9 +365,8 @@ export class PgFileSystem extends FsWriteOpsBase {
   }
 
   /**
-   * Turn a fetched row into file content, with readFile's checks in order:
-   * missing/tombstone, symlink (followed from here, against `tx` when given),
-   * directory, `maxReadSize`.
+   * Turn a fetched row into file content, with readFile's checks in order
+   * (`checkReadRow`); a symlink is followed from here, against `tx` when given.
    */
   private async contentOfReadRow(
     row: FileReadRow | null,
@@ -359,94 +375,31 @@ export class PgFileSystem extends FsWriteOpsBase {
     maxDepth: number,
     tx?: SqlClient,
   ): Promise<string> {
-    if (!row || row.node_type === "tombstone") {
-      throw new FsError("ENOENT", "no such file or directory", userPath);
-    }
-    if (row.node_type === "symlink" && row.symlink_target) {
-      if (maxDepth <= 0) {
-        throw new FsError("ELOOP", "too many levels of symbolic links", userPath);
-      }
-      const target = this.resolveLinkTargetPath(internal, row.symlink_target);
-      return tx
-        ? this.internalReadFile(tx, target, userPath, maxDepth - 1)
-        : this.withReadOnlyWorkspace((t) =>
-            this.internalReadFile(t, target, userPath, maxDepth - 1),
-          );
-    }
-    if (row.node_type === "directory") {
-      throw new FsError(
-        "EISDIR",
-        "illegal operation on a directory, read",
-        userPath,
-      );
-    }
-
-    const size = Number(row.size_bytes);
-    if (this.maxReadSize !== undefined && size > this.maxReadSize) {
-      throw new FsError(
-        "E2BIG",
-        `file too large to read (${size} bytes, max ${this.maxReadSize}). Use readFileRange with { offset, limit } to read in chunks`,
-        userPath,
-      );
-    }
-
-    if (!row.blob_hash) return "";
-    if (row.blob_content !== null) return row.blob_content;
-    if (row.blob_binary_data !== null) {
-      return new TextDecoder().decode(row.blob_binary_data);
-    }
-    return "";
+    const step = checkReadRow(row, userPath, this.maxReadSize);
+    if ("file" in step) return rowText(step.file);
+    if (maxDepth <= 0) throw symlinkLoopError(userPath);
+    const target = this.resolveLinkTargetPath(internal, step.follow);
+    return tx
+      ? this.internalReadFile(tx, target, userPath, maxDepth - 1)
+      : this.withReadOnlyWorkspace((t) =>
+          this.internalReadFile(t, target, userPath, maxDepth - 1),
+        );
   }
 
   /**
-   * `fetchReadRow` for many paths in one round-trip, keyed by the requested
-   * internal path. Same shape as resolveEntries (DISTINCT ON over the
-   * MATERIALIZED path lookup) plus the blob join. Lone reads use
-   * `fetchReadRow` and its tighter plan (the coalescer routes them there).
+   * `fetchReadRow` for the coalescer's bursts, in one round-trip. Files over
+   * `maxReadSize` come back without content (readFile fails them unread).
+   * Lone reads use `fetchReadRow` and its tighter plan.
    */
   private async fetchReadRows(
     tx: SqlClient,
     internals: string[],
   ): Promise<Map<string, FileReadRow>> {
-    const out = new Map<string, FileReadRow>();
     const versionId = await this.getCurrentVersionId(tx);
-    const ltToInternal = new Map<string, string>();
-    for (const p of internals) {
-      ltToInternal.set(pathToLtree(p, this.workspaceId), p);
-    }
-    const r = await tx.query<FileReadRow>(
-      `WITH e AS MATERIALIZED (
-         SELECT workspace_id, version_id, path, blob_hash, node_type,
-                symlink_target, size_bytes
-         FROM fs_entries
-         WHERE workspace_id = $1 AND path = ANY($2::ltree[])
-       ),
-       picked AS (
-         SELECT DISTINCT ON (e.path)
-                e.path, e.blob_hash, e.node_type, e.symlink_target, e.size_bytes
-         FROM e
-         JOIN version_ancestors a
-           ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
-         WHERE a.descendant_id = $3
-         ORDER BY e.path, a.depth ASC
-       )
-       SELECT picked.path::text AS path,
-              picked.blob_hash,
-              picked.node_type,
-              picked.symlink_target,
-              picked.size_bytes,
-              b.content AS blob_content,
-              b.binary_data AS blob_binary_data
-       FROM picked
-       LEFT JOIN fs_blobs b
-         ON b.workspace_id = $1 AND b.hash = picked.blob_hash`,
-      [this.workspaceId, [...ltToInternal.keys()], versionId],
-    );
-    for (const row of r.rows) {
-      const internal = ltToInternal.get(row.path);
-      if (internal !== undefined) out.set(internal, row);
-    }
-    return out;
+    return fetchReadRows(tx, this.workspaceId, versionId, internals, {
+      maxShipSize: this.maxReadSize,
+      maxBytes: UNBOUNDED,
+    });
   }
 
   private async fetchReadRow(
@@ -1074,70 +1027,16 @@ export class PgFileSystem extends FsWriteOpsBase {
       throw new FsError("ENOENT", "no such file or directory", userPath);
     }
 
-    const versionId = await this.getCurrentVersionId(tx);
-    const lt = pathToLtree(internal, this.workspaceId);
-    // Same fused entry+blob lookup as internalReadFile, but returning binary
-    // data alongside text so readFileBuffer can avoid the separate getBlob.
-    const r = await tx.query<{
-      node_type: string;
-      symlink_target: string | null;
-      blob_hash: Uint8Array | null;
-      blob_content: string | null;
-      blob_binary_data: Uint8Array | null;
-    }>(
-      `WITH e AS MATERIALIZED (
-         SELECT workspace_id, version_id, path, blob_hash, node_type,
-                symlink_target, size_bytes
-         FROM fs_entries
-         WHERE workspace_id = $1 AND path = $2::ltree
-       ),
-       picked AS (
-         SELECT e.blob_hash, e.node_type, e.symlink_target
-         FROM e
-         JOIN version_ancestors a
-           ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
-         WHERE a.descendant_id = $3
-         ORDER BY a.depth ASC
-         LIMIT 1
-       )
-       SELECT picked.node_type,
-              picked.symlink_target,
-              picked.blob_hash,
-              b.content AS blob_content,
-              b.binary_data AS blob_binary_data
-       FROM picked
-       LEFT JOIN fs_blobs b
-         ON b.workspace_id = $1 AND b.hash = picked.blob_hash`,
-      [this.workspaceId, lt, versionId],
+    const row = await this.fetchReadRow(tx, internal);
+    const step = checkReadRow(row, userPath, undefined);
+    if ("file" in step) return rowBytes(step.file);
+    if (maxDepth <= 0) throw symlinkLoopError(userPath);
+    return this.internalReadFileBuffer(
+      tx,
+      this.resolveLinkTargetPath(internal, step.follow),
+      userPath,
+      maxDepth - 1,
     );
-
-    const row = r.rows[0];
-    if (!row || row.node_type === "tombstone") {
-      throw new FsError("ENOENT", "no such file or directory", userPath);
-    }
-    if (row.node_type === "symlink" && row.symlink_target) {
-      if (maxDepth <= 0) {
-        throw new FsError("ELOOP", "too many levels of symbolic links", userPath);
-      }
-      return this.internalReadFileBuffer(
-        tx,
-        this.resolveLinkTargetPath(internal, row.symlink_target),
-        userPath,
-        maxDepth - 1,
-      );
-    }
-    if (row.node_type === "directory") {
-      throw new FsError(
-        "EISDIR",
-        "illegal operation on a directory, read",
-        userPath,
-      );
-    }
-
-    if (!row.blob_hash) return new Uint8Array(0);
-    if (row.blob_binary_data !== null) return row.blob_binary_data;
-    if (row.blob_content !== null) return new TextEncoder().encode(row.blob_content);
-    return new Uint8Array(0);
   }
 
   async writeFile(
