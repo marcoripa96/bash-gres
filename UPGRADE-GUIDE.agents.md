@@ -5,6 +5,32 @@ version and the target, oldest first.
 
 ---
 
+# 4.0 → next (unreleased)
+
+Additive: no schema change, no migration, no change to any option default.
+
+- New `fs.writeFiles(files)`: writes many files in one transaction, every
+  file or none, with `writeFile`'s semantics per file (missing parents
+  created, a file or symlink at the path replaced, mode 0644; size and depth
+  limits, `maxFiles`, the byte quota, mounts and excludes checked for the
+  whole batch first). Returns `{ created, overwritten, directories }` (user
+  paths, sorted). Refuses the batch on a repeated path (`EINVAL`), a
+  directory target (`EISDIR`), a non-directory ancestor or a path that is
+  the parent of another in the batch (`ENOTDIR`). Its statement count does
+  not grow with the batch. New types `WriteFilesEntry`, `WriteFilesResult`
+  from the package root.
+- Optional adoption: code that writes many files with a `writeFile` loop
+  (seeding, imports, agent tool calls that emit several files) can switch to
+  `writeFiles`. Split batches past a few thousand files: the batch is held in
+  memory and the version row stays locked until it commits.
+- Fix, with `maxWorkspaceBytes` set: `merge()`, `appendFile()` and
+  `writeFileWithBase()` (its locked path) took the version row before the
+  quota lock, the reverse of `writeFile`, and could fail with a deadlock
+  error (40P01) when run concurrently with writes. They now take the quota
+  lock first. No caller change.
+
+---
+
 # 3.4 → 4.0
 
 Breaking for `bash-gres/drizzle` only. Projects on `bash-gres/postgres` or

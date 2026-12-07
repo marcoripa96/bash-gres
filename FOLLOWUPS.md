@@ -62,3 +62,19 @@ The current pattern compiler is a *subset* of gitignore. Items deferred:
 3. **Per-directory `.bashgresignore` files**. Like `.gitignore` per
    directory. Would need a runtime lookup at every readdir / walk, or a
    precomputed per-path exclusion set. Heavyweight; not requested.
+
+## Node count: cache across handles
+
+**Trigger.** `writeFiles` (`ops/write-files.ts`, `reserveNodes`) and
+`writeFile` (`validateNodeCount`) enforce `maxFiles` against a per-handle
+`cachedNodeCount`. A new `PgFileSystem` starts with no cache, so its first
+write that adds nodes runs `globalVisibleCount`: a COUNT over the visible
+tree (39 ms at 50k files on localhost, linear in workspace size).
+
+**Done.** One count per handle, then the cache is bumped within a headroom
+of 16 below `maxFiles`; a failed batch undoes its bump.
+
+**Next step.** Hosts that build a handle per request on large workspaces pay
+the count on every request. Keep the count per workspace + version (a
+counter row maintained by writes, or a short-lived shared cache keyed by
+version id and `last_write_at`), so a fresh handle can skip the COUNT.

@@ -453,6 +453,22 @@ export interface WriteFileWithBaseResult {
   content?: string | Uint8Array;
 }
 
+/** One file for `writeFiles()`. */
+export interface WriteFilesEntry {
+  path: string;
+  content: string | Uint8Array;
+}
+
+/** What `writeFiles()` did. Paths are user paths, sorted. */
+export interface WriteFilesResult {
+  /** Files that did not exist before. */
+  created: string[];
+  /** Files that existed and now hold the new content. */
+  overwritten: string[];
+  /** Missing parent directories created on the way. */
+  directories: string[];
+}
+
 export interface CollectOrphanBlobsOptions {
   /**
    * Only blobs whose `created_at` is older than this many milliseconds go.

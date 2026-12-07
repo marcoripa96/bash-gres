@@ -43,6 +43,7 @@ const TRACED_METHODS = [
   "readFileLines",
   "readFileChunks",
   "writeFile",
+  "writeFiles",
   "appendFile",
   "exists",
   "stat",

@@ -26,6 +26,21 @@ export interface InternalEntryShape {
 }
 
 /**
+ * Sort batch writes by path, in place. Batch writers apply entries in this
+ * order so two batches over the same paths take their row locks in the same
+ * order.
+ */
+export function sortByInternalPath<T extends { internalPath: string }>(
+  writes: T[],
+): T[] {
+  return writes.sort((a, b) =>
+    a.internalPath < b.internalPath ? -1
+    : a.internalPath > b.internalPath ? 1
+    : 0,
+  );
+}
+
+/**
  * Semantic equality for entry shapes. Compares `type`, `blob_hash`,
  * `symlink_target`, and `mode`. Ignores `mtime`, `size_bytes`, `created_at`.
  * `size_bytes` is derived from blob/symlink content; comparing it would be

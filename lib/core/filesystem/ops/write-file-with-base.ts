@@ -102,6 +102,9 @@ export const writeFileWithBase = op(async function writeFileWithBase<TFs>(
 
   return ctx.withWorkspace(async (tx) => {
     const versionId = await ctx.getCurrentVersionId(tx);
+    // The quota lock before the version row, in writeFile's order (the store
+    // below checks the quota with the version row locked).
+    await ctx.lockWorkspaceQuota(tx);
     if (!(await lockVersionAndAncestors(tx, ctx.workspaceId, versionId))) {
       throw ctx.forgetVersionError();
     }

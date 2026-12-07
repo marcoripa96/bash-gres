@@ -18,7 +18,9 @@ import {
   toPublicEntryShape,
   type BlobColumns,
   type InternalEntryShape,
+  sortByInternalPath,
 } from "../internals/entry-shapes.js";
+import { nodeLimitError } from "../internals/constants.js";
 import { op } from "./context.js";
 import { checkResolution } from "./resolution.js";
 
@@ -122,6 +124,8 @@ export const merge = op(async (
       const theirId = await ctx.requireVersionIdByLabel(tx, source);
       const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
       if (!dryRun) {
+        // The quota lock before the version row, in writeFile's order.
+        await ctx.lockWorkspaceQuota(tx);
         // Lock the destination before reading it. Every write bumps this
         // row, so a concurrent write either commits before the reads below
         // or waits for the merge to commit, instead of being overwritten by
@@ -363,9 +367,7 @@ export const merge = op(async (
           else if (!wasVisible && willBeVisible) delta += 1;
         }
         if (currentCount + delta > ctx.maxFiles) {
-          throw new Error(
-            `Node limit reached: ${ctx.maxFiles} nodes per workspace`,
-          );
+          throw nodeLimitError(ctx.maxFiles);
         }
       }
 
@@ -394,11 +396,7 @@ export const merge = op(async (
       for (const b of pendingBlobs) {
         await ctx.storeBlob(tx, b.internalPath, b.blob);
       }
-      writes.sort((a, b) =>
-        a.internalPath < b.internalPath ? -1
-        : a.internalPath > b.internalPath ? 1
-        : 0,
-      );
+      sortByInternalPath(writes);
       await ctx.writeEntryShapes(tx, ourId, writes);
 
       return { applied, conflicts, skipped, resolved };

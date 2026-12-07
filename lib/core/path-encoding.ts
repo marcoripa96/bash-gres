@@ -28,6 +28,11 @@ export function decodeLabel(label: string): string {
   });
 }
 
+/** `/dev/null`: writes to it are dropped, reads see an empty file. */
+export function isDevNull(userPath: string): boolean {
+  return normalizePath(userPath) === "/dev/null";
+}
+
 export function normalizePath(p: string): string {
   if (p.includes("\0")) throw new Error("Paths cannot contain null bytes");
   const parts = p.split("/").filter(Boolean);
