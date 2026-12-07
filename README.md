@@ -120,6 +120,21 @@ r.directories // ["/assets", "/src/lib"]: missing parents it created
 - The batch is refused, nothing written, when a path repeats (`EINVAL`), is a directory (`EISDIR`), has a non-directory ancestor, or is the parent of another path in the batch (`ENOTDIR`). A frozen version is `EPERM`.
 - Works inside `fs.transaction()` and on `versioned(path)` handles, where paths are reported relative to the handle.
 
+### Reading many files
+
+`readFiles` is the read side: `Promise.all(paths.map(readFile))` without a query per file. A cold load that walks a tree and reads every file takes two statements, not one per file:
+
+```ts
+const files = (await fs.walk("/content")).filter((e) => e.isFile)
+const texts = await fs.readFiles(files.map((e) => e.path)) // same order as the paths
+```
+
+- Each path gets what `readFile` gives it: symlinks are followed, binary content is decoded as UTF-8, `/dev/null` reads empty, mounts and excludes apply. If any path fails (`ENOENT`, `EISDIR`, `ELOOP`, `E2BIG` past `maxReadSize`), the call throws the error of the first failing path in the list, and no content past that path is read.
+- `readFilesBuffer` is the same for bytes, as `readFileBuffer`: binary content as stored, text encoded as UTF-8, no `maxReadSize` check.
+- One statement looks up every path and carries content up to 16 MiB; the files past that are looked up again, by path, in the next one. Expect one statement per 16 MiB of content and per 1000 paths, plus one round per symlink hop.
+- Each file is read whole from one statement, as with `readFile`; the batch is one snapshot only inside `fs.transaction()`. Works on `versioned(path)` handles too.
+- It saves queries only where the caller changes: concurrent `readFile` calls already share a statement (32 at a time), but reads one after another, reads inside `fs.transaction()` and a per-file `exists`/`stat` each still cost a query. `walk` returns every entry's stats in one statement, so check it rather than `stat` each path.
+
 ### Writing from a base
 
 Two writers on one file (an editor saving every second or two, and an agent) each read it, change it and save; `writeFile` lets the second save overwrite the first. `writeFileWithBase` states what the writer started from and compares it with what is stored, atomically:

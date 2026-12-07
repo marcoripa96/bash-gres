@@ -35,8 +35,14 @@ export interface FilesystemOpsContext<TFs> {
   readonly maxFileSize: number;
   readonly maxWorkspaceBytes: number | undefined;
   readonly historyRetention: "retain" | "discard";
+  readonly maxReadSize: number | undefined;
+  readonly maxSymlinkDepth: number;
 
   guardRead(userPath: string): string;
+  /** True when excludes or mounts make the internal path invisible to reads. */
+  isHiddenFromReads(internalPath: string): boolean;
+  /** Internal path a symlink at `linkPath` points to; throws past the root. */
+  resolveLinkTargetPath(linkPath: string, target: string): string;
   /** writeFile's guards (mounts, rootDir, excludes); returns the internal path. */
   guardWrite(userPath: string): string;
   /** writeFile's size and depth limits. */

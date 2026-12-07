@@ -38,6 +38,8 @@ const TRACED_METHODS = [
   "init",
   "transaction",
   "readFile",
+  "readFiles",
+  "readFilesBuffer",
   "readFileBuffer",
   "readFileRange",
   "readFileLines",

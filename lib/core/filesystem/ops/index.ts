@@ -27,4 +27,5 @@ export { versionDiff } from "./version-diff.js";
 export { versionDiffStream } from "./version-diff-stream.js";
 export { writeFileWithBase } from "./write-file-with-base.js";
 export { writeFiles } from "./write-files.js";
+export { readFiles, readFilesBuffer } from "./read-files.js";
 export { collectOrphanBlobs } from "./collect-orphan-blobs.js";
