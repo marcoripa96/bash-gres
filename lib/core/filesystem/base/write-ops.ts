@@ -8,7 +8,7 @@ import {
 } from "../../path-encoding.js";
 import { validateEmbedding } from "../../search.js";
 import { chunkMarkdown, type MarkdownChunk } from "../../chunking.js";
-import { TOMBSTONE } from "../internals/constants.js";
+import { TOMBSTONE, nodeLimitError } from "../internals/constants.js";
 import { blobGuardFrom } from "../internals/blob-guard.js";
 import {
   VERSION_LOCKED_CTE,
@@ -16,10 +16,51 @@ import {
   type BumpedRow,
 } from "../internals/bump-version.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
-import { prepareBlob, sha256, type PreparedBlob } from "../internals/hashes.js";
+import {
+  bytesKey,
+  prepareBlob,
+  sha256,
+  type PreparedBlob,
+} from "../internals/hashes.js";
 import { FsVisibilityBase } from "./visibility.js";
 import type { FastWriteTarget } from "../ops/context.js";
 
+
+/**
+ * How far below `maxFiles` the cached node count must stay for a write to
+ * skip the COUNT(*) and bump the cache instead.
+ */
+const NODE_COUNT_HEADROOM = 16;
+
+/** Payload bytes one multi-row INSERT carries at most (one item may exceed it). */
+const MAX_INSERT_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Split `items` into runs of at most `maxRows` items and, past the first
+ * item of a run, at most MAX_INSERT_BYTES of `bytesOf`.
+ */
+function* boundedBatches<T>(
+  items: T[],
+  maxRows: number,
+  bytesOf: (item: T) => number,
+): Generator<T[]> {
+  let batch: T[] = [];
+  let bytes = 0;
+  for (const item of items) {
+    const size = bytesOf(item);
+    if (
+      batch.length > 0 &&
+      (batch.length >= maxRows || bytes + size > MAX_INSERT_BYTES)
+    ) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(item);
+    bytes += size;
+  }
+  if (batch.length > 0) yield batch;
+}
 
 /** The result row of the fused validation + blob + entry write. */
 interface FusedWriteRow extends BumpedRow {
@@ -73,9 +114,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
     const actual = Number(r.rows[0]?.count ?? 0);
     this.cachedNodeCount = actual + 1;
     if (r.rows[0] && r.rows[0].count >= this.maxFiles) {
-      throw new Error(
-        `Node limit reached: ${this.maxFiles} nodes per workspace`,
-      );
+      throw nodeLimitError(this.maxFiles);
     }
   }
 
@@ -90,41 +129,76 @@ export class FsWriteOpsBase extends FsVisibilityBase {
 
   // -- Internal write paths --------------------------------------------------
 
+  /**
+   * Take the workspace byte quota lock (no-op without `maxWorkspaceBytes`).
+   * Ops that lock the version row and then store blobs call this first: the
+   * quota check takes the same lock, and `writeFile` takes it before the
+   * version row, so taking it second would close a deadlock cycle.
+   */
+  protected async lockWorkspaceQuota(tx: SqlClient): Promise<void> {
+    if (this.maxWorkspaceBytes === undefined) return;
+    await tx.query(`SELECT pg_advisory_xact_lock(hashtext($1), -1)`, [
+      this.workspaceId,
+    ]);
+  }
+
   protected async validateWorkspaceBytes(
     tx: SqlClient,
     hash: Uint8Array,
     sizeBytes: number,
     userPath: string,
   ): Promise<void> {
-    if (this.maxWorkspaceBytes === undefined) return;
+    await this.checkWorkspaceBytes(tx, [{ userPath, blob: { hash, sizeBytes } }]);
+  }
 
-    await tx.query(`SELECT pg_advisory_xact_lock(hashtext($1), -1)`, [
-      this.workspaceId,
-    ]);
-
-    const existing = await tx.query(
-      `SELECT 1 FROM fs_blobs
-       WHERE workspace_id = $1 AND hash = $2
-       LIMIT 1`,
-      [this.workspaceId, hash],
+  /**
+   * Workspace byte quota for a set of blobs (no-op when `maxWorkspaceBytes`
+   * is unset): each distinct hash not yet stored counts once. Throws
+   * `FsQuotaError` naming the first path that crosses the limit.
+   */
+  private async checkWorkspaceBytes(
+    tx: SqlClient,
+    items: Array<{
+      userPath: string;
+      blob: Pick<PreparedBlob, "hash" | "sizeBytes">;
+    }>,
+  ): Promise<void> {
+    if (this.maxWorkspaceBytes === undefined || items.length === 0) return;
+    await this.lockWorkspaceQuota(tx);
+    const r = await tx.query<{
+      hash: Uint8Array | null;
+      stored_blob_bytes: number | string | null;
+    }>(
+      `SELECT b.hash, NULL AS stored_blob_bytes
+       FROM fs_blobs b
+       WHERE b.workspace_id = $1
+         AND b.hash IN (SELECT decode(unnest($2::text[]), 'hex'))
+       UNION ALL
+       SELECT NULL, COALESCE(SUM(size_bytes), 0)
+       FROM fs_blobs WHERE workspace_id = $1`,
+      [this.workspaceId, items.map((i) => bytesKey(i.blob.hash))],
     );
-    if (existing.rows.length > 0) return;
-
-    const usage = await tx.query<{ stored_blob_bytes: number | string }>(
-      `SELECT COALESCE(SUM(size_bytes), 0) AS stored_blob_bytes
-       FROM fs_blobs
-       WHERE workspace_id = $1`,
-      [this.workspaceId],
-    );
-    const current = Number(usage.rows[0]?.stored_blob_bytes ?? 0);
-    if (current + sizeBytes > this.maxWorkspaceBytes) {
-      throw new FsQuotaError(
-        "workspace byte quota exceeded",
-        userPath,
-        this.maxWorkspaceBytes,
-        current,
-        sizeBytes,
-      );
+    const counted = new Set<string>();
+    let current = 0;
+    for (const row of r.rows) {
+      if (row.hash !== null) counted.add(bytesKey(row.hash));
+      else current = Number(row.stored_blob_bytes);
+    }
+    let added = 0;
+    for (const { userPath, blob } of items) {
+      const key = bytesKey(blob.hash);
+      if (counted.has(key)) continue;
+      counted.add(key);
+      if (current + added + blob.sizeBytes > this.maxWorkspaceBytes) {
+        throw new FsQuotaError(
+          "workspace byte quota exceeded",
+          userPath,
+          this.maxWorkspaceBytes,
+          current + added,
+          blob.sizeBytes,
+        );
+      }
+      added += blob.sizeBytes;
     }
   }
 
@@ -570,19 +644,84 @@ export class FsWriteOpsBase extends FsVisibilityBase {
    */
   protected async storeBlob(
     tx: SqlClient,
-    path: string,
+    userPath: string,
     blob: PreparedBlob,
   ): Promise<void> {
-    const content = blob.text ?? blob.binary!;
-    this.validateFileSize(content);
-    await this.validateWorkspaceBytes(tx, blob.hash, blob.sizeBytes, path);
-    await tx.query(
-      `INSERT INTO fs_blobs (workspace_id, hash, content, binary_data, size_bytes)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (workspace_id, hash) DO NOTHING`,
-      [this.workspaceId, blob.hash, blob.text, blob.binary, blob.sizeBytes],
+    this.validateFileSize(blob.text ?? blob.binary!);
+    await this.storeBlobs(tx, [{ userPath, blob }]);
+  }
+
+  /**
+   * `storeBlob` for many blobs at once: one quota check for the set, then
+   * multi-row inserts and one chunk-index pass. Sizes are the caller's to
+   * validate. `userPath` is what a quota refusal reports. Writes no entry.
+   */
+  protected async storeBlobs(
+    tx: SqlClient,
+    items: Array<{ userPath: string; blob: PreparedBlob }>,
+  ): Promise<void> {
+    const unique = new Map<string, { userPath: string; blob: PreparedBlob }>();
+    for (const item of items) {
+      const key = bytesKey(item.blob.hash);
+      if (!unique.has(key)) unique.set(key, item);
+    }
+    const blobs = [...unique.values()];
+    if (blobs.length === 0) return;
+
+    await this.checkWorkspaceBytes(tx, blobs);
+
+    for (const batch of boundedBatches(blobs, 1000, (b) => b.blob.sizeBytes)) {
+      const params: SqlParam[] = [this.workspaceId];
+      const values: string[] = [];
+      for (const { blob } of batch) {
+        const idx = params.length + 1;
+        values.push(
+          `($1, $${idx}::bytea, $${idx + 1}::text, $${idx + 2}::bytea, $${idx + 3}::bigint)`,
+        );
+        params.push(blob.hash, blob.text, blob.binary, blob.sizeBytes);
+      }
+      await tx.query(
+        `INSERT INTO fs_blobs (workspace_id, hash, content, binary_data, size_bytes)
+         VALUES ${values.join(", ")}
+         ON CONFLICT (workspace_id, hash) DO NOTHING`,
+        params,
+      );
+    }
+
+    await this.chunkBlobs(
+      tx,
+      blobs.flatMap(({ blob }) =>
+        blob.text === null ? [] : [{ hash: blob.hash, text: blob.text }],
+      ),
     );
-    await this.maybeChunk(tx, blob.hash, content);
+  }
+
+  /**
+   * Node-count check for a write that adds `added` visible entries at once.
+   * Inside the cached headroom it only bumps the cache; otherwise it counts
+   * the visible tree and throws past `maxFiles`, before anything is written.
+   * Returns the undo for the cache bump, for a write that then fails.
+   */
+  protected async reserveNodes(
+    tx: SqlClient,
+    versionId: number,
+    added: number,
+  ): Promise<() => void> {
+    if (added <= 0) return () => {};
+    if (
+      this.cachedNodeCount === null ||
+      this.cachedNodeCount + added + NODE_COUNT_HEADROOM >= this.maxFiles
+    ) {
+      const count = await this.globalVisibleCount(tx, versionId);
+      if (count + added > this.maxFiles) throw nodeLimitError(this.maxFiles);
+      this.cachedNodeCount = count;
+    }
+    this.cachedNodeCount += added;
+    return () => {
+      if (this.cachedNodeCount !== null) {
+        this.cachedNodeCount = Math.max(0, this.cachedNodeCount - added);
+      }
+    };
   }
 
   /**
@@ -597,21 +736,45 @@ export class FsWriteOpsBase extends FsVisibilityBase {
     hash: Uint8Array,
     content: string | Uint8Array,
   ): Promise<void> {
-    if (!this.chunking || typeof content !== "string" || content.length === 0)
-      return;
+    if (typeof content !== "string") return;
+    await this.chunkBlobs(tx, [{ hash, text: content }]);
+  }
+
+  /**
+   * `maybeChunk` for many text blobs: one probe for the hashes already
+   * chunked, then the rest's chunk rows in multi-row inserts. No-op unless
+   * `chunking` is on.
+   */
+  private async chunkBlobs(
+    tx: SqlClient,
+    blobs: Array<{ hash: Uint8Array; text: string }>,
+  ): Promise<void> {
+    if (!this.chunking) return;
+    const wanted = new Map<string, { hash: Uint8Array; text: string }>();
+    for (const b of blobs) {
+      if (b.text.length > 0) wanted.set(bytesKey(b.hash), b);
+    }
+    if (wanted.size === 0) return;
     let existing;
     try {
-      existing = await tx.query(
-        `SELECT 1 FROM fs_blob_chunks
-         WHERE workspace_id = $1 AND blob_hash = $2
-         LIMIT 1`,
-        [this.workspaceId, hash],
+      existing = await tx.query<{ blob_hash: Uint8Array }>(
+        `SELECT DISTINCT blob_hash FROM fs_blob_chunks
+         WHERE workspace_id = $1
+           AND blob_hash IN (SELECT decode(unnest($2::text[]), 'hex'))`,
+        [this.workspaceId, [...wanted.keys()]],
       );
     } catch (e) {
       this.rethrowMissingChunkTable(e);
     }
-    if (existing.rows.length > 0) return;
-    await this.insertChunkRows(tx, hash, chunkMarkdown(content, this.chunking));
+    for (const row of existing.rows) wanted.delete(bytesKey(row.blob_hash));
+    const chunking = this.chunking;
+    await this.insertChunkRowsFor(
+      tx,
+      [...wanted.values()].map((b) => ({
+        hash: b.hash,
+        chunks: chunkMarkdown(b.text, chunking),
+      })),
+    );
   }
 
   /**
@@ -643,33 +806,47 @@ export class FsWriteOpsBase extends FsVisibilityBase {
     hash: Uint8Array,
     chunks: MarkdownChunk[],
   ): Promise<void> {
-    if (chunks.length === 0) return;
-    const params: SqlParam[] = [this.workspaceId, hash];
-    const values: string[] = [];
-    for (const chunk of chunks) {
-      const idx = params.length + 1;
-      values.push(
-        `($1, $2, $${idx}::int, $${idx + 1}::int, $${idx + 2}::int, $${idx + 3}::text, $${idx + 4}::text, $${idx + 5}::bytea)`,
-      );
-      params.push(
-        chunk.index,
-        chunk.startLine,
-        chunk.endLine,
-        chunk.headingPath,
-        chunk.content,
-        sha256(new TextEncoder().encode(chunk.content)),
+    await this.insertChunkRowsFor(tx, [{ hash, chunks }]);
+  }
+
+  /** Chunk rows of many blobs in multi-row inserts (no-op on an empty set). */
+  private async insertChunkRowsFor(
+    tx: SqlClient,
+    blobs: Array<{ hash: Uint8Array; chunks: MarkdownChunk[] }>,
+  ): Promise<void> {
+    const rows = blobs.flatMap(({ hash, chunks }) =>
+      chunks.map((chunk) => ({ hash, chunk })),
+    );
+    // 7 params a row: 4000 rows stay well under Postgres's 65535.
+    for (const batch of boundedBatches(rows, 4000, (r) => r.chunk.content.length)) {
+      const params: SqlParam[] = [this.workspaceId];
+      const values: string[] = [];
+      for (const { hash, chunk } of batch) {
+        const idx = params.length + 1;
+        values.push(
+          `($1, $${idx}::bytea, $${idx + 1}::int, $${idx + 2}::int, $${idx + 3}::int, $${idx + 4}::text, $${idx + 5}::text, $${idx + 6}::bytea)`,
+        );
+        params.push(
+          hash,
+          chunk.index,
+          chunk.startLine,
+          chunk.endLine,
+          chunk.headingPath,
+          chunk.content,
+          sha256(new TextEncoder().encode(chunk.content)),
+        );
+      }
+      // ON CONFLICT DO NOTHING: a concurrent writer of the same blob may have
+      // raced past the existence probe; both compute identical rows.
+      await tx.query(
+        `INSERT INTO fs_blob_chunks
+           (workspace_id, blob_hash, chunk_index, start_line, end_line,
+            heading_path, content, content_hash)
+         VALUES ${values.join(", ")}
+         ON CONFLICT (workspace_id, blob_hash, chunk_index) DO NOTHING`,
+        params,
       );
     }
-    // ON CONFLICT DO NOTHING: a concurrent writer of the same blob may have
-    // raced past the existence probe; both compute identical rows.
-    await tx.query(
-      `INSERT INTO fs_blob_chunks
-         (workspace_id, blob_hash, chunk_index, start_line, end_line,
-          heading_path, content, content_hash)
-       VALUES ${values.join(", ")}
-       ON CONFLICT (workspace_id, blob_hash, chunk_index) DO NOTHING`,
-      params,
-    );
   }
 
   /**
@@ -1134,10 +1311,9 @@ export class FsWriteOpsBase extends FsVisibilityBase {
   }
 
   private tryOptimisticNodeCountIncrement(): boolean {
-    const HEADROOM = 16;
     if (
       this.cachedNodeCount !== null &&
-      this.cachedNodeCount + HEADROOM < this.maxFiles
+      this.cachedNodeCount + NODE_COUNT_HEADROOM < this.maxFiles
     ) {
       this.cachedNodeCount++;
       return true;
@@ -1268,9 +1444,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
         if (copied.files > 0) {
           const currentCount = await this.globalVisibleCount(tx, versionId);
           if (currentCount + copied.files > this.maxFiles) {
-            throw new Error(
-              `Node limit reached: ${this.maxFiles} nodes per workspace`,
-            );
+            throw nodeLimitError(this.maxFiles);
           }
         }
         await this.copyVisibleSubtreeEntries(tx, versionId, src, dest, true);
@@ -1288,9 +1462,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
           if (copied.files > 0) {
             const currentCount = await this.globalVisibleCount(tx, versionId);
             if (currentCount + copied.files > this.maxFiles) {
-              throw new Error(
-                `Node limit reached: ${this.maxFiles} nodes per workspace`,
-              );
+              throw nodeLimitError(this.maxFiles);
             }
           }
           await this.copyVisibleSubtreeEntries(tx, versionId, src, dest, false);

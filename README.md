@@ -101,6 +101,25 @@ const stat = await fs.stat("/docs/guide.md")
 const tree = await fs.walk("/docs")
 ```
 
+### Writing many files
+
+`writeFiles` writes a batch in one transaction: every file or none. The statement count does not grow with the batch (one lookup for all targets and parents, one node-count check, multi-row blob, chunk and entry inserts, split only past a size bound), with chunking and a byte quota on too, so it beats a loop of `writeFile` from a few files up:
+
+```ts
+const r = await fs.writeFiles([
+  { path: "/src/index.ts", content: "export * from './lib'" },
+  { path: "/src/lib/a.ts", content: "export const a = 1" },
+  { path: "/assets/logo.png", content: pngBytes },
+])
+r.created     // ["/assets/logo.png", "/src/lib/a.ts"]
+r.overwritten // ["/src/index.ts"]
+r.directories // ["/assets", "/src/lib"]: missing parents it created
+```
+
+- Each file gets what `writeFile` gives it: missing parents are created (0755), a file or symlink at the path is replaced, mode 0644. Size and depth limits, `maxFiles`, the byte quota (shared content counted once), mounts and excludes apply to the whole batch before anything is written.
+- The batch is refused, nothing written, when a path repeats (`EINVAL`), is a directory (`EISDIR`), has a non-directory ancestor, or is the parent of another path in the batch (`ENOTDIR`). A frozen version is `EPERM`.
+- Works inside `fs.transaction()` and on `versioned(path)` handles, where paths are reported relative to the handle.
+
 ### Writing from a base
 
 Two writers on one file (an editor saving every second or two, and an agent) each read it, change it and save; `writeFile` lets the second save overwrite the first. `writeFileWithBase` states what the writer started from and compares it with what is stored, atomically:

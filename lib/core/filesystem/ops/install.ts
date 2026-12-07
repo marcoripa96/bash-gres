@@ -27,6 +27,7 @@ import { versioned } from "./versioned.js";
 import { versionDiff } from "./version-diff.js";
 import { versionDiffStream } from "./version-diff-stream.js";
 import { writeFileWithBase } from "./write-file-with-base.js";
+import { writeFiles } from "./write-files.js";
 import { collectOrphanBlobs } from "./collect-orphan-blobs.js";
 
 type DropContext<TOp> = TOp extends (
@@ -61,6 +62,7 @@ export interface FilesystemOpsApi<TFs> {
   versionDiff: DropContext<typeof versionDiff<TFs>>;
   versionDiffStream: DropContext<typeof versionDiffStream<TFs>>;
   writeFileWithBase: DropContext<typeof writeFileWithBase<TFs>>;
+  writeFiles: DropContext<typeof writeFiles<TFs>>;
   collectOrphanBlobs: DropContext<typeof collectOrphanBlobs<TFs>>;
 }
 
@@ -125,5 +127,6 @@ export function installFilesystemOps<
   installOp(prototype, "versionDiff", versionDiff<TFs>);
   installOp(prototype, "versionDiffStream", versionDiffStream<TFs>);
   installOp(prototype, "writeFileWithBase", writeFileWithBase<TFs>);
+  installOp(prototype, "writeFiles", writeFiles<TFs>);
   installOp(prototype, "collectOrphanBlobs", collectOrphanBlobs<TFs>);
 }

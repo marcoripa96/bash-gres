@@ -49,6 +49,8 @@ export {
   type WriteBase,
   type WriteFileWithBaseOptions,
   type WriteFileWithBaseResult,
+  type WriteFilesEntry,
+  type WriteFilesResult,
   type CollectOrphanBlobsOptions,
   type CollectOrphanBlobsResult,
   type RenameVersionResult,

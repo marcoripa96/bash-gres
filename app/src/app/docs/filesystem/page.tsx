@@ -85,6 +85,9 @@ await dbMain.readFile("/config.json") // '{"env":"staging"}' -- untouched`}
           code={`// Write a text file (creates parent directories automatically)
 await fs.writeFile("/docs/guide.md", "# Getting Started")
 
+// Write many files in one transaction (see Writing Many Files)
+await fs.writeFiles([{ path: "/a.md", content: "a" }, { path: "/b.md", content: "b" }])
+
 // Append to a file (creates if missing)
 await fs.appendFile("/docs/guide.md", "\\nMore content...")
 
@@ -108,6 +111,49 @@ const { content: head, total } = await fs.readFileLines("/docs/guide.md", {
 // Read as binary
 const buffer = await fs.readFileBuffer("/docs/image.png")`}
         />
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-xl font-semibold tracking-tight">
+          Writing Many Files
+        </h2>
+        <p className="text-sm text-muted-foreground leading-relaxed">
+          <code className="font-mono text-foreground/80">writeFiles</code> writes a batch in one transaction: every
+          file or none. Its statement count does not grow with the batch (one
+          lookup for every path and parent, one node-count check, multi-row
+          blob, chunk and entry inserts), so it beats a loop of{" "}
+          <code className="font-mono text-foreground/80">writeFile</code> from a few files up.
+        </p>
+        <CodeBlock
+          code={`const r = await fs.writeFiles([
+  { path: "/src/index.ts", content: "export * from './lib'" },
+  { path: "/src/lib/a.ts", content: "export const a = 1" },
+  { path: "/assets/logo.png", content: pngBytes },
+])
+r.created     // ["/assets/logo.png", "/src/lib/a.ts"]
+r.overwritten // ["/src/index.ts"]
+r.directories // ["/assets", "/src/lib"]: missing parents it created`}
+        />
+        <ul className="list-disc pl-5 space-y-1 text-sm text-muted-foreground leading-relaxed">
+          <li>
+            Each file gets what <code className="font-mono text-foreground/80">writeFile</code> gives it: missing
+            parents are created, a file or symlink at the path is replaced,
+            mode 0644. Size and depth limits, <code className="font-mono text-foreground/80">maxFiles</code>, the
+            byte quota (shared content counted once), mounts and excludes
+            apply to the whole batch before anything is written.
+          </li>
+          <li>
+            The batch is refused, nothing written, when a path repeats (<code className="font-mono text-foreground/80">EINVAL</code>),
+            is a directory (<code className="font-mono text-foreground/80">EISDIR</code>), has a non-directory
+            ancestor or is the parent of another path in the batch (<code className="font-mono text-foreground/80">ENOTDIR</code>).
+            A frozen version is <code className="font-mono text-foreground/80">EPERM</code>.
+          </li>
+          <li>
+            It works inside <code className="font-mono text-foreground/80">fs.transaction()</code> and on{" "}
+            <code className="font-mono text-foreground/80">versioned(path)</code> handles, where paths are reported
+            relative to the handle.
+          </li>
+        </ul>
       </section>
 
       <section className="space-y-4">

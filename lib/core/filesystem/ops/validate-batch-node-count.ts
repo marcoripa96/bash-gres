@@ -1,5 +1,6 @@
 import type { SqlClient } from "../../types.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
+import { nodeLimitError } from "../internals/constants.js";
 import { op } from "./context.js";
 
 /**
@@ -24,8 +25,6 @@ export const validateBatchNodeCount = op(async (
       else if (!wasVisible && willBeVisible) delta += 1;
     }
     if (currentCount + delta > ctx.maxFiles) {
-      throw new Error(
-        `Node limit reached: ${ctx.maxFiles} nodes per workspace`,
-      );
+      throw nodeLimitError(ctx.maxFiles);
     }
   });

@@ -1,5 +1,6 @@
 import type { RenameVersionResult, SqlClient, SqlParam } from "../../types.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
+import type { EntryRow } from "../internals/rows.js";
 import type { PreparedBlob } from "../internals/hashes.js";
 
 export const filesystemOpsContext: unique symbol = Symbol(
@@ -100,6 +101,30 @@ export interface FilesystemOpsContext<TFs> {
     internalPath: string,
     blob: PreparedBlob,
   ): Promise<void>;
+  /** `storeBlob` for many: one quota check, multi-row inserts. */
+  storeBlobs(
+    tx: SqlClient,
+    items: Array<{ userPath: string; blob: PreparedBlob }>,
+  ): Promise<void>;
+  /** Visible entry per path (`null`: missing, tombstoned or hidden), one query. */
+  resolveEntries(
+    tx: SqlClient,
+    internalPaths: string[],
+  ): Promise<Map<string, EntryRow | null>>;
+  /**
+   * Node-count check for `added` new visible entries; throws past
+   * `maxFiles`. Returns the undo for its cache bump, for a write that fails.
+   */
+  reserveNodes(
+    tx: SqlClient,
+    versionId: number,
+    added: number,
+  ): Promise<() => void>;
+  /**
+   * Take the workspace byte quota lock (no-op without a quota). Call it
+   * before locking the version row in an op that stores blobs afterwards.
+   */
+  lockWorkspaceQuota(tx: SqlClient): Promise<void>;
   /**
    * Overwrite or shadow the file at `internalPath` with `blob`, keeping
    * `mode`, in one statement (plus quota and chunk upkeep when enabled).

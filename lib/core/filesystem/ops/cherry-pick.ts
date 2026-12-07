@@ -3,6 +3,7 @@ import { pathToLtree, normalizePath } from "../../path-encoding.js";
 import {
   entryShapeEqual,
   type InternalEntryShape,
+  sortByInternalPath,
 } from "../internals/entry-shapes.js";
 import { op } from "./context.js";
 import { expandParentDirectories } from "./expand-parent-directories.js";
@@ -112,11 +113,7 @@ export const cherryPick = op(async (
       }
 
       await ctx.lockVersions(tx, [ourId]);
-      writes.sort((a, b) =>
-        a.internalPath < b.internalPath ? -1
-        : a.internalPath > b.internalPath ? 1
-        : 0,
-      );
+      sortByInternalPath(writes);
       await ctx.writeEntryShapes(tx, ourId, writes);
 
       return { applied, conflicts: [], skipped, resolved: [] };

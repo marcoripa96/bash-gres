@@ -23,6 +23,7 @@ import {
   pathToLtree,
   ltreeToPath,
   ltreeFileName,
+  isDevNull,
   normalizePath,
   parentPath,
   fileName,
@@ -72,7 +73,6 @@ import type { SqlParam } from "./types.js";
  * readdir("/dev") doesn't list it. Checked on the caller's path, before
  * rootDir, mounts and permissions.
  */
-const isDevNull = (userPath: string) => normalizePath(userPath) === "/dev/null";
 
 const DEV_NULL_STAT: Readonly<FsStat> = {
   isFile: false,
@@ -146,6 +146,12 @@ export class PgFileSystem extends FsWriteOpsBase {
         self.writeEntryShapes(tx, versionId, writes),
       storeBlob: (tx, internalPath, blob) =>
         self.storeBlob(tx, internalPath, blob),
+      storeBlobs: (tx, items) => self.storeBlobs(tx, items),
+      resolveEntries: (tx, internalPaths) =>
+        self.resolveEntries(tx, internalPaths),
+      reserveNodes: (tx, versionId, added) =>
+        self.reserveNodes(tx, versionId, added),
+      lockWorkspaceQuota: (tx) => self.lockWorkspaceQuota(tx),
       overwriteFile: (tx, versionId, internalPath, blob, mode) =>
         self.overwriteFile(tx, versionId, internalPath, blob, mode),
       writeNewFile: (tx, versionId, internalPath, content) =>
@@ -1195,6 +1201,9 @@ export class PgFileSystem extends FsWriteOpsBase {
     this.guardExcludedWrite(internal, "open", path);
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
+      // The mkdir below locks the version row and the write then checks the
+      // quota: take the quota lock first, in writeFile's order.
+      await this.lockWorkspaceQuota(tx);
       const parent = parentPath(internal);
       if (parent !== "/") {
         await this.internalMkdir(tx, versionId, parent, { recursive: true });
