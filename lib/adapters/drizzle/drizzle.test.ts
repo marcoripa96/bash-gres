@@ -1,13 +1,11 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
 import postgresLib from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { createDrizzleClient } from "./adapter.js";
 import { setup } from "../../core/setup.js";
 import { PgFileSystem } from "../../core/filesystem.js";
 
-const TEST_DB_URL =
-  process.env["TEST_DATABASE_URL"] ??
-  "postgres://postgres:postgres@localhost:5433/bashgres_test";
+import { TEST_DB_URL } from "../../../tests/test-db.js";
 
 const WORKSPACE_ID = "drizzle-adapter-test";
 

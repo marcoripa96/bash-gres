@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { DrizzleQueryError } from "drizzle-orm";
 import { createDrizzleClient } from "../lib/adapters/drizzle/adapter.js";
 import type { DrizzleDb } from "../lib/adapters/drizzle/adapter.js";

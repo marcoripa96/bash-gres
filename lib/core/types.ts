@@ -22,7 +22,23 @@ export interface SqlClient {
   ): Promise<QueryResult<T>>;
 
   transaction<T>(fn: (client: SqlClient) => Promise<T>): Promise<T>;
+
+  /**
+   * Optional. Runs `text` alone in a transaction of its own, after setting
+   * `settings` transaction-locally. Must give what
+   * `transaction(async (tx) => { await tx.query(settings); return tx.query(text, params); })`
+   * gives; an adapter implements it to send the exchange in fewer round
+   * trips. Absent, the core runs that transaction.
+   */
+  queryWithSettings?<T = Record<string, unknown>>(
+    settings: TxSettings,
+    text: string,
+    params?: SqlParam[],
+  ): Promise<QueryResult<T>>;
 }
+
+/** Transaction-local settings: `[name, value]` for `set_config(name, value, true)`. */
+export type TxSettings = ReadonlyArray<readonly [name: string, value: string]>;
 
 export class SqlError extends Error {
   constructor(
@@ -135,6 +151,80 @@ export interface WalkEntry extends DirentStatEntry {
   depth: number;
 }
 
+/**
+ * Options of `grep()`, `grepCount()` and `grepFiles()`: which files, how
+ * the pattern reads, which lines are selected.
+ */
+export interface GrepOptions {
+  /**
+   * Where to search: directories (recursively) and files, one or several.
+   * Default `/`. A file under two of them is searched once.
+   */
+  path?: string | readonly string[];
+  /**
+   * How the pattern reads, as grep's `-G` (`"basic"`), `-E` (`"extended"`)
+   * and `-F` (`"fixed"`). Default `"extended"`. Regexes are GNU grep's
+   * dialect, run as Postgres regexes (`\d`, `\w`, `\s` work).
+   */
+  syntax?: "basic" | "extended" | "fixed";
+  /** `-i`. */
+  ignoreCase?: boolean;
+  /** `-w`: the match is bounded by non-word characters or line ends. */
+  wordMatch?: boolean;
+  /** `-x`: the match is the whole line. */
+  lineMatch?: boolean;
+  /** `-v`: select the lines that do not match. */
+  invert?: boolean;
+  /** `-m`: selected lines per file at most. */
+  maxPerFile?: number;
+}
+
+/** Options of `grep()`. */
+export interface GrepLinesOptions extends GrepOptions {
+  /** `-B`: context lines before each selected line. */
+  before?: number;
+  /** `-A`: context lines after each selected line. */
+  after?: number;
+  /** `-o`: also return each output line's matching parts (`GrepMatch.parts`). */
+  onlyMatching?: boolean;
+  /** `-b`: also return byte offsets (`GrepMatch.byteOffset`). */
+  byteOffsets?: boolean;
+  /** Lines returned at most, context lines included. Default 1000, max 100000. */
+  limit?: number;
+}
+
+/** One output line of `grep()`: a selected line, or a context line. */
+export interface GrepMatch {
+  path: string;
+  /** 1-indexed. */
+  line: number;
+  /** The line, without its newline. */
+  text: string;
+  /** A context line (`before` / `after`), not a selected one. */
+  context: boolean;
+  /** Byte offset of the line in its file; only with `byteOffsets`. */
+  byteOffset?: number;
+  /**
+   * The line's non-empty matching parts, in order; only with
+   * `onlyMatching`. Empty for a selected line under `invert`, as for a
+   * context line with no match.
+   */
+  parts?: Array<{ text: string; byteOffset?: number }>;
+}
+
+/** One file of `grepCount()`. */
+export interface GrepCount {
+  path: string;
+  /** Selected lines, at most `maxPerFile`. */
+  count: number;
+}
+
+/** Options of `grepFiles()`. */
+export interface GrepFilesOptions extends GrepOptions {
+  /** `false` (`-L`): the files with no selected line. Default true (`-l`). */
+  withMatch?: boolean;
+}
+
 /** Options accepted by textSearch / semanticSearch / hybridSearch. */
 export interface SearchOptions {
   path?: string;
@@ -196,6 +286,13 @@ export interface SetupOptions {
   enableFullTextSearch?: boolean;
   enableVectorSearch?: boolean;
   embeddingDimensions?: number;
+  /**
+   * Create the `pg_trgm` and `btree_gin` extensions and a trigram index on
+   * file contents, which `grep()` uses on large scopes. Default false:
+   * `grep()` works without it, by scanning the files in scope. Building it
+   * on an existing database reads every blob and blocks writes meanwhile.
+   */
+  enableTrigramSearch?: boolean;
   skipExtensions?: boolean;
 }
 
@@ -675,6 +772,15 @@ export interface PgFileSystemOptions {
    * the query path, so keep it cheap and non-throwing.
    */
   trace?: (event: TraceEvent) => void;
+  /**
+   * Runs each piece of driver I/O: every query, transaction and
+   * `queryWithSettings` call, and every `embed()` call. Default: called
+   * directly. Inside a just-bash `Bash`, pass `trustedIo` from
+   * `bash-gres/just-bash`: just-bash blocks timers and `process.env` while
+   * a script runs, and database drivers use both. Inherited by forks,
+   * `versioned()` children and `transaction()` facades.
+   */
+  runIo?: <T>(io: () => Promise<T>) => Promise<T>;
 }
 
 /** The public filesystem call a traced query ran under. */

@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
 import { drizzle } from "drizzle-orm/postgres-js";
-import { TEST_ADAPTERS, createTestSql, resetWorkspace } from "./helpers.js";
+import { TEST_ADAPTERS, WORKER_TAG, createTestSql, resetWorkspace } from "./helpers.js";
 import { ensureSetup } from "./global-setup.js";
 import { setup } from "../lib/core/setup.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
@@ -537,7 +537,7 @@ describe("dropWorkspace against concurrent writers", () => {
 });
 
 describe("dropWorkspace under RLS", () => {
-  const ROLE = "bashgres_drop_rls_test";
+  const ROLE = `bashgres_drop_rls_test_${WORKER_TAG}`;
   const RLS_TABLES = TABLES;
   let sql: ReturnType<typeof createTestSql>;
   let client: SqlClient;

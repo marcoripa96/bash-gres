@@ -42,6 +42,8 @@ await bash.exec("echo hello > /file.txt");
 - `lib/core/drop-workspace.ts`: `dropWorkspace(db, workspaceId)`, beside `setup()` (adapters re-export a native form). Deletes every fs table's rows for one workspace inside the caller's transaction (savepoint). First statement saves and sets `app.workspace_id`/`statement_timeout` (restored at the end); second takes the blob guard exclusive and blocking, before any row is read, so it waits only on guard holders and never closes a cycle with them. Refuses non-READ COMMITTED. Handles cached on a dropped version: every entry-writing statement reads `bumped` from `VERSION_LOCKED_CTE`, gates its inserts on `bumped > 0` and throws `forgetVersionError()` (`base/version.ts`: forgets the cached ids, same error as a never-created workspace) when the bump hit no row; keep that on new write statements
 - `lib/core/path-encoding.ts`: path <-> ltree conversion using `_xHEX_` delimited encoding
 - `lib/core/search.ts`: BM25 full-text search via pg_textsearch, optional pgvector semantic/hybrid. Every signal ranks only the chunks of blobs the handle can see (`visible` CTE + `IN_SCOPE`), so cost follows the search scope. Keep `IN_SCOPE`'s `IS TRUE` (a hashed SubPlan filter: as a semi-join the ~1-row estimate for `visible` picks nested loops) and the `MATERIALIZED` fence on BM25 scoring (otherwise `score > 0` can run in the chunk scan ahead of the scope test)
+- `lib/core/grep.ts` + `grep-pattern.ts`: `grep()` / `grepCount()` / `grepFiles()` (GNU grep semantics, one statement per call). `grep-pattern.ts` compiles BRE/ERE/fixed into a Postgres ARE run newline-sensitive (`(?n)`), `-w`/`-x` as lookaround wrappers, and decides `indexable` (every pattern has a 3+ alnum run). `grepQuery` picks a branch at run time through the `grep_mode` CTE: with the trigram index (`setup({ enableTrigramSearch })`, `GREP_TRGM_INDEX`, valid per `pg_index.indisvalid`), no `-v` and no active RLS (`LIKE`/`~` are not leakproof, so the index cannot serve them under a policy), `probe` takes up to `GREP_PROBE_LIMIT + 1` matching blobs; within the limit the output starts from the entries pointing at them, else it reads the scope in path order. Keep: the pattern as a sub-select in `matching_blobs` (ANALYZE skips values over 1 kB, so a visible constant gets a biased estimate and a seq scan), `matching_blobs` MATERIALIZED apart from `probe`'s LIMIT, `IN (...) IS TRUE` membership filters, the ordered subquery feeding each branch (incremental sort, so a LIMIT ends early), `OFFSET 0` on the per-file blob lookup, `path <@ ANY (ltree[])` (the GiST form; `<@ ltree[]` is not indexable). Parameters only when referenced (an unreferenced one has no type: 42P18)
+- `lib/adapters/just-bash/grep-command.ts`: `createGrepCommand()` replaces just-bash's `grep`; parses GNU options (long-option prefixes, `-NUM`), routes each path to its `PgFileSystem` (also through `MountableFs.getMounts()`), one call per filesystem for all its paths, and formats output, context separators and exit status as GNU grep 3.11 (include/exclude: last matching rule wins, operands matched on any `/`-suffix). Anything unserved goes to `fallback` (`runBuiltinGrep`). `tests/grep-gnu-ported.test.ts` runs GNU grep's own test cases (yesno, foad1, ...) against real GNU grep; `tests/grep-conformance.test.ts` the regex suites (fixtures in `tests/fixtures/gnu-grep/`)
 - `lib/core/mounts.ts`: `mount` allow-list (default-deny scoping to subtrees of one workspace). Sibling to `exclude.ts`: `compileMounts` + `mountVisible`/`mountWritable` (JS guards) + `mountWhereSql` (threaded into every listing/walk/glob/search query via `buildMountClause`). Roots are grouped by depth, so cost scales with distinct root depths, not mount count: one `subpath(path, 0, k)::text IN (SELECT unnest($n::text[]))` per depth plus one for the roots' strict ancestors. Keep the `IN (SELECT unnest(...))` form: it plans as a hashed SubPlan even under a generic plan, where `= ANY($n)` scans the array per row
 - `lib/adapters/drizzle/adapter.ts`: converts Drizzle `db` into `SqlClient` (`DrizzleDb` interface, `createDrizzleClient`)
 - `lib/adapters/drizzle/schema.ts`: `createSchema()` mirrors `setup()`'s DDL exactly (identity ids, CHECKs, FKs, indexes, RLS via `pgTable.withRLS` + `pgPolicy`, constraint names match the names Postgres gives `setup()`'s inline constraints). What Drizzle cannot declare is in `migration.ts`: `preMigrationSQL()` (extensions, before the tables) and `postMigrationSQL()` (freeze trigger, fillfactor, FORCE RLS, after). `tests/drizzle-schema-parity.test.ts` builds both databases and compares catalogs: change `setup()`'s DDL and `createSchema()` together
@@ -76,21 +78,28 @@ await bash.exec("echo hello > /file.txt");
 ## Commands
 
 ```sh
-npm run build        # tsc -> dist/
-npm run test         # vitest (set TEST_DATABASE_URL for compose postgres on localhost:5434)
-npm run typecheck    # tsc --noEmit
+bun run build        # tsc -> dist/
+bun run test         # bun test over per-worker databases (see below)
+bun run typecheck    # bun check
+bun run check        # lint + format check (ultracite: oxlint + oxfmt)
 ```
 
 ### Running tests
 
-Tests require PostgreSQL with ltree extension on `localhost:5434`:
+Bun runs everything (`packageManager: bun`): `bun install`, `bun run <script>`, `bun test`. Tests need the in-memory Postgres (`postgres-fast` in docker-compose.yml: tmpfs, fsync off, `127.0.0.1:5435`):
 
 ```sh
-docker compose up -d
-TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5434/bashgres_test npm test
+bun run test:db      # docker compose up -d --wait postgres-fast
+bun run test         # all files, all 5 adapters (incl. drizzle-bun-sql), ~45 s, ~1.4 GB peak
+bun run test:quick   # postgres adapter only
+bun run test tests/cow.test.ts   # args go to bun test
+bun run typecheck    # bun check
+bun run check        # ultracite (oxlint + oxfmt); bun run fix applies fixes
 ```
 
-Test DB: `bashgres_test`. Tests use `fileParallelism: false` and shared setup via `tests/global-setup.ts`.
+`scripts/test.ts` builds a template database with `setup()`, copies it once per worker (`bashgres_test_w<N>`), then runs `bun test --parallel=$TEST_WORKERS` (default 4) with a 30 s timeout. `tests/test-db.ts` gives each worker its URL from `BUN_TEST_WORKER_ID` (`TEST_DATABASE_URL` names the base database). Running `bun test` directly skips the database build. `TEST_ADAPTERS=a,b` limits the adapters. Server-wide names a test creates (roles, databases) carry `WORKER_TAG`.
+
+just-bash in tests: under Bun its defense in depth is on (under Node ESM it silently is not), so every `PgFileSystem` used inside a `Bash` needs `runIo: trustedIo`, and `createGrepCommand` needs `{ fs }`: commands see the session fs through a wrapper that hides what it is.
 
 ## Code conventions
 

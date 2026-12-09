@@ -36,15 +36,18 @@
   ],
   "scripts": {
     "build": "tsc",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
-    "bench": "tsc -p tsconfig.bench.json && node dist-bench/bench/perf.js",
-    "bench:adapters": "tsc -p tsconfig.bench.json && node dist-bench/bench/adapter-perf.js",
-    "bench:writefile": "tsc -p tsconfig.bench.json && node dist-bench/bench/writefile-profile.js",
-    "bench:agent": "tsc -p tsconfig.bench.json && node dist-bench/bench/agent-session.js",
-    "bench:read-api": "tsc -p tsconfig.bench.json && node dist-bench/bench/read-api-sweep.js",
-    "prepublishOnly": "tsc"
+    "test": "bun scripts/test.ts",
+    "test:quick": "TEST_ADAPTERS=postgres bun scripts/test.ts",
+    "test:db": "docker compose up -d --wait postgres-fast",
+    "typecheck": "bun check --no-script",
+    "bench": "tsc -p tsconfig.bench.json && bun dist-bench/bench/perf.js",
+    "bench:adapters": "tsc -p tsconfig.bench.json && bun dist-bench/bench/adapter-perf.js",
+    "bench:writefile": "tsc -p tsconfig.bench.json && bun dist-bench/bench/writefile-profile.js",
+    "bench:agent": "tsc -p tsconfig.bench.json && bun dist-bench/bench/agent-session.js",
+    "bench:read-api": "tsc -p tsconfig.bench.json && bun dist-bench/bench/read-api-sweep.js",
+    "prepublishOnly": "tsc",
+    "check": "ultracite check",
+    "fix": "ultracite fix"
   },
   "keywords": [
     "postgresql",
@@ -80,15 +83,19 @@
   },
   "devDependencies": {
     "@testcontainers/postgresql": "^10.0.0",
+    "@types/bun": "1.4.5",
     "@types/node": "^25.5.2",
     "@types/pg": "^8.20.0",
     "drizzle-kit": "^1.0.0-rc.6",
     "drizzle-orm": "^1.0.0-rc.6",
     "just-bash": "^2.14.0",
+    "oxfmt": "0.76.0",
+    "oxlint": "1.91.0",
     "pg": "^8.20.0",
     "postgres": "^3.4.8",
     "testcontainers": "^10.0.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0"
-  }
+    "ultracite": "8.1.1"
+  },
+  "packageManager": "bun@1.4.5"
 }

@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
+import { trustedIo } from "../lib/adapters/just-bash/index.js";
 import { Bash } from "just-bash";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
@@ -26,7 +27,7 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
 
   beforeEach(async () => {
     await resetWorkspace(client, wsId);
-    pgFs = new PgFileSystem({ db: client, workspaceId: wsId });
+    pgFs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: wsId });
     await pgFs.init();
     bash = new Bash({ fs: pgFs });
   });
@@ -147,7 +148,7 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
     // just-bash discards `2>/dev/null` itself but hands `>`, `>>` and `<`
     // to the filesystem.
     it("discards redirected output on a read-only instance", async () => {
-      const ro = new PgFileSystem({
+      const ro = new PgFileSystem({ runIo: trustedIo, 
         db: client,
         workspaceId: wsId,
         permissions: { read: true, write: false },
@@ -166,7 +167,7 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
 
     it("is a character device that costs no queries", async () => {
       const events: TraceEvent[] = [];
-      const ro = new PgFileSystem({
+      const ro = new PgFileSystem({ runIo: trustedIo, 
         db: client,
         workspaceId: wsId,
         permissions: { read: true, write: false },
@@ -198,8 +199,8 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
     });
 
     it("is a sink for the fs API, under a rootDir and mounts too", async () => {
-      const scoped = new PgFileSystem({ db: client, workspaceId: wsId, rootDir: "/scoped" });
-      const mounted = new PgFileSystem({
+      const scoped = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: wsId, rootDir: "/scoped" });
+      const mounted = new PgFileSystem({ runIo: trustedIo, 
         db: client,
         workspaceId: wsId,
         mount: [{ path: "/general", readonly: true }],

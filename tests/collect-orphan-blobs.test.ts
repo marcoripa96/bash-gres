@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { TEST_ADAPTERS, createTestSql, resetWorkspace } from "./helpers.js";
 import { createDrizzleClient } from "../lib/adapters/drizzle/adapter.js";

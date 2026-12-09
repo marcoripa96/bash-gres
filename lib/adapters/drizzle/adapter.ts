@@ -10,6 +10,10 @@ import type {
   DropWorkspaceResult,
 } from "../../core/types.js";
 import { SqlError } from "../../core/types.js";
+import type { TxSettings } from "../../core/types.js";
+import { settingsLiteralSql, settingsStatement } from "../../core/tx-settings.js";
+import { isTopLevelSql, postgresJsQueryWithSettings, warmPostgresJs } from "../postgres/index.js";
+import type { PostgresJsLike } from "../postgres/index.js";
 import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
@@ -199,6 +203,60 @@ function wrapError(e: unknown): Error {
   return new Error(String(e));
 }
 
+// -- queryWithSettings ---------------------------------------------------------
+
+interface BunQuery extends PromiseLike<unknown> {
+  execute(): BunQuery;
+}
+interface BunSqlLike {
+  (strings: TemplateStringsArray, ...values: unknown[]): BunQuery;
+  unsafe(text: string, params?: unknown[]): BunQuery;
+  reserve(): Promise<BunSqlLike & { release(): void }>;
+  options?: { prepare?: boolean };
+}
+
+function isBunSql(raw: unknown): raw is BunSqlLike {
+  const bun = (globalThis as { Bun?: { SQL?: unknown } }).Bun;
+  return typeof bun?.SQL === "function" && raw instanceof (bun.SQL as new () => object);
+}
+
+function isPostgresJs(raw: unknown): raw is PostgresJsLike {
+  return isTopLevelSql(raw);
+}
+
+/**
+ * [settings][query] as one transaction on Bun SQL: a reserved connection,
+ * BEGIN .. COMMIT started back to back with `.execute()` (queries are lazy,
+ * and the first `.then()` would otherwise decide the wire order).
+ * With prepared statements (Bun's default) BEGIN and COMMIT go as tagged
+ * queries, which Bun pipelines with the two statements between them: one
+ * round trip. `unsafe("BEGIN")` is a simple-protocol message, which Bun
+ * does not pipeline.
+ */
+async function bunQueryWithSettings(
+  sql: BunSqlLike,
+  settings: TxSettings,
+  text: string,
+  values: unknown[],
+): Promise<unknown> {
+  const r = await sql.reserve();
+  const run = (q: BunQuery): Promise<unknown> => Promise.resolve(q.execute());
+  const s = settingsStatement(settings);
+  const head =
+    sql.options?.prepare === false
+      ? [run(r.unsafe(`BEGIN; ${settingsLiteralSql(settings)}`))]
+      : [run(r`BEGIN`), run(r.unsafe(s.text, s.params))];
+  const query = run(r.unsafe(text, values));
+  const commit = run(sql.options?.prepare === false ? r.unsafe("COMMIT") : r`COMMIT`);
+  void commit.then(
+    () => r.release(),
+    () => r.release(),
+  );
+  const settled = await Promise.allSettled([...head, query]);
+  for (const one of settled) if (one.status === "rejected") throw one.reason;
+  return (settled[settled.length - 1] as PromiseFulfilledResult<unknown>).value;
+}
+
 // -- Public -------------------------------------------------------------------
 
 /**
@@ -214,7 +272,52 @@ function wrapError(e: unknown): Error {
  * ```
  */
 export function createDrizzleClient(db: DrizzleDb): SqlClient {
+  // The driver under a top-level Drizzle db (a transaction has no `$client`,
+  // and must not get one: its reads belong on its own connection).
+  const raw: unknown = (db as { $client?: unknown }).$client;
+  const driver = isBunSql(raw) ? "bun" : isPostgresJs(raw) ? "postgres-js" : null;
+  // postgres.js under Drizzle: same one-time warm-up as createPostgresClient.
+  const ready = driver === "postgres-js" ? warmPostgresJs(raw) : Promise.resolve();
   return {
+    async queryWithSettings<T = Record<string, unknown>>(
+      settings: TxSettings,
+      text: string,
+      params: SqlParam[] = [],
+    ): Promise<QueryResult<T>> {
+      try {
+        const values = params.map(toDriverValue);
+        if (driver === "bun") {
+          return normalizeResult<T>(
+            await bunQueryWithSettings(raw as BunSqlLike, settings, text, values),
+          );
+        }
+        if (driver === "postgres-js") {
+          const sql = raw as PostgresJsLike & { options?: { prepare?: boolean } };
+          const result = await postgresJsQueryWithSettings(
+            sql,
+            settings,
+            text,
+            values as SqlParam[],
+            sql.options?.prepare !== false && values.length <= 32,
+          );
+          return { rows: Array.from(result) as T[], rowCount: result.count };
+        }
+        // Any other driver: one Drizzle transaction, both statements started
+        // before either is awaited (pipelined where the driver does that).
+        const s = settingsStatement(settings);
+        const result: unknown = await db.transaction(async (tx) => {
+          const set = Promise.resolve(tx.execute(buildQuery(s.text, s.params)));
+          const query = Promise.resolve(tx.execute(buildQuery(text, params)));
+          const settled = await Promise.allSettled([set, query]);
+          for (const one of settled) if (one.status === "rejected") throw one.reason;
+          return (settled[1] as PromiseFulfilledResult<unknown>).value;
+        });
+        return normalizeResult<T>(result);
+      } catch (e: unknown) {
+        throw wrapError(e);
+      }
+    },
+
     async query<T = Record<string, unknown>>(
       text: string,
       params: SqlParam[] = [],
@@ -229,6 +332,7 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
     },
 
     async transaction<U>(fn: (client: SqlClient) => Promise<U>): Promise<U> {
+      await ready;
       return db.transaction((tx) => fn(createDrizzleClient(tx)));
     },
   };

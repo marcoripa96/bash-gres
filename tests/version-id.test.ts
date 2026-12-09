@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { FsError } from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";

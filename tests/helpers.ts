@@ -9,9 +9,8 @@ import type { SqlClient } from "../lib/core/types.js";
 // Re-export for convenience
 export type { SqlClient };
 
-export const TEST_DB_URL =
-  process.env["TEST_DATABASE_URL"] ??
-  "postgres://postgres:postgres@localhost:5433/bashgres_test";
+export { TEST_DB_URL, WORKER_TAG } from "./test-db.js";
+import { TEST_DB_URL } from "./test-db.js";
 
 export interface TestClient {
   client: SqlClient;
@@ -39,6 +38,28 @@ function createDrizzleTestClient(): TestClient {
   const db = drizzle({ client: sql });
   const client = createDrizzleClient(db);
   return { client, teardown: () => sql.end() };
+}
+
+/**
+ * Drizzle over Bun's SQL client (`drizzle-orm/bun-sql`), as deployed on
+ * Bun: only when the suite runs under Bun (`npm run test:bun`). Prepared
+ * statements stay on, Bun's default. Loaded dynamically: Node cannot
+ * resolve the `bun` module those imports need.
+ */
+const bunSqlFactory: AdapterFactory | null = await (async () => {
+  if (typeof (globalThis as { Bun?: unknown }).Bun === "undefined") return null;
+  const { SQL } = await import("bun");
+  const { drizzle: drizzleBun } = await import("drizzle-orm/bun-sql");
+  return (url: string = TEST_DB_URL): TestClient => {
+    const sql = new SQL({ url, max: 10 });
+    const client = createDrizzleClient(drizzleBun({ client: sql }));
+    return { client, teardown: () => sql.close() };
+  };
+})();
+
+/** The Bun SQL factory for a given connection URL, when running under Bun. */
+export function bunSqlTestClient(url: string): TestClient | null {
+  return bunSqlFactory ? (bunSqlFactory as (url: string) => TestClient)(url) : null;
 }
 
 function createNodePgTestClient(): TestClient {
@@ -90,9 +111,20 @@ export async function resetWorkspace(
 
 export type AdapterFactory = () => TestClient;
 
-export const TEST_ADAPTERS: [string, AdapterFactory][] = [
+/**
+ * `TEST_ADAPTERS=postgres,drizzle` runs only those adapters (a quick loop
+ * while developing); unset, all of them.
+ */
+const adapterFilter = process.env["TEST_ADAPTERS"]?.split(",").map((s) => s.trim()).filter(Boolean);
+
+const ALL_ADAPTERS: [string, AdapterFactory][] = [
   ["postgres", createPostgresTestClient],
   ["postgres-prepared", createPreparedPostgresTestClient],
   ["drizzle", createDrizzleTestClient],
   ["node-postgres", createNodePgTestClient],
+  ...(bunSqlFactory ? [["drizzle-bun-sql", () => bunSqlFactory()] as [string, AdapterFactory]] : []),
 ];
+
+export const TEST_ADAPTERS: [string, AdapterFactory][] = adapterFilter
+  ? ALL_ADAPTERS.filter(([name]) => adapterFilter.includes(name))
+  : ALL_ADAPTERS;

@@ -16,8 +16,64 @@ import type {
   BlobChunk,
   BackfillChunksResult,
   IndexChunkEmbeddingsResult,
+  GrepOptions,
+  GrepLinesOptions,
+  GrepMatch,
+  GrepCount,
+  GrepFilesOptions,
 } from "./types.js";
 import { FsError, SqlError } from "./types.js";
+import { compileGrepPattern, GrepPatternError } from "./grep-pattern.js";
+import {
+  grepQuery,
+  GREP_PARALLEL_SETTINGS,
+  GREP_PROBE_FUNCTION,
+  type GrepLineRow,
+  type GrepMode,
+} from "./grep.js";
+
+const GREP_DEFAULT_LIMIT = 1000;
+const GREP_MAX_LIMIT = 100_000;
+
+/**
+ * Per client: whether the trigram probe function exists and whether
+ * row-level security applies to the client's role on fs_blobs. Looked up
+ * once (one statement); a statement that finds the function gone drops
+ * the entry and looks again.
+ */
+const grepAccessCache = new WeakMap<
+  SqlClient,
+  Promise<{ probeFunction: boolean; rls: boolean }>
+>();
+
+function grepAccess(
+  key: SqlClient,
+  tx: SqlClient,
+): Promise<{ probeFunction: boolean; rls: boolean }> {
+  let access = grepAccessCache.get(key);
+  if (!access) {
+    access = tx
+      .query<{ fn: boolean; rls: boolean }>(
+        `SELECT to_regprocedure('${GREP_PROBE_FUNCTION}(text,text,integer)') IS NOT NULL AS fn,
+                row_security_active('fs_blobs') AS rls`,
+      )
+      .then((r) => ({ probeFunction: r.rows[0]!.fn, rls: r.rows[0]!.rls }));
+    grepAccessCache.set(key, access);
+    access.catch(() => grepAccessCache.delete(key));
+  }
+  return access;
+}
+
+/** Context lines: GNU accepts any count; past the cap, the file is the limit anyway. */
+function clampGrepContext(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 0;
+  return Math.min(Math.max(0, Math.floor(value)), GREP_MAX_LIMIT);
+}
+
+function clampGrepCount(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(1, Math.floor(value)), GREP_MAX_LIMIT);
+}
 import { chunkMarkdown } from "./chunking.js";
 import {
   pathToLtree,
@@ -1760,6 +1816,139 @@ export class PgFileSystem extends FsWriteOpsBase {
       }
       return results.map((r) => ({ ...r, path: this.toUserPath(r.path) }));
     });
+  }
+
+  // -- Public API: Grep -------------------------------------------------------
+  //
+  // GNU grep's semantics over the files visible at this handle's version:
+  // substrings and regexes, not words. Each call is one statement, whatever
+  // the number of files, and only the output leaves the database. With
+  // `setup({ enableTrigramSearch: true })` a trigram index narrows the files
+  // to read; without it, grep reads the files in scope. Several patterns
+  // select a line when any one matches (grep's `-e`). Binary files are
+  // skipped. Results are in path order. A malformed pattern throws
+  // `GrepPatternError`.
+
+  /**
+   * The selected lines (`grep`), with context lines (`-A`/`-B`), matching
+   * parts (`-o`) and byte offsets (`-b`) on request.
+   */
+  async grep(
+    pattern: string | readonly string[],
+    opts?: GrepLinesOptions,
+  ): Promise<GrepMatch[]> {
+    const rows = (await this.runGrep(pattern, opts, {
+      kind: "lines",
+      before: clampGrepContext(opts?.before),
+      after: clampGrepContext(opts?.after),
+      onlyMatching: opts?.onlyMatching ?? false,
+      byteOffsets: opts?.byteOffsets ?? false,
+    }, clampGrepCount(opts?.limit, GREP_DEFAULT_LIMIT))) as GrepLineRow[];
+    return rows.map((r) => {
+      const match: GrepMatch = {
+        path: r.path,
+        line: r.line,
+        text: r.text,
+        context: r.context,
+      };
+      if (r.byteOffset !== null) match.byteOffset = r.byteOffset;
+      if (r.parts !== null) {
+        match.parts = r.parts.map((p) =>
+          p.byteOffset === null ? { text: p.text } : { text: p.text, byteOffset: p.byteOffset },
+        );
+      }
+      return match;
+    });
+  }
+
+  /** Selected lines per file (`grep -c`), every text file in scope listed. */
+  async grepCount(
+    pattern: string | readonly string[],
+    opts?: GrepOptions,
+  ): Promise<GrepCount[]> {
+    return (await this.runGrep(pattern, opts, { kind: "count" }, 0)) as GrepCount[];
+  }
+
+  /**
+   * The files with a selected line (`grep -l`), or with `withMatch: false`
+   * the text files without one (`grep -L`).
+   */
+  async grepFiles(
+    pattern: string | readonly string[],
+    opts?: GrepFilesOptions,
+  ): Promise<string[]> {
+    return (await this.runGrep(
+      pattern,
+      opts,
+      { kind: "files", withMatch: opts?.withMatch ?? true },
+      0,
+    )) as string[];
+  }
+
+  private async runGrep(
+    pattern: string | readonly string[],
+    opts: GrepOptions | undefined,
+    mode: GrepMode,
+    limit: number,
+  ): Promise<GrepLineRow[] | GrepCount[] | string[]> {
+    const compiled = compileGrepPattern(pattern, {
+      syntax: opts?.syntax ?? "extended",
+      wordMatch: opts?.wordMatch,
+      lineMatch: opts?.lineMatch,
+    });
+    const maxPerFile =
+      opts?.maxPerFile === undefined
+        ? null
+        : Math.max(0, Math.floor(opts.maxPerFile));
+    const raw = opts?.path ?? "/";
+    const userPaths = [...new Set((typeof raw === "string" ? [raw] : [...raw]).map(normalizePath))];
+    if (userPaths.length === 0) return [];
+    for (const p of userPaths) this.guardRead(p);
+    const internal = userPaths.map((p) => this.toInternalPath(p));
+    const run = async (tx: SqlClient, retried: boolean): Promise<GrepLineRow[] | GrepCount[] | string[]> => {
+      const versionId = await this.getCurrentVersionId(tx);
+      const access = await grepAccess(this.client, tx);
+      let rows;
+      try {
+        rows = await grepQuery(tx, this.workspaceId, versionId, compiled, {
+          paths: internal,
+          ignoreCase: opts?.ignoreCase ?? false,
+          invert: opts?.invert ?? false,
+          maxPerFile,
+          limit,
+          mode,
+          excludes: this.excludes,
+          mounts: this.mounts,
+          // Under row-level security the index serves only through the
+          // SECURITY DEFINER probe; without it, inline (the statement
+          // checks row_security_active itself and scans).
+          probe: access.rls && access.probeFunction ? "function" : "inline",
+        });
+      } catch (e) {
+        if (e instanceof SqlError && e.code === "2201B") {
+          throw new GrepPatternError(e.message);
+        }
+        // The probe function is gone since it was looked up: look again.
+        if (e instanceof SqlError && e.code === "42883" && !retried) {
+          grepAccessCache.delete(this.client);
+          return run(tx, true);
+        }
+        throw e;
+      }
+      if (mode.kind === "files") {
+        return (rows as string[]).map((p) => this.toUserPath(p));
+      }
+      return (rows as Array<GrepLineRow | GrepCount>).map((r) => ({
+        ...r,
+        path: this.toUserPath(r.path),
+      })) as GrepLineRow[] | GrepCount[];
+    };
+    // Lines: one serial statement in path order, which a LIMIT ends early.
+    // Counts and file lists read every file in scope: in a transaction of
+    // their own, so the planner may spread the matching over workers.
+    return mode.kind === "lines"
+      ? this.withReadOnlyWorkspace((tx) => run(tx, false))
+      : this.withParallelRead((tx) => run(tx, false), GREP_PARALLEL_SETTINGS);
   }
 
   // -- Public API: Glob -------------------------------------------------------

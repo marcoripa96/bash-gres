@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
 import { TEST_ADAPTERS, resetWorkspace } from "../../tests/helpers.js";
 import { ensureSetup } from "../../tests/global-setup.js";
 import { PgFileSystem } from "./filesystem.js";

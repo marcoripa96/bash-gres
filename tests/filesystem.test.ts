@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import { ensureSetup } from "./global-setup.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { queryWithSettings } from "../lib/core/tx-settings.js";
 import type { SqlClient } from "./helpers.js";
 
 function countTransactions(inner: SqlClient): {
@@ -12,6 +13,9 @@ function countTransactions(inner: SqlClient): {
   return {
     client: {
       query: (text, params) => inner.query(text, params),
+      // A read with its settings: one exchange, not a transaction of ours.
+      queryWithSettings: (settings, text, params) =>
+        queryWithSettings(inner, settings, text, params),
       transaction: async (fn) => {
         transactions++;
         return inner.transaction(fn);

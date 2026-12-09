@@ -8,6 +8,8 @@ import type {
   DropWorkspaceResult,
 } from "../../core/types.js";
 import { SqlError } from "../../core/types.js";
+import type { TxSettings } from "../../core/types.js";
+import { settingsLiteralSql, settingsStatement } from "../../core/tx-settings.js";
 import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
@@ -37,6 +39,8 @@ export interface NodePgPoolClient {
     rowCount: number | null;
   }>;
   release(err?: Error | boolean): void;
+  /** pg >= 8.23: true when the client pipelines queued queries. */
+  pipeline?: boolean;
 }
 
 /**
@@ -107,6 +111,10 @@ function wrapPoolClient(poolClient: NodePgPoolClient): SqlClient {
  * ```
  */
 export function createNodePgClient(pool: NodePgPool): SqlClient {
+  // Only a real pool gets the pipelined path: a single `pg.Client` (maybe
+  // inside the caller's transaction) has no `totalCount`, and its reads take
+  // the core fallback, a savepoint in whatever transaction it is in.
+  const isPool = typeof (pool as { totalCount?: unknown }).totalCount === "number";
   return {
     async query<T = Record<string, unknown>>(
       text: string,
@@ -141,7 +149,61 @@ export function createNodePgClient(pool: NodePgPool): SqlClient {
         poolClient.release();
       }
     },
+
+    ...(isPool
+      ? {
+        async queryWithSettings<T = Record<string, unknown>>(
+          settings: TxSettings,
+          text: string,
+          params: SqlParam[] = [],
+        ): Promise<QueryResult<T>> {
+          try {
+            const result = await nodePgQueryWithSettings(pool, settings, text, params);
+            return { rows: result.rows as T[], rowCount: result.rowCount };
+          } catch (e: unknown) {
+            throw wrapError(e);
+          }
+        },
+        }
+      : {}),
   };
+}
+
+type PgResult = { rows: Record<string, unknown>[]; rowCount: number | null };
+
+/**
+ * [settings][query] as one transaction on a pooled client.
+ * Pipelining client (pg >= 8.23, `pipeline: true`): BEGIN, settings, query
+ * and COMMIT leave in one write. Otherwise: `BEGIN; settings` as one
+ * simple-protocol message, the query, then COMMIT behind the result.
+ */
+export async function nodePgQueryWithSettings(
+  pool: NodePgPool,
+  settings: TxSettings,
+  text: string,
+  params: SqlParam[],
+): Promise<PgResult> {
+  const c = await pool.connect();
+  const release = (): void => c.release();
+  const drop = (e: Error): void => c.release(e);
+  if (c.pipeline === true) {
+    const s = settingsStatement(settings);
+    const head = [c.query("BEGIN"), c.query(s.text, s.params)];
+    const query = c.query(text, params as unknown[]);
+    void c.query("COMMIT").then(release, drop);
+    const settled = await Promise.allSettled([...head, query]);
+    for (const one of settled) if (one.status === "rejected") throw one.reason;
+    return (settled[2] as PromiseFulfilledResult<PgResult>).value;
+  }
+  try {
+    await c.query(`BEGIN; ${settingsLiteralSql(settings)}`);
+    const result = await c.query(text, params as unknown[]);
+    void c.query("COMMIT").then(release, drop);
+    return result;
+  } catch (e: unknown) {
+    void c.query("ROLLBACK").then(release, drop);
+    throw e;
+  }
 }
 
 // -- setup (node-postgres-native) ---------------------------------------------

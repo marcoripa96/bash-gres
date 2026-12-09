@@ -545,12 +545,62 @@ error explaining exactly this; older bash-gres versions keep working against
 a migrated database (they simply never touch the table, and chunk rows are
 cleaned up by the FK cascade when blobs are deleted).
 
+## Grep
+
+Search does ranked sections; `grep()` does what grep does: substrings and
+regexes, line by line, every match. It runs GNU grep's dialects (`-G` basic,
+`-E` extended, `-F` fixed) over the files visible at the handle's version,
+in one statement whatever the number of files, and only the output lines
+leave the database.
+
+```ts
+await fs.grep("getUserBy")                       // substrings, inside words
+// [{ path: "/src/auth.ts", line: 4, text: "  const user = getUserById(token);", context: false }]
+await fs.grep("^export (function|const)", { path: ["/src", "/lib/util.ts"] })
+await fs.grep(["TODO", "FIXME"], { ignoreCase: true, wordMatch: true, maxPerFile: 5 })
+await fs.grep("TODO", { before: 2, after: 2 })    // context lines, marked context: true
+await fs.grep("v\\d+", { onlyMatching: true, byteOffsets: true }) // .parts, .byteOffset
+await fs.grep("debug", { invert: true, path: "/app.log" })        // -v
+await fs.grepCount("TODO", { path: "/src" })      // [{ path, count }] for every text file
+await fs.grepFiles("TODO")                        // -l; { withMatch: false } for -L
+```
+
+Results are in path order. Binary files are skipped. A malformed pattern
+throws `GrepPatternError`. `limit` caps the lines returned (default 1000).
+
+**Index.** Without one, grep reads the files in scope. With
+`setup(client, { enableTrigramSearch: true })` (extensions `pg_trgm` and
+`btree_gin`, a GIN index on `fs_blobs (workspace_id, content)`), a pattern
+holding three or more letters or digits in a row starts from the matching
+blobs instead: on 20,000 files, a pattern found in a few hundred of them
+returns in milliseconds rather than reading all of them. Past 5000 matching
+blobs, grep reads the scope in path order, which a common pattern ends
+early. The index does not serve a database role subject to row-level
+security (`LIKE` and `~` are not leakproof, so Postgres will not use them
+in an index scan under a policy): such a role greps by reading the scope.
+
+**In just-bash**, `createGrepCommand()` replaces the session's `grep` with
+one that runs on these calls: `-r`, named files and globs, `-c -l -L -o -v
+-n -b -h -H -m -q -s -w -x -i -A -B -C`, `-e`, `-E -F -G`, `--include`,
+`--exclude`, `--exclude-dir`. Output matches GNU grep's (the tests run
+GNU grep's own test cases against both). It hands anything else (stdin,
+`-P`, `-f`, `-z`, `--color=always`, paths on a non-PgFileSystem mount of a
+`MountableFs`) to just-bash's built-in grep.
+
+```ts
+import { createGrepCommand } from "bash-gres/just-bash"
+
+const bash = new Bash({ fs, customCommands: [createGrepCommand()] })
+await bash.exec("grep -rn -C1 'TODO' src docs")
+```
+
 ## Requirements
 
 - PostgreSQL 15+ with the `ltree` extension
 - Node.js 18+
 - Optional: `pg_textsearch` for BM25 full-text search
 - Optional: `pgvector` for semantic/hybrid search
+- Optional: `pg_trgm` and `btree_gin` for indexed grep
 
 ## Subpath Exports
 

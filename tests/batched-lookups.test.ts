@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import { ensureSetup } from "./global-setup.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { queryWithSettings } from "../lib/core/tx-settings.js";
 import type { SqlClient, TraceEvent } from "../lib/core/types.js";
 
 const WS = "batched-lookups";
@@ -159,6 +160,13 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
         return client.query(text, params);
       },
       transaction: (fn) => client.transaction(fn),
+      queryWithSettings: (settings, text, params) => {
+        if (text.includes("ANY($2::ltree[])")) {
+          batchFailures++;
+          return Promise.reject(new Error("statement timeout"));
+        }
+        return queryWithSettings(client, settings, text, params);
+      },
     };
     const flaky = new PgFileSystem({ db: failing, workspaceId: WS });
     const results = await Promise.all(

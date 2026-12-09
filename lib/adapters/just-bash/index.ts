@@ -14,10 +14,13 @@
  *
  * Dispatch follows the handle: a `PgFileSystem` constructed with the `embed`
  * option searches hybrid (BM25 + vector, RRF-fused); without one it is
- * BM25-only — same query language, weaker recall, zero configuration. All
- * imports from just-bash are type-only, so the optional peer dependency
- * stays optional.
+ * BM25-only — same query language, weaker recall, zero configuration.
+ *
+ * `trustedIo` is the `runIo` to give a `PgFileSystem` used inside a
+ * `Bash`. This subpath imports just-bash (for `DefenseInDepthBox`): load it
+ * only where just-bash is installed.
  */
+import { DefenseInDepthBox } from "just-bash";
 import type { Command, CommandContext, ExecResult } from "just-bash";
 import type { PgFileSystem } from "../../core/filesystem.js";
 import type { ChunkSearchResult } from "../../core/types.js";
@@ -149,3 +152,25 @@ export function createSemgrepCommand(
     },
   };
 }
+
+/**
+ * `PgFileSystemOptions.runIo` for a filesystem used inside a just-bash
+ * `Bash`: runs each database call as trusted host code
+ * (`DefenseInDepthBox.runTrustedAsync`). While a script runs, just-bash
+ * blocks timers and `process.env`, which the drivers (postgres.js, pg) use.
+ * Trust covers the script's execution while the call is pending, as for
+ * just-bash's own trusted commands.
+ *
+ *     const fs = new PgFileSystem({ db, runIo: trustedIo });
+ *     const bash = new Bash({ fs });
+ */
+export function trustedIo<T>(io: () => Promise<T>): Promise<T> {
+  return DefenseInDepthBox.runTrustedAsync(io);
+}
+
+export {
+  createGrepCommand,
+  runBuiltinGrep,
+  GREP_COMMAND_MAX_LINES,
+  type CreateGrepCommandOptions,
+} from "./grep-command.js";

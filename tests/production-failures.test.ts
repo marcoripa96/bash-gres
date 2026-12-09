@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
 import type postgres from "postgres";
 import pg from "pg";
 import { ensureSetup } from "./global-setup.js";
@@ -8,9 +8,7 @@ import { createNodePgClient } from "../lib/adapters/node-postgres/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { FsError, type SqlClient } from "../lib/core/types.js";
 
-const TEST_DB_URL =
-  process.env["TEST_DATABASE_URL"] ??
-  "postgres://postgres:postgres@localhost:5433/bashgres_test";
+import { TEST_DB_URL, WORKER_TAG } from "./test-db.js";
 
 const RLS_TABLES = [
   "fs_versions",
@@ -122,7 +120,7 @@ describe("production failure modes", () => {
     // queries under a dedicated NOBYPASSRLS role via `SET LOCAL ROLE`.
     const wsA = "ws-rls-a";
     const wsB = "ws-rls-b";
-    const ROLE = "bashgres_rls_test";
+    const ROLE = `bashgres_rls_test_${WORKER_TAG}`;
 
     async function setRls(enable: boolean): Promise<void> {
       for (const table of RLS_TABLES) {

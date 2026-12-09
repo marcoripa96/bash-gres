@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
+import { trustedIo } from "../lib/adapters/just-bash/index.js";
 import { Bash } from "just-bash";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
@@ -18,7 +19,7 @@ import type { SqlParam } from "../lib/core/types.js";
 const WS = "mounts-test";
 
 async function seed(client: SqlClient): Promise<PgFileSystem> {
-  const root = new PgFileSystem({ db: client, workspaceId: WS });
+  const root = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS });
   await root.init();
   await root.mkdir("/users/u1/chats", { recursive: true });
   await root.mkdir("/users/u1/preferences", { recursive: true });
@@ -41,7 +42,7 @@ function viewForU1(
   allowedClients: string[],
   version?: string,
 ): PgFileSystem {
-  return new PgFileSystem({
+  return new PgFileSystem({ runIo: trustedIo, 
     db: client,
     workspaceId: WS,
     version,
@@ -144,7 +145,7 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
   });
 
   it("enforces readonly root and most-specific overlapping mounts", async () => {
-    const roRoot = new PgFileSystem({
+    const roRoot = new PgFileSystem({ runIo: trustedIo, 
       db: client,
       workspaceId: WS,
       mount: [{ path: "/", readonly: true }],
@@ -156,7 +157,7 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
       roRoot.writeFile("/users/u1/preferences/blocked.txt", "x"),
     ).rejects.toMatchObject({ code: "EACCES" });
 
-    const readonlyChild = new PgFileSystem({
+    const readonlyChild = new PgFileSystem({ runIo: trustedIo, 
       db: client,
       workspaceId: WS,
       mount: [
@@ -170,7 +171,7 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
     await readonlyChild.writeFile("/users/u2/chats/allowed.txt", "ok\n");
     expect(await root.readFile("/users/u2/chats/allowed.txt")).toBe("ok\n");
 
-    const writableChild = new PgFileSystem({
+    const writableChild = new PgFileSystem({ runIo: trustedIo, 
       db: client,
       workspaceId: WS,
       mount: [

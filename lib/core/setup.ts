@@ -1,5 +1,6 @@
 import type { SqlClient, SetupOptions } from "./types.js";
 import { FROZEN_VERSION_DETAIL } from "./filesystem/internals/constants.js";
+import { GREP_TRGM_INDEX } from "./grep.js";
 
 const TABLE_DDL = `
 CREATE TABLE IF NOT EXISTS fs_version_roots (
@@ -238,6 +239,16 @@ CREATE INDEX IF NOT EXISTS idx_fs_versions_parent
   ON fs_versions (workspace_id, version_root_id, parent_version_id);
 `;
 
+/**
+ * Trigram index for `grep()`: workspace first (btree_gin), so a lookup
+ * reads only the workspace's posting lists instead of every tenant's
+ * blobs that share the pattern's trigrams.
+ */
+export const TRGM_INDEX_DDL = `
+CREATE INDEX IF NOT EXISTS ${GREP_TRGM_INDEX}
+  ON fs_blobs USING gin (workspace_id, content gin_trgm_ops);
+`;
+
 const FTS_INDEX_DDL = `
 CREATE INDEX IF NOT EXISTS idx_fs_blob_chunks_content_bm25
   ON fs_blob_chunks USING bm25 (content)
@@ -326,6 +337,7 @@ export async function setup(
     enableFullTextSearch = true,
     enableVectorSearch = false,
     embeddingDimensions,
+    enableTrigramSearch = false,
     skipExtensions = false,
   } = options;
 
@@ -343,6 +355,12 @@ export async function setup(
     if (enableVectorSearch) {
       await ddl(client, "CREATE EXTENSION IF NOT EXISTS vector");
     }
+    if (enableTrigramSearch) {
+      await ddl(
+        client,
+        "CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE EXTENSION IF NOT EXISTS btree_gin",
+      );
+    }
   }
 
   await ddl(client, TABLE_DDL);
@@ -352,6 +370,10 @@ export async function setup(
 
   if (enableFullTextSearch) {
     await ddl(client, FTS_INDEX_DDL);
+  }
+
+  if (enableTrigramSearch) {
+    await ddl(client, TRGM_INDEX_DDL);
   }
 
   if (enableRLS) {

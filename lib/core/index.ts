@@ -62,12 +62,18 @@ export {
   type BlobChunk,
   type BackfillChunksResult,
   type ChunkSearchResult,
+  type GrepOptions,
+  type GrepLinesOptions,
+  type GrepMatch,
+  type GrepCount,
+  type GrepFilesOptions,
   type IndexChunkEmbeddingsResult,
   type TraceEvent,
   type TraceQueryEvent,
   type TraceOpEvent,
   type TraceOpRef,
 } from "./types.js";
+export { GrepPatternError } from "./grep-pattern.js";
 export { contentHash } from "./filesystem/internals/hashes.js";
 export {
   createUnifiedDiff,

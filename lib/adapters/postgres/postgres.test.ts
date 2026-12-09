@@ -1,11 +1,9 @@
-import { describe, it, expect, beforeAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterEach } from "bun:test";
 import postgres from "postgres";
 import { createPostgresClient, PgFileSystem } from "./index.js";
 import { setup } from "../../core/setup.js";
 
-const TEST_DB_URL =
-  process.env["TEST_DATABASE_URL"] ??
-  "postgres://postgres:postgres@localhost:5433/bashgres_test";
+import { TEST_DB_URL } from "../../../tests/test-db.js";
 
 const WORKSPACE_ID = "postgres-adapter-prepare-test";
 

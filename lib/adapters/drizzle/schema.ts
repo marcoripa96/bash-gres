@@ -16,6 +16,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { PgPolicy } from "drizzle-orm/pg-core";
+import { GREP_TRGM_INDEX } from "../../core/grep.js";
 
 export const ltreeType = customType<{ data: string }>({
   dataType() {
@@ -36,6 +37,9 @@ export interface SchemaOptions {
   enableFullTextSearch?: boolean;
   enableVectorSearch?: boolean;
   embeddingDimensions?: number;
+  /** The trigram index `grep()` uses, as `setup({ enableTrigramSearch })`.
+   *  Default false. Needs `pg_trgm` and `btree_gin` (`preMigrationSQL()`). */
+  enableTrigramSearch?: boolean;
 }
 
 export interface BashGresSchema {
@@ -224,6 +228,15 @@ function buildBlobs(options: SchemaOptions) {
     (table) => [
       primaryKey({ columns: [table.workspaceId, table.hash] }),
       workspaceIdCheck("fs_blobs"),
+      ...(options.enableTrigramSearch
+        ? [
+            index(GREP_TRGM_INDEX).using(
+              "gin",
+              table.workspaceId,
+              table.content.op("gin_trgm_ops"),
+            ),
+          ]
+        : []),
       ...workspacePolicies(options),
     ],
   );

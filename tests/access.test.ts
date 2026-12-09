@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
+import { trustedIo } from "../lib/adapters/just-bash/index.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import { ensureSetup } from "./global-setup.js";
 import { Bash } from "just-bash";
@@ -44,10 +45,10 @@ describe.each(TEST_ADAPTERS)("rootDir [%s]", (_name, factory) => {
 
     beforeEach(async () => {
       await resetWorkspace(client, WS_ROOT);
-      adminFs = new PgFileSystem({ db: client, workspaceId: WS_ROOT });
+      adminFs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT });
       await adminFs.init();
 
-      fs = new PgFileSystem({ db: client, workspaceId: WS_ROOT, rootDir: "/jail" });
+      fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT, rootDir: "/jail" });
       await fs.init();
     });
 
@@ -158,13 +159,13 @@ describe.each(TEST_ADAPTERS)("rootDir [%s]", (_name, factory) => {
 
     beforeEach(async () => {
       await resetWorkspace(client, WS_ROOT);
-      adminFs = new PgFileSystem({ db: client, workspaceId: WS_ROOT });
+      adminFs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT });
       await adminFs.init();
       // Create /secret outside jail
       await adminFs.mkdir("/secret");
       await adminFs.writeFile("/secret/data.txt", "top secret");
 
-      fs = new PgFileSystem({ db: client, workspaceId: WS_ROOT, rootDir: "/jail" });
+      fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT, rootDir: "/jail" });
       await fs.init();
       await fs.mkdir("/dir");
     });
@@ -195,7 +196,7 @@ describe.each(TEST_ADAPTERS)("rootDir [%s]", (_name, factory) => {
 
     beforeEach(async () => {
       await resetWorkspace(client, WS_ROOT);
-      fs = new PgFileSystem({ db: client, workspaceId: WS_ROOT });
+      fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT });
       await fs.init();
     });
 
@@ -213,7 +214,7 @@ describe.each(TEST_ADAPTERS)("rootDir [%s]", (_name, factory) => {
 
     beforeEach(async () => {
       await resetWorkspace(client, WS_ROOT);
-      fs = new PgFileSystem({ db: client, workspaceId: WS_ROOT, rootDir: "/jail" });
+      fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT, rootDir: "/jail" });
       await fs.init();
       bash = new Bash({ fs, cwd: "/" });
       await fs.writeFile("/file.txt", "hello");
@@ -267,7 +268,7 @@ describe.each(TEST_ADAPTERS)("edge cases [%s]", (_name, factory) => {
   });
 
   it("rootDir that does not yet exist is created by init", async () => {
-    const fs = new PgFileSystem({
+    const fs = new PgFileSystem({ runIo: trustedIo, 
       db: client,
       workspaceId: WS_EDGE,
       rootDir: "/deep/nested/root",

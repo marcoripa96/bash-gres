@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import type {
+  TxSettings,
   QueryResult,
   SqlClient,
   SqlParam,
@@ -150,6 +151,45 @@ export function traceSqlClient(
     transaction<U>(fn: (tx: SqlClient) => Promise<U>): Promise<U> {
       return inner.transaction((tx) => fn(traceSqlClient(tx, sink, true)));
     },
+    ...(inner.queryWithSettings
+      ? {
+          async queryWithSettings<T = Record<string, unknown>>(
+            settings: TxSettings,
+            text: string,
+            params: SqlParam[] = [],
+          ): Promise<QueryResult<T>> {
+            const frame = currentOp.getStore() ?? null;
+            const op = frame ? { id: frame.id, name: frame.name } : null;
+            const t0 = now();
+            let rows = 0;
+            let error: unknown;
+            try {
+              const r = await inner.queryWithSettings!<T>(settings, text, params);
+              rows = r.rows.length;
+              return r;
+            } catch (e) {
+              error = e;
+              throw e;
+            } finally {
+              const durationMs = now() - t0;
+              if (frame) {
+                frame.queries++;
+                frame.sqlMs += durationMs;
+              }
+              emit(sink, {
+                type: "query",
+                sql: text,
+                paramCount: params.length,
+                durationMs,
+                rows,
+                transaction: inTransaction,
+                op,
+                ...(error === undefined ? {} : { error }),
+              });
+            }
+          },
+        }
+      : {}),
   };
 }
 
