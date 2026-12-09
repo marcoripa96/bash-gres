@@ -3,6 +3,7 @@ import type { SQL, SQLChunk, SQLWrapper } from "drizzle-orm";
 
 import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
 import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
+import { pgArrayLiteral } from "../../core/pg-array.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
   settingsLiteralSql,
@@ -37,28 +38,6 @@ export interface DrizzleDb {
 }
 
 // -- SQL builder --------------------------------------------------------------
-
-function pgArrayLiteral(arr: unknown[]): string {
-  return `{${arr
-    .map((v) => {
-      if (v === null || v === undefined) return "NULL";
-      const s = String(v);
-      if (
-        s === "" ||
-        s.includes(",") ||
-        s.includes('"') ||
-        s.includes("\\") ||
-        s.includes("{") ||
-        s.includes("}") ||
-        s.includes(" ") ||
-        s.toUpperCase() === "NULL"
-      ) {
-        return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
-      }
-      return s;
-    })
-    .join(",")}}`;
-}
 
 /** A query text split at its `$n` placeholders: `strings[i]` precedes
  *  `params[slots[i] - 1]`, and the last string follows the last slot. */

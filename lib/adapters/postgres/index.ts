@@ -2,6 +2,7 @@ import type postgres from "postgres";
 
 import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
 import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
+import { arraysAsLiterals } from "../../core/pg-array.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
   settingsLiteralSql,
@@ -87,7 +88,7 @@ function wrapTransactionSql<TTypes extends Record<string, unknown>>(
       try {
         const result = await tx.unsafe<Record<string, unknown>[]>(
           text,
-          params as postgres.SerializableParameter[],
+          arraysAsLiterals(params) as postgres.SerializableParameter[],
           queryOptions(params)
         );
         return {
@@ -143,7 +144,7 @@ export function createPostgresClient<
       try {
         const result = await sql.unsafe<Record<string, unknown>[]>(
           text,
-          params as postgres.SerializableParameter[],
+          arraysAsLiterals(params) as postgres.SerializableParameter[],
           queryOptions(params)
         );
         return {
@@ -282,7 +283,7 @@ export async function postgresJsQueryWithSettings(
   if (typeof sql.batch === "function") {
     const rs = await sql.batch([
       ...head.map((s) => sql.unsafe(s.text, s.params, { prepare })),
-      sql.unsafe(text, params as unknown[], { prepare }),
+      sql.unsafe(text, arraysAsLiterals(params), { prepare }),
     ]);
     return rs.at(-1)!;
   }
@@ -296,7 +297,7 @@ export async function postgresJsQueryWithSettings(
         ...head.map((s) => r.unsafe(s.text, s.params, { prepare }).execute()),
       ]
     : [r.unsafe(`BEGIN; ${settingsLiteralSql(settings)}`).execute()];
-  const query = r.unsafe(text, params as unknown[], { prepare }).execute();
+  const query = r.unsafe(text, arraysAsLiterals(params), { prepare }).execute();
   // COMMIT also ends a failed transaction (as a rollback). The connection is
   // released before this resolves: postgres.js 3.x `sql.end()` never returns
   // when a reserved connection is released after it was called.
