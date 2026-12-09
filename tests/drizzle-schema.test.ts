@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { drizzle } from "drizzle-orm/postgres-js";
+
 import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
 import type postgres from "postgres";
+
 import { createSchema } from "../lib/adapters/drizzle/schema.js";
 import { ensureSetup } from "./global-setup.js";
 import { createTestSql } from "./helpers.js";
@@ -47,7 +49,7 @@ describe("createSchema drizzle typing", () => {
     expect(schema.fsChunkEmbeddings.embedding.name).toBe("embedding");
     expect("fsChunkEmbeddings" in createSchema()).toBe(false);
     expect(() => createSchema({ enableVectorSearch: true })).toThrow(
-      "embeddingDimensions is required",
+      "embeddingDimensions is required"
     );
   });
 });

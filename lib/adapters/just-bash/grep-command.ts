@@ -29,7 +29,13 @@
  * followed, with `-R` either. Output stops at `GREP_COMMAND_MAX_LINES`
  * lines with a note on stderr.
  */
-import type { Command, CommandContext, ExecResult, IFileSystem } from "just-bash";
+import type {
+  Command,
+  CommandContext,
+  ExecResult,
+  IFileSystem,
+} from "just-bash";
+
 import { PgFileSystem } from "../../core/filesystem.js";
 import { GrepPatternError } from "../../core/grep-pattern.js";
 import type { GrepMatch, GrepOptions } from "../../core/types.js";
@@ -80,7 +86,7 @@ interface ParsedGrep {
   context: number | null;
   groupSeparator: string | null;
   /** `--include` / `--exclude` in order: the last that matches decides. */
-  fileRules: Array<{ include: boolean; re: RegExp }>;
+  fileRules: { include: boolean; re: RegExp }[];
   excludeDir: RegExp[];
 }
 
@@ -155,10 +161,19 @@ const VALUE_OPTIONS: Record<string, (p: ParsedGrep, v: string) => boolean> = {
   C: (p, v) => setCount(v, (n) => (p.context = n)),
   context: (p, v) => setCount(v, (n) => (p.context = n)),
   "group-separator": (p, v) => ((p.groupSeparator = v), true),
-  include: (p, v) => (p.fileRules.push({ include: true, re: fnmatchRegex(v) }), true),
-  exclude: (p, v) => (p.fileRules.push({ include: false, re: fnmatchRegex(v) }), true),
+  include: (p, v) => (
+    p.fileRules.push({ include: true, re: fnmatchRegex(v) }),
+    true
+  ),
+  exclude: (p, v) => (
+    p.fileRules.push({ include: false, re: fnmatchRegex(v) }),
+    true
+  ),
   // GNU strips trailing slashes from --exclude-dir.
-  "exclude-dir": (p, v) => (p.excludeDir.push(fnmatchRegex(v.replace(/(.)\/+$/, "$1"))), true),
+  "exclude-dir": (p, v) => (
+    p.excludeDir.push(fnmatchRegex(v.replace(/(.)\/+$/, "$1"))),
+    true
+  ),
 };
 
 /**
@@ -166,26 +181,69 @@ const VALUE_OPTIONS: Record<string, (p: ParsedGrep, v: string) => boolean> = {
  * it names one of these alone (`--group=XYZ`, `--no-gr`).
  */
 const GNU_LONG_OPTIONS = [
-  "after-context", "basic-regexp", "before-context", "binary-files", "byte-offset",
-  "binary", "color", "colour", "context", "count", "dereference-recursive", "devices",
-  "directories", "exclude", "exclude-dir", "exclude-from", "extended-regexp", "file",
-  "files-with-matches", "files-without-match", "fixed-strings", "group-separator", "help",
-  "ignore-case", "include", "initial-tab", "invert-match", "label", "line-buffered",
-  "line-number", "line-regexp", "max-count", "no-filename", "no-group-separator",
-  "no-ignore-case", "no-messages", "null", "null-data", "only-matching", "perl-regexp",
-  "quiet", "recursive", "regexp", "silent", "text", "version", "with-filename",
+  "after-context",
+  "basic-regexp",
+  "before-context",
+  "binary-files",
+  "byte-offset",
+  "binary",
+  "color",
+  "colour",
+  "context",
+  "count",
+  "dereference-recursive",
+  "devices",
+  "directories",
+  "exclude",
+  "exclude-dir",
+  "exclude-from",
+  "extended-regexp",
+  "file",
+  "files-with-matches",
+  "files-without-match",
+  "fixed-strings",
+  "group-separator",
+  "help",
+  "ignore-case",
+  "include",
+  "initial-tab",
+  "invert-match",
+  "label",
+  "line-buffered",
+  "line-number",
+  "line-regexp",
+  "max-count",
+  "no-filename",
+  "no-group-separator",
+  "no-ignore-case",
+  "no-messages",
+  "null",
+  "null-data",
+  "only-matching",
+  "perl-regexp",
+  "quiet",
+  "recursive",
+  "regexp",
+  "silent",
+  "text",
+  "version",
+  "with-filename",
   "word-regexp",
 ];
 
 /** The long option a name or unambiguous prefix stands for; null if none. */
 function longName(given: string): string | null {
-  if (GNU_LONG_OPTIONS.includes(given)) return given;
+  if (GNU_LONG_OPTIONS.includes(given)) {
+    return given;
+  }
   const matches = GNU_LONG_OPTIONS.filter((o) => o.startsWith(given));
   return matches.length === 1 ? matches[0]! : null;
 }
 
 function setCount(raw: string, set: (n: number) => void): boolean {
-  if (!/^\d+$/.test(raw)) return false;
+  if (!/^\d+$/.test(raw)) {
+    return false;
+  }
   set(Number(raw));
   return true;
 }
@@ -232,16 +290,24 @@ export function parseGrepArgs(args: string[]): ParsedGrep | null {
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       const name = longName(eq === -1 ? arg.slice(2) : arg.slice(2, eq));
-      if (name === null) return null;
+      if (name === null) {
+        return null;
+      }
       const valued = VALUE_OPTIONS[name];
       if (valued && name.length > 1) {
         const v = eq === -1 ? args[++i] : arg.slice(eq + 1);
-        if (v === undefined || !valued(p, v)) return null;
-        if (name === "regexp") patternGiven = true;
+        if (v === undefined || !valued(p, v)) {
+          return null;
+        }
+        if (name === "regexp") {
+          patternGiven = true;
+        }
         continue;
       }
       const flag = LONG_FLAGS[eq === -1 ? name : `${name}${arg.slice(eq)}`];
-      if (!flag) return null;
+      if (!flag) {
+        return null;
+      }
       flag(p);
       continue;
     }
@@ -257,16 +323,24 @@ export function parseGrepArgs(args: string[]): ParsedGrep | null {
         const valued = VALUE_OPTIONS[c];
         if (valued) {
           const rest = arg.slice(j + 1);
-          const v = rest !== "" ? rest : args[++i];
-          if (v === undefined || !valued(p, v)) return null;
-          if (c === "e") patternGiven = true;
+          const v = rest === "" ? args[++i] : rest;
+          if (v === undefined || !valued(p, v)) {
+            return null;
+          }
+          if (c === "e") {
+            patternGiven = true;
+          }
           break;
         }
         const flag = SHORT_FLAGS[c];
-        if (!flag) return null;
+        if (!flag) {
+          return null;
+        }
         flag(p);
       }
-      if (digits !== "") p.context = Number(digits);
+      if (digits !== "") {
+        p.context = Number(digits);
+      }
       continue;
     }
     positional.push(arg);
@@ -274,14 +348,20 @@ export function parseGrepArgs(args: string[]): ParsedGrep | null {
 
   if (!patternGiven) {
     const first = positional.shift();
-    if (first === undefined) return null;
+    if (first === undefined) {
+      return null;
+    }
     p.patterns.push(first);
   }
   // A pattern holds one pattern per line, as in GNU grep.
   p.patterns = p.patterns.flatMap((pat) => pat.split("\n"));
   // Stdin: no file argument without -r, or `-`.
-  if (positional.includes("-")) return null;
-  if (positional.length === 0 && !p.recursive) return null;
+  if (positional.includes("-")) {
+    return null;
+  }
+  if (positional.length === 0 && !p.recursive) {
+    return null;
+  }
   p.operands = positional;
   return p;
 }
@@ -297,7 +377,7 @@ interface Route {
 }
 
 interface MountListing {
-  getMounts(): ReadonlyArray<{ mountPoint: string; filesystem: IFileSystem }>;
+  getMounts(): readonly { mountPoint: string; filesystem: IFileSystem }[];
 }
 
 function hasMounts(fs: IFileSystem): fs is IFileSystem & MountListing {
@@ -314,23 +394,34 @@ function isInside(path: string, dir: string): boolean {
  */
 function routePath(
   sessionFs: IFileSystem,
-  abs: string,
+  abs: string
 ): { pg: PgFileSystem; inner: string } | null {
-  if (sessionFs instanceof PgFileSystem) return { pg: sessionFs, inner: abs };
-  if (!hasMounts(sessionFs)) return null;
+  if (sessionFs instanceof PgFileSystem) {
+    return { pg: sessionFs, inner: abs };
+  }
+  if (!hasMounts(sessionFs)) {
+    return null;
+  }
   const mounts = sessionFs.getMounts();
   let best: { mountPoint: string; filesystem: IFileSystem } | null = null;
   for (const m of mounts) {
-    if (isInside(abs, m.mountPoint) && (!best || m.mountPoint.length > best.mountPoint.length)) {
+    if (
+      isInside(abs, m.mountPoint) &&
+      (!best || m.mountPoint.length > best.mountPoint.length)
+    ) {
       best = m;
     }
   }
-  if (!best || !(best.filesystem instanceof PgFileSystem)) return null;
+  if (!best || !(best.filesystem instanceof PgFileSystem)) {
+    return null;
+  }
   // A deeper mount inside the subtree serves part of it.
   const nested = mounts.some(
-    (m) => m !== best && isInside(m.mountPoint, abs) && m.mountPoint !== abs,
+    (m) => m !== best && isInside(m.mountPoint, abs) && m.mountPoint !== abs
   );
-  if (nested) return null;
+  if (nested) {
+    return null;
+  }
   const rest = abs.slice(best.mountPoint === "/" ? 0 : best.mountPoint.length);
   return { pg: best.filesystem, inner: rest === "" ? "/" : rest };
 }
@@ -339,7 +430,10 @@ function routePath(
  * just-bash's built-in grep, run through a nested `Bash` on the session's
  * fs: the command's default fallback, exported for hosts that wrap it.
  */
-export async function runBuiltinGrep(args: string[], ctx: CommandContext): Promise<ExecResult> {
+export async function runBuiltinGrep(
+  args: string[],
+  ctx: CommandContext
+): Promise<ExecResult> {
   // A value import here only: the rest of the adapter needs just-bash's
   // types alone. Given a cwd, Bash creates no default layout on the fs.
   const { Bash } = await import("just-bash");
@@ -353,8 +447,12 @@ export async function runBuiltinGrep(args: string[], ctx: CommandContext): Promi
 }
 
 function joinDisplay(display: string, rel: string): string {
-  if (display === "") return rel;
-  if (rel === "") return display;
+  if (display === "") {
+    return rel;
+  }
+  if (rel === "") {
+    return display;
+  }
   return display.endsWith("/") ? display + rel : `${display}/${rel}`;
 }
 
@@ -371,20 +469,29 @@ interface Target extends Route {
  * and give it that same filesystem:
  * `new Bash({ fs, customCommands: [createGrepCommand({ fs })] })`.
  */
-export function createGrepCommand(options: CreateGrepCommandOptions = {}): Command {
+export function createGrepCommand(
+  options: CreateGrepCommandOptions = {}
+): Command {
   const fallback = options.fallback ?? runBuiltinGrep;
   const sessionFs = options.fs;
   return {
     name: "grep",
     async execute(args: string[], ctx: CommandContext): Promise<ExecResult> {
       const parsed = parseGrepArgs(args);
-      if (!parsed) return fallback(args, ctx);
+      if (!parsed) {
+        return fallback(args, ctx);
+      }
 
       const operands = parsed.operands.length > 0 ? parsed.operands : ["."];
       const routes: Route[] = [];
       for (const operand of operands) {
-        const route = routePath(sessionFs ?? ctx.fs, ctx.fs.resolvePath(ctx.cwd, operand));
-        if (!route) return fallback(args, ctx);
+        const route = routePath(
+          sessionFs ?? ctx.fs,
+          ctx.fs.resolvePath(ctx.cwd, operand)
+        );
+        if (!route) {
+          return fallback(args, ctx);
+        }
         routes.push({
           operand,
           // With no path argument GNU prints paths relative to `.`, bare.
@@ -395,11 +502,15 @@ export function createGrepCommand(options: CreateGrepCommandOptions = {}): Comma
 
       try {
         return await runServed(parsed, routes);
-      } catch (e) {
-        if (e instanceof GrepPatternError) {
-          return { stdout: "", stderr: `grep: ${e.message}\n`, exitCode: 2 };
+      } catch (error) {
+        if (error instanceof GrepPatternError) {
+          return {
+            stdout: "",
+            stderr: `grep: ${error.message}\n`,
+            exitCode: 2,
+          };
         }
-        throw e;
+        throw error;
       }
     },
   };
@@ -408,8 +519,8 @@ export function createGrepCommand(options: CreateGrepCommandOptions = {}): Comma
 /** Stat every argument (concurrently: `stat` calls share one query). */
 async function resolveTargets(
   parsed: ParsedGrep,
-  routes: Route[],
-): Promise<Array<Target | { error: string }>> {
+  routes: Route[]
+): Promise<(Target | { error: string })[]> {
   return Promise.all(
     routes.map(async (route): Promise<Target | { error: string }> => {
       try {
@@ -428,18 +539,23 @@ async function resolveTargets(
       } catch {
         return { error: `grep: ${route.operand}: No such file or directory` };
       }
-    }),
+    })
   );
 }
 
-async function runServed(parsed: ParsedGrep, routes: Route[]): Promise<ExecResult> {
+async function runServed(
+  parsed: ParsedGrep,
+  routes: Route[]
+): Promise<ExecResult> {
   const targets = await resolveTargets(parsed, routes);
   let stderr = "";
   let error = false;
   for (const t of targets) {
     if ("error" in t) {
       error = true;
-      if (!parsed.noMessages) stderr += `${t.error}\n`;
+      if (!parsed.noMessages) {
+        stderr += `${t.error}\n`;
+      }
     }
   }
   // --include / --exclude / --exclude-dir apply to file and directory
@@ -447,13 +563,15 @@ async function runServed(parsed: ParsedGrep, routes: Route[]): Promise<ExecResul
   const valid = targets.filter(
     (t): t is Target =>
       !("error" in t) &&
-      (parsed.operands.length === 0 || !skippedOperand(parsed, t.operand, t.isDir)),
+      (parsed.operands.length === 0 ||
+        !skippedOperand(parsed, t.operand, t.isDir))
   );
 
   const showName =
     parsed.withFilename ??
     (operandsCount(parsed) > 1 || valid.some((t) => t.isDir));
-  const contextOn = parsed.before !== null || parsed.after !== null || parsed.context !== null;
+  const contextOn =
+    parsed.before !== null || parsed.after !== null || parsed.context !== null;
   const before = parsed.before ?? parsed.context ?? 0;
   const after = parsed.after ?? parsed.context ?? 0;
 
@@ -464,7 +582,9 @@ async function runServed(parsed: ParsedGrep, routes: Route[]): Promise<ExecResul
     lineMatch: parsed.lineMatch,
     invert: parsed.invert,
   };
-  if (parsed.maxCount !== null) base.maxPerFile = parsed.maxCount;
+  if (parsed.maxCount !== null) {
+    base.maxPerFile = parsed.maxCount;
+  }
 
   // One statement per filesystem, over all of its arguments.
   const byFs = new Map<PgFileSystem, Target[]>();
@@ -487,9 +607,15 @@ async function runServed(parsed: ParsedGrep, routes: Route[]): Promise<ExecResul
         });
         results.set(pg, { kind: "without", counts });
       } else if (parsed.quiet || parsed.listFiles) {
-        results.set(pg, { kind: "files", files: await pg.grepFiles(parsed.patterns, opts) });
+        results.set(pg, {
+          kind: "files",
+          files: await pg.grepFiles(parsed.patterns, opts),
+        });
       } else if (parsed.count) {
-        results.set(pg, { kind: "count", counts: await pg.grepCount(parsed.patterns, opts) });
+        results.set(pg, {
+          kind: "count",
+          counts: await pg.grepCount(parsed.patterns, opts),
+        });
       } else {
         results.set(pg, {
           kind: "lines",
@@ -503,7 +629,7 @@ async function runServed(parsed: ParsedGrep, routes: Route[]): Promise<ExecResul
           }),
         });
       }
-    }),
+    })
   );
 
   const out: string[] = [];
@@ -520,49 +646,81 @@ async function runServed(parsed: ParsedGrep, routes: Route[]): Promise<ExecResul
   for (const t of valid) {
     const result = results.get(t.pg)!;
     const name = (path: string): string => {
-      const rel = t.isDir ? path.slice(t.scope === "/" ? 1 : t.scope.length + 1) : "";
+      const rel = t.isDir
+        ? path.slice(t.scope === "/" ? 1 : t.scope.length + 1)
+        : "";
       return t.isDir ? joinDisplay(t.display, rel) : t.display;
     };
     const keep = (path: string): boolean => {
-      if (path !== t.scope && !(t.isDir && isInside(path, t.scope))) return false;
-      const rel = t.isDir ? path.slice(t.scope === "/" ? 1 : t.scope.length + 1) : path;
+      if (path !== t.scope && !(t.isDir && isInside(path, t.scope))) {
+        return false;
+      }
+      const rel = t.isDir
+        ? path.slice(t.scope === "/" ? 1 : t.scope.length + 1)
+        : path;
       return passesFilters(parsed, rel);
     };
 
     if (result.kind === "without") {
       for (const { path, count } of result.counts) {
-        if (!keep(path)) continue;
-        if (count > 0) selected = true;
-        else out.push(name(path));
+        if (!keep(path)) {
+          continue;
+        }
+        if (count > 0) {
+          selected = true;
+        } else {
+          out.push(name(path));
+        }
       }
     } else if (result.kind === "files") {
       for (const path of result.files) {
-        if (!keep(path)) continue;
+        if (!keep(path)) {
+          continue;
+        }
         selected = true;
-        if (parsed.quiet) break;
+        if (parsed.quiet) {
+          break;
+        }
         out.push(name(path));
       }
     } else if (result.kind === "count") {
       for (const { path, count } of result.counts) {
-        if (!keep(path)) continue;
-        if (count > 0) selected = true;
+        if (!keep(path)) {
+          continue;
+        }
+        if (count > 0) {
+          selected = true;
+        }
         out.push(showName ? `${name(path)}:${count}` : String(count));
       }
     } else {
       for (const m of result.lines) {
-        if (!keep(m.path)) continue;
+        if (!keep(m.path)) {
+          continue;
+        }
         if (out.length >= GREP_COMMAND_MAX_LINES) {
           truncated = true;
           break;
         }
-        if (!m.context) selected = true;
+        if (!m.context) {
+          selected = true;
+        }
         const fileKey = `${t.operand}\0${m.path}`;
-        if (fileKey !== lastFile || m.line !== lastLine + 1) pendingSeparator = true;
+        if (fileKey !== lastFile || m.line !== lastLine + 1) {
+          pendingSeparator = true;
+        }
         lastFile = fileKey;
         lastLine = m.line;
         const lines = render(parsed, m, showName ? name(m.path) : null);
-        if (lines.length === 0) continue;
-        if (contextOn && pendingSeparator && printedAny && parsed.groupSeparator !== null) {
+        if (lines.length === 0) {
+          continue;
+        }
+        if (
+          contextOn &&
+          pendingSeparator &&
+          printedAny &&
+          parsed.groupSeparator !== null
+        ) {
           out.push(parsed.groupSeparator);
         }
         pendingSeparator = false;
@@ -570,11 +728,15 @@ async function runServed(parsed: ParsedGrep, routes: Route[]): Promise<ExecResul
         printedAny = true;
       }
     }
-    if ((parsed.quiet && selected) || truncated) break;
+    if ((parsed.quiet && selected) || truncated) {
+      break;
+    }
   }
 
-  if (truncated) stderr += `grep: output cut at ${GREP_COMMAND_MAX_LINES} lines\n`;
-  const stdout = parsed.quiet || out.length === 0 ? "" : out.join("\n") + "\n";
+  if (truncated) {
+    stderr += `grep: output cut at ${GREP_COMMAND_MAX_LINES} lines\n`;
+  }
+  const stdout = parsed.quiet || out.length === 0 ? "" : `${out.join("\n")}\n`;
   // GNU: an error makes the status 2, unless -q selected a line.
   const exitCode = parsed.quiet && selected ? 0 : error ? 2 : selected ? 0 : 1;
   return { stdout, stderr, exitCode };
@@ -582,8 +744,8 @@ async function runServed(parsed: ParsedGrep, routes: Route[]): Promise<ExecResul
 
 type Result =
   | { kind: "files"; files: string[] }
-  | { kind: "count"; counts: Array<{ path: string; count: number }> }
-  | { kind: "without"; counts: Array<{ path: string; count: number }> }
+  | { kind: "count"; counts: { path: string; count: number }[] }
+  | { kind: "without"; counts: { path: string; count: number }[] }
   | { kind: "lines"; lines: GrepMatch[] };
 
 function operandsCount(parsed: ParsedGrep): number {
@@ -591,16 +753,22 @@ function operandsCount(parsed: ParsedGrep): number {
 }
 
 /** The printed lines for one output line: itself, or its matching parts (-o). */
-function render(parsed: ParsedGrep, m: GrepMatch, name: string | null): string[] {
+function render(
+  parsed: ParsedGrep,
+  m: GrepMatch,
+  name: string | null
+): string[] {
   const sep = m.context ? "-" : ":";
   const prefix = (offset: number | undefined) =>
-    (name !== null ? name + sep : "") +
+    (name === null ? "" : name + sep) +
     (parsed.lineNumbers ? `${m.line}${sep}` : "") +
     (parsed.byteOffsets ? `${offset ?? 0}${sep}` : "");
   if (parsed.onlyMatching) {
     // GNU prints the parts of the lines that match: the selected ones, or
     // with -v the context lines.
-    if (m.context !== parsed.invert) return [];
+    if (m.context !== parsed.invert) {
+      return [];
+    }
     return (m.parts ?? []).map((p) => prefix(p.byteOffset) + p.text);
   }
   return [prefix(m.byteOffset) + m.text];
@@ -615,17 +783,27 @@ function render(parsed: ParsedGrep, m: GrepMatch, name: string | null): string[]
 function passesFilters(p: ParsedGrep, rel: string): boolean {
   const parts = rel.split("/").filter(Boolean);
   const base = parts.at(-1) ?? rel;
-  if (excludedFile(p, base, true)) return false;
+  if (excludedFile(p, base, true)) {
+    return false;
+  }
   for (const dir of parts.slice(0, -1)) {
-    if (p.excludeDir.some((r) => r.test(dir))) return false;
+    if (p.excludeDir.some((r) => r.test(dir))) {
+      return false;
+    }
   }
   return true;
 }
 
 /** A file or directory argument the options leave out. */
-function skippedOperand(p: ParsedGrep, operand: string, isDir: boolean): boolean {
+function skippedOperand(
+  p: ParsedGrep,
+  operand: string,
+  isDir: boolean
+): boolean {
   const name = operand.replace(/(.)\/+$/, "$1");
-  if (isDir) return p.excludeDir.some((r) => suffixMatch(r, name));
+  if (isDir) {
+    return p.excludeDir.some((r) => suffixMatch(r, name));
+  }
   return excludedFile(p, name, false);
 }
 
@@ -635,19 +813,27 @@ function skippedOperand(p: ParsedGrep, operand: string, isDir: boolean): boolean
  * only if the first of them is an `--include`.
  */
 function excludedFile(p: ParsedGrep, name: string, anchored: boolean): boolean {
-  if (p.fileRules.length === 0) return false;
+  if (p.fileRules.length === 0) {
+    return false;
+  }
   let excluded = p.fileRules[0]!.include;
   for (const rule of p.fileRules) {
-    if (anchored ? rule.re.test(name) : suffixMatch(rule.re, name)) excluded = !rule.include;
+    if (anchored ? rule.re.test(name) : suffixMatch(rule.re, name)) {
+      excluded = !rule.include;
+    }
   }
   return excluded;
 }
 
 /** The pattern matches the name, or the part after one of its slashes. */
 function suffixMatch(re: RegExp, name: string): boolean {
-  if (re.test(name)) return true;
+  if (re.test(name)) {
+    return true;
+  }
   for (let i = name.indexOf("/"); i !== -1; i = name.indexOf("/", i + 1)) {
-    if (re.test(name.slice(i + 1))) return true;
+    if (re.test(name.slice(i + 1))) {
+      return true;
+    }
   }
   return false;
 }
@@ -661,10 +847,13 @@ function fnmatchRegex(glob: string): RegExp {
   let out = "^";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i]!;
-    if (c === "*") out += "[\\s\\S]*";
-    else if (c === "?") out += "[\\s\\S]";
-    else if (c === "\\" && i + 1 < glob.length) out += escapeRe(glob[++i]!);
-    else if (c === "[") {
+    if (c === "*") {
+      out += "[\\s\\S]*";
+    } else if (c === "?") {
+      out += "[\\s\\S]";
+    } else if (c === "\\" && i + 1 < glob.length) {
+      out += escapeRe(glob[++i]!);
+    } else if (c === "[") {
       const end = bracketEnd(glob, i);
       if (end === -1) {
         out += "\\[";
@@ -690,7 +879,9 @@ function fnmatchRegex(glob: string): RegExp {
       }
       out += `[${neg}${cls}]`;
       i = end;
-    } else out += escapeRe(c);
+    } else {
+      out += escapeRe(c);
+    }
   }
   return new RegExp(`${out}$`, "u");
 }
@@ -710,8 +901,12 @@ const POSIX_CLASSES: Record<string, string> = {
 /** Index of the "]" closing the bracket opened at `start`; -1 if none. */
 function bracketEnd(glob: string, start: number): number {
   let i = start + 1;
-  if (glob[i] === "!" || glob[i] === "^") i++;
-  if (glob[i] === "]") i++;
+  if (glob[i] === "!" || glob[i] === "^") {
+    i++;
+  }
+  if (glob[i] === "]") {
+    i++;
+  }
   for (; i < glob.length; i++) {
     if (glob[i] === "[" && glob[i + 1] === ":") {
       const close = glob.indexOf(":]", i + 2);
@@ -720,11 +915,13 @@ function bracketEnd(glob: string, start: number): number {
         continue;
       }
     }
-    if (glob[i] === "]") return i;
+    if (glob[i] === "]") {
+      return i;
+    }
   }
   return -1;
 }
 
 function escapeRe(c: string): string {
-  return c.replace(/[.*+?^${}()|[\]\\/-]/g, (m) => `\\${m}`);
+  return c.replaceAll(/[.*+?^${}()|[\]\\/-]/g, (m) => `\\${m}`);
 }

@@ -1,8 +1,17 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
-import { FsError } from "../lib/core/types.js";
+import type { FsError } from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
-import { resetWorkspace, TEST_ADAPTERS, type SqlClient } from "./helpers.js";
+import { resetWorkspace, TEST_ADAPTERS } from "./helpers.js";
+import type { SqlClient } from "./helpers.js";
 
 const WS = "version-id-test";
 const OTHER_WS = "version-id-test-other";
@@ -48,7 +57,9 @@ describe.each(TEST_ADAPTERS)("versionId snapshots [%s]", (_name, factory) => {
       permissions: { read: true, write: false },
     });
     expect(await snapshot.readFile("/knowledge.md")).toBe("v1");
-    await expect(snapshot.writeFile("/knowledge.md", "changed")).rejects.toMatchObject({
+    await expect(
+      snapshot.writeFile("/knowledge.md", "changed")
+    ).rejects.toMatchObject({
       code: "EPERM",
     } satisfies Partial<FsError>);
     expect(await next.readFile("/knowledge.md")).toBe("v2");
@@ -67,8 +78,8 @@ describe.each(TEST_ADAPTERS)("versionId snapshots [%s]", (_name, factory) => {
     await main.writeFile("/general/context.md", "general-v1");
     await main.writeFile("/clienti/123/note.md", "client-v1");
     await main.writeFile("/users/seller/preferences/tone.md", "tone-v1");
-    const conversationVersion = (await main.listHistory({ limit: 1 })).entries[0]!
-      .versionId;
+    const conversationVersion = (await main.listHistory({ limit: 1 }))
+      .entries[0]!.versionId;
 
     const v2 = await main.fork("v2");
     await v2.writeFile("/general/context.md", "general-v2");
@@ -98,13 +109,13 @@ describe.each(TEST_ADAPTERS)("versionId snapshots [%s]", (_name, factory) => {
         { path: "/clienti/123", readonly: true },
       ],
     });
-    expect(await preferences.readFile("/users/seller/preferences/tone.md")).toBe(
-      "tone-v1",
-    );
+    expect(
+      await preferences.readFile("/users/seller/preferences/tone.md")
+    ).toBe("tone-v1");
     expect(await tools.readFile("/general/context.md")).toBe("general-v1");
     expect(await tools.readFile("/clienti/123/note.md")).toBe("client-v1");
     await expect(
-      tools.readFile("/users/seller/preferences/tone.md"),
+      tools.readFile("/users/seller/preferences/tone.md")
     ).rejects.toMatchObject({ code: "ENOENT" });
 
     const current = new PgFileSystem({
@@ -118,9 +129,13 @@ describe.each(TEST_ADAPTERS)("versionId snapshots [%s]", (_name, factory) => {
     expect(currentVersion).not.toBe(conversationVersion);
 
     const history = (await v3.listHistory()).entries;
-    expect(history.find((entry) => entry.versionId === conversationVersion)?.deletedAt)
-      .toBeInstanceOf(Date);
-    await expect(tools.writeFile("/general/context.md", "changed")).rejects.toMatchObject({
+    expect(
+      history.find((entry) => entry.versionId === conversationVersion)
+        ?.deletedAt
+    ).toBeInstanceOf(Date);
+    await expect(
+      tools.writeFile("/general/context.md", "changed")
+    ).rejects.toMatchObject({
       code: "EACCES",
     });
   });
@@ -128,7 +143,8 @@ describe.each(TEST_ADAPTERS)("versionId snapshots [%s]", (_name, factory) => {
   it("rejects an id from another workspace", async () => {
     const other = new PgFileSystem({ db: client, workspaceId: OTHER_WS });
     await other.init();
-    const otherId = (await other.listHistory({ limit: 1 })).entries[0]!.versionId;
+    const otherId = (await other.listHistory({ limit: 1 })).entries[0]!
+      .versionId;
 
     const snapshot = new PgFileSystem({
       db: client,
@@ -137,7 +153,7 @@ describe.each(TEST_ADAPTERS)("versionId snapshots [%s]", (_name, factory) => {
       permissions: { write: false },
     });
     await expect(snapshot.readdir("/")).rejects.toThrow(
-      `Version id '${otherId}' does not exist`,
+      `Version id '${otherId}' does not exist`
     );
   });
 
@@ -146,7 +162,8 @@ describe.each(TEST_ADAPTERS)("versionId snapshots [%s]", (_name, factory) => {
     await root.init();
     await root.mkdir("/nested", { versioned: true });
     const nested = await root.versioned("/nested");
-    const nestedId = (await nested.listHistory({ limit: 1 })).entries[0]!.versionId;
+    const nestedId = (await nested.listHistory({ limit: 1 })).entries[0]!
+      .versionId;
 
     const snapshot = new PgFileSystem({
       db: client,
@@ -155,7 +172,7 @@ describe.each(TEST_ADAPTERS)("versionId snapshots [%s]", (_name, factory) => {
       permissions: { write: false },
     });
     await expect(snapshot.readdir("/")).rejects.toThrow(
-      `Version id '${nestedId}' does not exist`,
+      `Version id '${nestedId}' does not exist`
     );
   });
 
@@ -167,13 +184,13 @@ describe.each(TEST_ADAPTERS)("versionId snapshots [%s]", (_name, factory) => {
           version: "main",
           versionId: 1,
           permissions: { write: false },
-        }),
+        })
     ).toThrow("version and versionId are mutually exclusive");
     expect(() => new PgFileSystem({ db: client, versionId: 0 })).toThrow(
-      "versionId must be a positive safe integer",
+      "versionId must be a positive safe integer"
     );
     expect(() => new PgFileSystem({ db: client, versionId: 1 })).toThrow(
-      "versionId requires permissions.write to be false",
+      "versionId requires permissions.write to be false"
     );
   });
 });

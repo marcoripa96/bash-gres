@@ -1,3 +1,12 @@
+import type postgres from "postgres";
+
+import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
+import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
+import { setup as coreSetup } from "../../core/setup.js";
+import {
+  settingsLiteralSql,
+  settingsStatement,
+} from "../../core/tx-settings.js";
 import type {
   SqlClient,
   QueryResult,
@@ -6,14 +15,9 @@ import type {
   PgFileSystemOptions,
   DropWorkspaceOptions,
   DropWorkspaceResult,
+  TxSettings,
 } from "../../core/types.js";
 import { SqlError } from "../../core/types.js";
-import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
-import { setup as coreSetup } from "../../core/setup.js";
-import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
-import type postgres from "postgres";
-import type { TxSettings } from "../../core/types.js";
-import { settingsLiteralSql, settingsStatement } from "../../core/tx-settings.js";
 
 export {
   FsQuotaError,
@@ -60,7 +64,9 @@ type QueryOptions = (params: SqlParam[]) => { prepare: boolean };
 function queryOptionsFor(options?: PostgresClientOptions): QueryOptions {
   const prepared = { prepare: true };
   const unprepared = { prepare: false };
-  if (!options?.prepare) return () => unprepared;
+  if (!options?.prepare) {
+    return () => unprepared;
+  }
   return (params) =>
     params.length <= MAX_PREPARED_PARAMS ? prepared : unprepared;
 }
@@ -71,25 +77,25 @@ function queryOptionsFor(options?: PostgresClientOptions): QueryOptions {
  */
 function wrapTransactionSql<TTypes extends Record<string, unknown>>(
   tx: postgres.TransactionSql<TTypes>,
-  queryOptions: QueryOptions,
+  queryOptions: QueryOptions
 ): SqlClient {
   return {
     async query<T = Record<string, unknown>>(
       text: string,
-      params: SqlParam[] = [],
+      params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       try {
         const result = await tx.unsafe<Record<string, unknown>[]>(
           text,
           params as postgres.SerializableParameter[],
-          queryOptions(params),
+          queryOptions(params)
         );
         return {
-          rows: Array.from(result) as T[],
+          rows: [...result] as T[],
           rowCount: result.count,
         };
-      } catch (e: unknown) {
-        throw wrapError(e);
+      } catch (error: unknown) {
+        throw wrapError(error);
       }
     },
 
@@ -98,7 +104,7 @@ function wrapTransactionSql<TTypes extends Record<string, unknown>>(
       // When T is non-array (our case), UnwrapPromiseArray<T> === T.
       // TypeScript cannot prove this statically, so we assert the result type.
       const result: unknown = await tx.savepoint((sp) =>
-        fn(wrapTransactionSql(sp, queryOptions)),
+        fn(wrapTransactionSql(sp, queryOptions))
       );
       return result as U;
     },
@@ -132,20 +138,20 @@ export function createPostgresClient<
   return {
     async query<T = Record<string, unknown>>(
       text: string,
-      params: SqlParam[] = [],
+      params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       try {
         const result = await sql.unsafe<Record<string, unknown>[]>(
           text,
           params as postgres.SerializableParameter[],
-          queryOptions(params),
+          queryOptions(params)
         );
         return {
-          rows: Array.from(result) as T[],
+          rows: [...result] as T[],
           rowCount: result.count,
         };
-      } catch (e: unknown) {
-        throw wrapError(e);
+      } catch (error: unknown) {
+        throw wrapError(error);
       }
     },
 
@@ -153,7 +159,7 @@ export function createPostgresClient<
       await ready;
       // See comment in wrapTransactionSql.transaction for UnwrapPromiseArray justification.
       const result: unknown = await sql.begin((tx) =>
-        fn(wrapTransactionSql(tx, queryOptions)),
+        fn(wrapTransactionSql(tx, queryOptions))
       );
       return result as U;
     },
@@ -163,7 +169,7 @@ export function createPostgresClient<
           async queryWithSettings<T = Record<string, unknown>>(
             settings: TxSettings,
             text: string,
-            params: SqlParam[] = [],
+            params: SqlParam[] = []
           ): Promise<QueryResult<T>> {
             try {
               const result = await postgresJsQueryWithSettings(
@@ -171,11 +177,11 @@ export function createPostgresClient<
                 settings,
                 text,
                 params,
-                queryOptions(params).prepare,
+                queryOptions(params).prepare
               );
-              return { rows: Array.from(result) as T[], rowCount: result.count };
-            } catch (e: unknown) {
-              throw wrapError(e);
+              return { rows: [...result] as T[], rowCount: result.count };
+            } catch (error: unknown) {
+              throw wrapError(error);
             }
           },
         }
@@ -197,17 +203,25 @@ let warmUp: Promise<void> | null = null;
 const WARM_UP_ROLLBACK = new Error("bash-gres warm-up rollback");
 
 export function warmPostgresJs(raw: unknown): Promise<void> {
-  if (warmUp) return warmUp;
+  if (warmUp) {
+    return warmUp;
+  }
   const sql = raw as {
-    begin(fn: (tx: { savepoint(fn: () => Promise<never>): Promise<unknown> }) => Promise<unknown>): Promise<unknown>;
+    begin(
+      fn: (tx: {
+        savepoint(fn: () => Promise<never>): Promise<unknown>;
+      }) => Promise<unknown>
+    ): Promise<unknown>;
   };
   const rolledBack = (e: unknown): void => {
-    if (e !== WARM_UP_ROLLBACK) throw e;
+    if (e !== WARM_UP_ROLLBACK) {
+      throw e;
+    }
   };
   const run = async (): Promise<void> => {
     try {
       await sql.begin((tx) =>
-        tx.savepoint(() => Promise.reject(WARM_UP_ROLLBACK)).catch(rolledBack),
+        tx.savepoint(() => Promise.reject(WARM_UP_ROLLBACK)).catch(rolledBack)
       );
       await sql.begin(() => Promise.reject(WARM_UP_ROLLBACK)).catch(rolledBack);
     } catch {
@@ -220,7 +234,9 @@ export function warmPostgresJs(raw: unknown): Promise<void> {
 
 /** A pool-level postgres.js `sql`: not a transaction or reserved connection. */
 export function isTopLevelSql(raw: unknown): boolean {
-  if (typeof raw !== "function") return false;
+  if (typeof raw !== "function") {
+    return false;
+  }
   const sql = raw as unknown as Record<string, unknown>;
   return (
     typeof sql["unsafe"] === "function" &&
@@ -232,13 +248,21 @@ export function isTopLevelSql(raw: unknown): boolean {
 
 // -- queryWithSettings ---------------------------------------------------------
 
-interface Pending extends PromiseLike<Record<string, unknown>[] & { count: number }> {
+interface Pending extends PromiseLike<
+  Record<string, unknown>[] & { count: number }
+> {
   execute(): Promise<Record<string, unknown>[] & { count: number }>;
 }
 export interface PostgresJsLike {
-  unsafe(text: string, params?: unknown[], options?: { prepare?: boolean }): Pending;
+  unsafe(
+    text: string,
+    params?: unknown[],
+    options?: { prepare?: boolean }
+  ): Pending;
   reserve(): Promise<PostgresJsLike & { release(): void }>;
-  batch?(queries: Pending[]): Promise<Array<Record<string, unknown>[] & { count: number }>>;
+  batch?(
+    queries: Pending[]
+  ): Promise<(Record<string, unknown>[] & { count: number })[]>;
 }
 
 /**
@@ -252,7 +276,7 @@ export async function postgresJsQueryWithSettings(
   settings: TxSettings,
   text: string,
   params: SqlParam[],
-  prepare: boolean,
+  prepare: boolean
 ): Promise<Record<string, unknown>[] & { count: number }> {
   const s = settingsStatement(settings);
   if (typeof sql.batch === "function") {
@@ -266,7 +290,10 @@ export async function postgresJsQueryWithSettings(
   // Unprepared, a parameterized statement costs a Describe round trip and
   // holds the pipeline: send the settings in BEGIN's simple-protocol message.
   const head = prepare
-    ? [r.unsafe("BEGIN").execute(), r.unsafe(s.text, s.params, { prepare }).execute()]
+    ? [
+        r.unsafe("BEGIN").execute(),
+        r.unsafe(s.text, s.params, { prepare }).execute(),
+      ]
     : [r.unsafe(`BEGIN; ${settingsLiteralSql(settings)}`).execute()];
   const query = r.unsafe(text, params as unknown[], { prepare }).execute();
   // COMMIT also ends a failed transaction (as a rollback). The connection is
@@ -276,8 +303,14 @@ export async function postgresJsQueryWithSettings(
   const settled = await Promise.allSettled([...head, query, commit]);
   r.release();
   settled.pop();
-  for (const one of settled) if (one.status === "rejected") throw one.reason;
-  return (settled[settled.length - 1] as PromiseFulfilledResult<Record<string, unknown>[] & { count: number }>).value;
+  for (const one of settled) {
+    if (one.status === "rejected") throw one.reason;
+  }
+  return (
+    settled.at(-1) as PromiseFulfilledResult<
+      Record<string, unknown>[] & { count: number }
+    >
+  ).value;
 }
 
 // -- setup (postgres.js-native) -----------------------------------------------
@@ -294,10 +327,9 @@ export async function postgresJsQueryWithSettings(
  * await setup(sql);
  * ```
  */
-export function setup<TTypes extends Record<string, unknown> = Record<string, unknown>>(
-  sql: postgres.Sql<TTypes>,
-  options?: SetupOptions,
-): Promise<void> {
+export function setup<
+  TTypes extends Record<string, unknown> = Record<string, unknown>,
+>(sql: postgres.Sql<TTypes>, options?: SetupOptions): Promise<void> {
   return coreSetup(createPostgresClient(sql), options);
 }
 
@@ -305,18 +337,22 @@ export function setup<TTypes extends Record<string, unknown> = Record<string, un
  * postgres.js-native `dropWorkspace`: delete everything stored for
  * `workspaceId`, in its own transaction on `sql`.
  */
-export function dropWorkspace<TTypes extends Record<string, unknown> = Record<string, unknown>>(
+export function dropWorkspace<
+  TTypes extends Record<string, unknown> = Record<string, unknown>,
+>(
   sql: postgres.Sql<TTypes>,
   workspaceId: string,
-  options?: DropWorkspaceOptions,
+  options?: DropWorkspaceOptions
 ): Promise<DropWorkspaceResult> {
   return coreDropWorkspace(createPostgresClient(sql), workspaceId, options);
 }
 
 // -- PgFileSystem (postgres.js-native) ----------------------------------------
 
-export type PostgresPgFileSystemOptions<TTypes extends Record<string, unknown> = Record<string, unknown>> =
-  Omit<PgFileSystemOptions, "db"> & PostgresClientOptions & { db: postgres.Sql<TTypes> };
+export type PostgresPgFileSystemOptions<
+  TTypes extends Record<string, unknown> = Record<string, unknown>,
+> = Omit<PgFileSystemOptions, "db"> &
+  PostgresClientOptions & { db: postgres.Sql<TTypes> };
 
 /**
  * PgFileSystem that accepts a postgres.js `sql` instance directly.
@@ -354,16 +390,15 @@ interface PgErrorShape extends Error {
 }
 
 function isPgError(e: unknown): e is PgErrorShape {
-  return (
-    e instanceof Error &&
-    "code" in e && typeof e.code === "string"
-  );
+  return e instanceof Error && "code" in e && typeof e.code === "string";
 }
 
 function wrapError(e: unknown): Error {
   if (isPgError(e)) {
     return new SqlError(e.message, e.code, e.detail, e.constraint, e);
   }
-  if (e instanceof Error) return e;
+  if (e instanceof Error) {
+    return e;
+  }
   return new Error(String(e));
 }

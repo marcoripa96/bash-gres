@@ -17,7 +17,6 @@ export const DIFF_MAX_BATCH_SIZE = 5000;
  */
 export const FROZEN_VERSION_DETAIL = "bash-gres: frozen version";
 
-
 /** The error a write that would pass `maxFiles` visible nodes throws. */
 export function nodeLimitError(maxFiles: number): Error {
   return new Error(`Node limit reached: ${maxFiles} nodes per workspace`);

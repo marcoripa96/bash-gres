@@ -1,7 +1,10 @@
 import type { QueryResult, SqlClient, SqlParam, TxSettings } from "./types.js";
 
 /** `SELECT set_config($1, $2, true), ...`: one constant text per setting count. */
-export function settingsStatement(settings: TxSettings): { text: string; params: string[] } {
+export function settingsStatement(settings: TxSettings): {
+  text: string;
+  params: string[];
+} {
   return {
     text: `SELECT ${settings
       .map((_, i) => `set_config($${2 * i + 1}, $${2 * i + 2}, true)`)
@@ -11,7 +14,9 @@ export function settingsStatement(settings: TxSettings): { text: string; params:
 }
 
 const hex = (s: string): string =>
-  Array.from(new TextEncoder().encode(s), (b) => b.toString(16).padStart(2, "0")).join("");
+  Array.from(new TextEncoder().encode(s), (b) =>
+    b.toString(16).padStart(2, "0")
+  ).join("");
 
 /**
  * The same statement without parameters, for the simple protocol (so it can
@@ -31,7 +36,7 @@ export function queryWithSettings<T>(
   client: SqlClient,
   settings: TxSettings,
   text: string,
-  params: SqlParam[] = [],
+  params: SqlParam[] = []
 ): Promise<QueryResult<T>> {
   if (client.queryWithSettings) {
     return client.queryWithSettings<T>(settings, text, params);

@@ -3,11 +3,15 @@
 // `encodeLabel(basename)`. Re-implemented inline to avoid leaking another
 // export from path-encoding.
 export function encodeBasenameForLtree(name: string): string {
-  if (name.length === 0) throw new Error("Cannot encode empty basename");
+  if (name.length === 0) {
+    throw new Error("Cannot encode empty basename");
+  }
   let result = "";
   for (const char of name) {
-    if (char === "\0") throw new Error("Filenames cannot contain null bytes");
-    if (/[A-Za-z0-9\-]/.test(char)) {
+    if (char === "\0") {
+      throw new Error("Filenames cannot contain null bytes");
+    }
+    if (/[A-Za-z0-9-]/.test(char)) {
       result += char;
     } else {
       const hex = char
@@ -37,7 +41,10 @@ export function globToRegex(pattern: string): RegExp {
       i++;
     } else if (char === "{") {
       const close = pattern.indexOf("}", i);
-      if (close !== -1) {
+      if (close === -1) {
+        regex += escapeRegex(char);
+        i++;
+      } else {
         const options = pattern
           .slice(i + 1, close)
           .split(",")
@@ -45,9 +52,6 @@ export function globToRegex(pattern: string): RegExp {
           .join("|");
         regex += `(?:${options})`;
         i = close + 1;
-      } else {
-        regex += escapeRegex(char);
-        i++;
       }
     } else {
       regex += escapeRegex(char);
@@ -62,8 +66,12 @@ export function globLiteralPrefix(pattern: string): string | null {
   const segments = pattern.split("/");
   const prefix: string[] = [];
   for (const segment of segments) {
-    if (segment === "" || segment === "." || segment === "..") break;
-    if (/[?*{]/.test(segment)) break;
+    if (segment === "" || segment === "." || segment === "..") {
+      break;
+    }
+    if (/[?*{]/.test(segment)) {
+      break;
+    }
     prefix.push(segment);
   }
   return prefix.length > 0 ? prefix.join("/") : null;
@@ -71,7 +79,7 @@ export function globLiteralPrefix(pattern: string): string | null {
 
 export function analyzeGlobPattern(
   pattern: string,
-  literalPrefix: string | null,
+  literalPrefix: string | null
 ): {
   exact: boolean;
   fixedDepth: number | null;
@@ -86,20 +94,21 @@ export function analyzeGlobPattern(
   return {
     exact: false,
     fixedDepth: segments.includes("**") ? null : segments.length,
-    basename:
-      basename !== null && !/[?*{]/.test(basename) ? basename : null,
+    basename: basename !== null && !/[?*{]/.test(basename) ? basename : null,
   };
 }
 
 function stripGlobLiteralPrefix(
   pattern: string,
-  literalPrefix: string | null,
+  literalPrefix: string | null
 ): string {
-  if (!literalPrefix) return pattern;
+  if (!literalPrefix) {
+    return pattern;
+  }
   const prefixSegments = literalPrefix.split("/").filter(Boolean).length;
   return pattern.split("/").slice(prefixSegments).join("/");
 }
 
 function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return s.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

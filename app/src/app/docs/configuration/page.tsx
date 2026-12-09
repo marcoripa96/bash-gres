@@ -4,12 +4,12 @@ export default function ConfigurationPage() {
   return (
     <div className="space-y-10">
       <header>
-        <h1 className="text-3xl md:text-4xl tracking-tighter font-semibold">
+        <h1 className="text-3xl font-semibold tracking-tighter md:text-4xl">
           Configuration
         </h1>
-        <p className="mt-3 text-muted-foreground leading-relaxed">
+        <p className="text-muted-foreground mt-3 leading-relaxed">
           All options for{" "}
-          <code className="font-mono text-foreground/80">PgFileSystem</code>,
+          <code className="text-foreground/80 font-mono">PgFileSystem</code>,
           including limits, sandbox controls, and vector search.
         </p>
       </header>
@@ -49,109 +49,163 @@ export default function ConfigurationPage() {
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          Full Reference
-        </h2>
+        <h2 className="text-xl font-semibold tracking-tight">Full Reference</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-border/50 text-left">
-                <th className="py-2 pr-4 font-mono font-medium text-foreground/80">Option</th>
-                <th className="py-2 pr-4 font-mono font-medium text-foreground/80">Type</th>
-                <th className="py-2 pr-4 font-mono font-medium text-foreground/80">Default</th>
-                <th className="py-2 font-medium text-foreground/80">Description</th>
+              <tr className="border-border/50 border-b text-left">
+                <th className="text-foreground/80 py-2 pr-4 font-mono font-medium">
+                  Option
+                </th>
+                <th className="text-foreground/80 py-2 pr-4 font-mono font-medium">
+                  Type
+                </th>
+                <th className="text-foreground/80 py-2 pr-4 font-mono font-medium">
+                  Default
+                </th>
+                <th className="text-foreground/80 py-2 font-medium">
+                  Description
+                </th>
               </tr>
             </thead>
             <tbody className="text-muted-foreground">
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">db</td>
                 <td className="py-2 pr-4 font-mono">SqlClient</td>
                 <td className="py-2 pr-4 font-mono">-</td>
                 <td className="py-2">Database client (required)</td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">workspaceId</td>
                 <td className="py-2 pr-4 font-mono">string</td>
                 <td className="py-2 pr-4 font-mono">UUID</td>
-                <td className="py-2">Workspace identifier for multi-tenant isolation</td>
+                <td className="py-2">
+                  Workspace identifier for multi-tenant isolation
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">version</td>
                 <td className="py-2 pr-4 font-mono">string</td>
                 <td className="py-2 pr-4 font-mono">&quot;main&quot;</td>
-                <td className="py-2">Version label this instance reads from and writes to inside its active version root. See <a href="/docs/versioning" className="underline underline-offset-2 hover:text-foreground transition-colors">Versioning</a>.</td>
+                <td className="py-2">
+                  Version label this instance reads from and writes to inside
+                  its active version root. See{" "}
+                  <a
+                    href="/docs/versioning"
+                    className="hover:text-foreground underline underline-offset-2 transition-colors"
+                  >
+                    Versioning
+                  </a>
+                  .
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">maxFileSize</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2 pr-4 font-mono">10 MB</td>
-                <td className="py-2">Maximum file size in bytes for writeFile/appendFile</td>
+                <td className="py-2">
+                  Maximum file size in bytes for writeFile/appendFile
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">maxReadSize</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2 pr-4 font-mono">-</td>
-                <td className="py-2">Maximum bytes returned by readFile (throws E2BIG if exceeded)</td>
+                <td className="py-2">
+                  Maximum bytes returned by readFile (throws E2BIG if exceeded)
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">maxFiles</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2 pr-4 font-mono">10,000</td>
                 <td className="py-2">Maximum files per workspace</td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">maxDepth</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2 pr-4 font-mono">50</td>
                 <td className="py-2">Maximum directory nesting depth</td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">maxSymlinkDepth</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2 pr-4 font-mono">16</td>
-                <td className="py-2">Maximum levels of symlink indirection before <code className="font-mono">ELOOP</code></td>
+                <td className="py-2">
+                  Maximum levels of symlink indirection before{" "}
+                  <code className="font-mono">ELOOP</code>
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">maxCpNodes</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2 pr-4 font-mono">10,000</td>
-                <td className="py-2">Maximum nodes a single recursive <code className="font-mono">cp</code> may traverse</td>
+                <td className="py-2">
+                  Maximum nodes a single recursive{" "}
+                  <code className="font-mono">cp</code> may traverse
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">statementTimeoutMs</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2 pr-4 font-mono">5000</td>
-                <td className="py-2">PostgreSQL query timeout (SET LOCAL statement_timeout)</td>
+                <td className="py-2">
+                  PostgreSQL query timeout (SET LOCAL statement_timeout)
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">rootDir</td>
                 <td className="py-2 pr-4 font-mono">string</td>
                 <td className="py-2 pr-4 font-mono">&quot;/&quot;</td>
-                <td className="py-2">Root directory - operations are sandboxed within</td>
+                <td className="py-2">
+                  Root directory - operations are sandboxed within
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">permissions</td>
                 <td className="py-2 pr-4 font-mono">FsPermissions</td>
                 <td className="py-2 pr-4 font-mono">{`{ read: true, write: true }`}</td>
-                <td className="py-2">Enable or disable read/write operations</td>
+                <td className="py-2">
+                  Enable or disable read/write operations
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">chunking</td>
-                <td className="py-2 pr-4 font-mono">boolean | ChunkingOptions</td>
+                <td className="py-2 pr-4 font-mono">
+                  boolean | ChunkingOptions
+                </td>
                 <td className="py-2 pr-4 font-mono">off</td>
-                <td className="py-2">Index text files as markdown-aware section chunks on write. See <a href="/docs/search" className="underline underline-offset-2 hover:text-foreground transition-colors">Search</a>.</td>
+                <td className="py-2">
+                  Index text files as markdown-aware section chunks on write.
+                  See{" "}
+                  <a
+                    href="/docs/search"
+                    className="hover:text-foreground underline underline-offset-2 transition-colors"
+                  >
+                    Search
+                  </a>
+                  .
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">embed</td>
-                <td className="py-2 pr-4 font-mono">(texts: string[]) =&gt; Promise&lt;number[][]&gt;</td>
+                <td className="py-2 pr-4 font-mono">
+                  (texts: string[]) =&gt; Promise&lt;number[][]&gt;
+                </td>
                 <td className="py-2 pr-4 font-mono">-</td>
-                <td className="py-2">Batch embedder — serves the <code className="font-mono">indexChunkEmbeddings()</code> pass and query embedding</td>
+                <td className="py-2">
+                  Batch embedder — serves the{" "}
+                  <code className="font-mono">indexChunkEmbeddings()</code> pass
+                  and query embedding
+                </td>
               </tr>
               <tr>
                 <td className="py-2 pr-4 font-mono">embeddingDimensions</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2 pr-4 font-mono">-</td>
-                <td className="py-2">Expected vector dimensions (validated when embedding)</td>
+                <td className="py-2">
+                  Expected vector dimensions (validated when embedding)
+                </td>
               </tr>
             </tbody>
           </table>
@@ -159,10 +213,8 @@ export default function ConfigurationPage() {
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          Limits
-        </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <h2 className="text-xl font-semibold tracking-tight">Limits</h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
           Limits protect against runaway usage. When a limit is exceeded, the
           operation throws a descriptive error.
         </p>
@@ -183,17 +235,15 @@ const fs = new PgFileSystem({
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          Sandbox
-        </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          Use <code className="font-mono text-foreground/80">rootDir</code> and{" "}
-          <code className="font-mono text-foreground/80">permissions</code> to
+        <h2 className="text-xl font-semibold tracking-tight">Sandbox</h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          Use <code className="text-foreground/80 font-mono">rootDir</code> and{" "}
+          <code className="text-foreground/80 font-mono">permissions</code> to
           sandbox operations. Paths outside{" "}
-          <code className="font-mono text-foreground/80">rootDir</code> throw{" "}
-          <code className="font-mono text-foreground/80">EACCES</code>.
-          Disabled permissions throw{" "}
-          <code className="font-mono text-foreground/80">EACCES</code> on any
+          <code className="text-foreground/80 font-mono">rootDir</code> throw{" "}
+          <code className="text-foreground/80 font-mono">EACCES</code>. Disabled
+          permissions throw{" "}
+          <code className="text-foreground/80 font-mono">EACCES</code> on any
           matching operation.
         </p>
         <CodeBlock
@@ -212,21 +262,19 @@ await fs.readFile("/etc/secrets")           // throws EACCES (outside rootDir)`}
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          Vector Search
-        </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <h2 className="text-xl font-semibold tracking-tight">Vector Search</h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
           For semantic and hybrid search, provide the batch{" "}
-          <code className="font-mono text-foreground/80">embed</code> function
-          — one vector per input text, same order. The write path never
-          embeds; vectors are computed by an explicit{" "}
-          <code className="font-mono text-foreground/80">
+          <code className="text-foreground/80 font-mono">embed</code> function —
+          one vector per input text, same order. The write path never embeds;
+          vectors are computed by an explicit{" "}
+          <code className="text-foreground/80 font-mono">
             indexChunkEmbeddings()
           </code>{" "}
           pass and queries are embedded as single-item batches. See{" "}
           <a
             href="/docs/search"
-            className="text-foreground/70 underline underline-offset-2 hover:text-foreground transition-colors"
+            className="text-foreground/70 hover:text-foreground underline underline-offset-2 transition-colors"
           >
             Search
           </a>

@@ -1,5 +1,6 @@
-import { FsError, type SqlClient } from "../../types.js";
 import { pathToLtree } from "../../path-encoding.js";
+import { FsError } from "../../types.js";
+import type { SqlClient } from "../../types.js";
 import type { FileReadRow } from "./rows.js";
 
 /** A `FileReadRow` from `fetchReadRows`: content only where `shipped`. */
@@ -28,10 +29,12 @@ export async function fetchReadRows(
   workspaceId: string,
   versionId: number,
   internals: string[],
-  budget: ReadBudget,
+  budget: ReadBudget
 ): Promise<Map<string, BatchReadRow>> {
   const ltToInternal = new Map<string, string>();
-  for (const p of internals) ltToInternal.set(pathToLtree(p, workspaceId), p);
+  for (const p of internals) {
+    ltToInternal.set(pathToLtree(p, workspaceId), p);
+  }
   const r = await tx.query<BatchReadRow>(
     `WITH e AS MATERIALIZED (
        SELECT workspace_id, version_id, path, blob_hash, node_type,
@@ -76,18 +79,22 @@ export async function fetchReadRows(
       versionId,
       budget.maxShipSize ?? UNBOUNDED,
       budget.maxBytes,
-    ],
+    ]
   );
   const out = new Map<string, BatchReadRow>();
   for (const row of r.rows) {
     const internal = ltToInternal.get(row.path);
-    if (internal !== undefined) out.set(internal, row);
+    if (internal !== undefined) {
+      out.set(internal, row);
+    }
   }
   return out;
 }
 
 /** Where a looked-up row sends a read: a symlink to follow, or a file. */
-export type ReadRowStep<R extends FileReadRow> = { follow: string } | { file: R };
+export type ReadRowStep<R extends FileReadRow> =
+  | { follow: string }
+  | { file: R };
 
 /**
  * readFile's checks on a looked-up row, in order: missing or tombstone
@@ -97,7 +104,7 @@ export type ReadRowStep<R extends FileReadRow> = { follow: string } | { file: R 
 export function checkReadRow<R extends FileReadRow>(
   row: R | null,
   userPath: string,
-  maxReadSize: number | undefined,
+  maxReadSize: number | undefined
 ): ReadRowStep<R> {
   if (!row || row.node_type === "tombstone") {
     throw new FsError("ENOENT", "no such file or directory", userPath);
@@ -109,7 +116,7 @@ export function checkReadRow<R extends FileReadRow>(
     throw new FsError(
       "EISDIR",
       "illegal operation on a directory, read",
-      userPath,
+      userPath
     );
   }
   const size = Number(row.size_bytes);
@@ -117,7 +124,7 @@ export function checkReadRow<R extends FileReadRow>(
     throw new FsError(
       "E2BIG",
       `file too large to read (${size} bytes, max ${maxReadSize}). Use readFileRange with { offset, limit } to read in chunks`,
-      userPath,
+      userPath
     );
   }
   return { file: row };
@@ -130,8 +137,12 @@ export function symlinkLoopError(userPath: string): FsError {
 
 /** A file row's content as text; binary content decodes as UTF-8. */
 export function rowText(row: FileReadRow): string {
-  if (!row.blob_hash) return "";
-  if (row.blob_content !== null) return row.blob_content;
+  if (!row.blob_hash) {
+    return "";
+  }
+  if (row.blob_content !== null) {
+    return row.blob_content;
+  }
   if (row.blob_binary_data !== null) {
     return new TextDecoder().decode(row.blob_binary_data);
   }
@@ -140,8 +151,14 @@ export function rowText(row: FileReadRow): string {
 
 /** A file row's content as bytes; text content encodes as UTF-8. */
 export function rowBytes(row: FileReadRow): Uint8Array {
-  if (!row.blob_hash) return new Uint8Array(0);
-  if (row.blob_binary_data !== null) return row.blob_binary_data;
-  if (row.blob_content !== null) return new TextEncoder().encode(row.blob_content);
+  if (!row.blob_hash) {
+    return new Uint8Array(0);
+  }
+  if (row.blob_binary_data !== null) {
+    return row.blob_binary_data;
+  }
+  if (row.blob_content !== null) {
+    return new TextEncoder().encode(row.blob_content);
+  }
   return new Uint8Array(0);
 }

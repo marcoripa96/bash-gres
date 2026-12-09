@@ -1,14 +1,20 @@
-import { PgFileSystem } from "../lib/core/filesystem.js";
-import { setup } from "../lib/core/setup.js";
-import { createPostgresClient } from "../lib/adapters/postgres/index.js";
-import postgres from "postgres";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 
-const DB_URL = process.env["DATABASE_URL"] ?? "postgres://postgres:postgres@localhost:5433/bashgres_test";
+import postgres from "postgres";
+
+import { createPostgresClient } from "../lib/adapters/postgres/index.js";
+import { PgFileSystem } from "../lib/core/filesystem.js";
+import { setup } from "../lib/core/setup.js";
+
+const DB_URL =
+  process.env["DATABASE_URL"] ??
+  "postgres://postgres:postgres@localhost:5433/bashgres_test";
 const CONTENT_DIR = new URL("../content", import.meta.url).pathname;
 
-async function* walkDir(dir: string): AsyncGenerator<{ path: string; isDir: boolean }> {
+async function* walkDir(
+  dir: string
+): AsyncGenerator<{ path: string; isDir: boolean }> {
   const entries = await readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
     const full = join(dir, entry.name);
@@ -38,17 +44,21 @@ async function main() {
   let files = 0;
 
   for await (const entry of walkDir(CONTENT_DIR)) {
-    const rel = "/" + relative(CONTENT_DIR, entry.path);
+    const rel = `/${relative(CONTENT_DIR, entry.path)}`;
 
     if (entry.isDir) {
       await fs.mkdir(rel, { recursive: true });
       dirs++;
-      if (dirs % 20 === 0) console.log(`  created ${dirs} directories...`);
+      if (dirs % 20 === 0) {
+        console.log(`  created ${dirs} directories...`);
+      }
     } else {
       const content = await readFile(entry.path, "utf-8");
       await fs.writeFile(rel, content);
       files++;
-      if (files % 50 === 0) console.log(`  uploaded ${files} files...`);
+      if (files % 50 === 0) {
+        console.log(`  uploaded ${files} files...`);
+      }
     }
   }
 
@@ -56,7 +66,7 @@ async function main() {
   await sql.end();
 }
 
-main().catch((err) => {
-  console.error(err);
+main().catch((error) => {
+  console.error(error);
   process.exit(1);
 });

@@ -1,14 +1,22 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "test-exclude";
 
 function expectENOENT(promise: Promise<unknown>) {
   return expect(promise).rejects.toThrow(
-    expect.objectContaining({ code: "ENOENT" }),
+    expect.objectContaining({ code: "ENOENT" })
   );
 }
 

@@ -1,14 +1,21 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
-import { PgFileSystem } from "../lib/core/filesystem.js";
 import {
-  FsError,
-  FsQuotaError,
-  type PgFileSystemOptions,
-  type SqlClient,
-  type SqlParam,
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
+import { PgFileSystem } from "../lib/core/filesystem.js";
+import { FsError, FsQuotaError } from "../lib/core/index.js";
+import type {
+  PgFileSystemOptions,
+  SqlClient,
+  SqlParam,
 } from "../lib/core/index.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 
 const WS = "write-files-test";
 
@@ -28,7 +35,9 @@ function counting(inner: SqlClient, counter: { n: number }): SqlClient {
 
 async function expectFsError(p: Promise<unknown>, code: string, path?: string) {
   await expect(p).rejects.toBeInstanceOf(FsError);
-  await expect(p).rejects.toMatchObject(path === undefined ? { code } : { code, path });
+  await expect(p).rejects.toMatchObject(
+    path === undefined ? { code } : { code, path }
+  );
 }
 
 describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
@@ -52,7 +61,7 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
 
   async function open(
     opts: Partial<PgFileSystemOptions> = {},
-    db: SqlClient = client,
+    db: SqlClient = client
   ) {
     const fs = new PgFileSystem({ db, workspaceId: WS, ...opts });
     await fs.init();
@@ -94,7 +103,7 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
     ]);
     const r = await client.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM fs_blobs WHERE workspace_id = $1`,
-      [WS],
+      [WS]
     );
     expect(r.rows[0]!.n).toBe(1);
   });
@@ -111,11 +120,13 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
         Array.from({ length: n }, (_, i) => ({
           path: `${dir}/d${i % 3}/f${i}.txt`,
           content: `file ${i}`,
-        })),
+        }))
       );
       return counter.n;
     };
-    expect(await statementsFor(200, "/big")).toBe(await statementsFor(3, "/small"));
+    expect(await statementsFor(200, "/big")).toBe(
+      await statementsFor(3, "/small")
+    );
   });
 
   it("writes nothing when one path is refused", async () => {
@@ -129,7 +140,7 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
         { path: "/dir", content: "x" },
       ]),
       "EISDIR",
-      "/dir",
+      "/dir"
     );
     await expectFsError(
       fs.writeFiles([
@@ -137,7 +148,7 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
         { path: "/file/child", content: "x" },
       ]),
       "ENOTDIR",
-      "/file/child",
+      "/file/child"
     );
     expect(await fs.exists("/ok.txt")).toBe(false);
   });
@@ -149,7 +160,7 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
         { path: "/a", content: "1" },
         { path: "/b/../a", content: "2" },
       ]),
-      "EINVAL",
+      "EINVAL"
     );
     await expectFsError(
       fs.writeFiles([
@@ -157,7 +168,7 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
         { path: "/p/q", content: "2" },
       ]),
       "ENOTDIR",
-      "/p/q",
+      "/p/q"
     );
     expect(await fs.exists("/a")).toBe(false);
     expect(await fs.exists("/p")).toBe(false);
@@ -193,7 +204,7 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
       await fs.writeFiles([
         { path: "/dev/null", content: "x" },
         { path: "/kept", content: "y" },
-      ]),
+      ])
     ).toEqual({ created: ["/kept"], overwritten: [], directories: [] });
   });
 
@@ -206,7 +217,7 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
         { path: "/d/b", content: "b" },
         { path: "/d/c", content: "c" },
         { path: "/d/e", content: "e" },
-      ]),
+      ])
     ).rejects.toThrow(/Node limit reached/);
     expect(await fs.exists("/d")).toBe(false);
     // Root + /one + /d + 2 files = 5.
@@ -253,13 +264,13 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
         { path: "/users/u1/z", content: "ok" },
         { path: "/general/no", content: "x" },
       ]),
-      "EACCES",
+      "EACCES"
     );
     expect(await root.exists("/users/u1/z")).toBe(false);
 
     const excluded = await open({ exclude: ["**/secret"] });
     await expect(
-      excluded.writeFiles([{ path: "/a/secret", content: "x" }]),
+      excluded.writeFiles([{ path: "/a/secret", content: "x" }])
     ).rejects.toBeInstanceOf(FsError);
   });
 
@@ -270,7 +281,7 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
         await tx.writeFiles([{ path: "/t1", content: "1" }]);
         expect(await tx.readFile("/t1")).toBe("1");
         throw new Error("rollback");
-      }),
+      })
     ).rejects.toThrow("rollback");
     expect(await fs.exists("/t1")).toBe(false);
   });
@@ -280,7 +291,7 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
       const counter = { n: 0 };
       const fs = await open(
         { chunking: { maxTokens: 16 } },
-        counting(client, counter),
+        counting(client, counter)
       );
       await fs.writeFile("/warm", "x");
       counter.n = 0;
@@ -288,14 +299,16 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
         Array.from({ length: n }, (_, i) => ({
           path: `${dir}/f${i}.md`,
           content: `# ${dir} file ${i}\n\n${"body ".repeat(10)}\n\n## Part\n\nmore ${i}\n`,
-        })),
+        }))
       );
       return counter.n;
     };
-    expect(await statementsFor(100, "/big")).toBe(await statementsFor(2, "/small"));
+    expect(await statementsFor(100, "/big")).toBe(
+      await statementsFor(2, "/small")
+    );
     const chunks = await client.query<{ n: number }>(
       `SELECT count(DISTINCT blob_hash)::int AS n FROM fs_blob_chunks WHERE workspace_id = $1`,
-      [WS],
+      [WS]
     );
     // 100 + 2 batch files, plus "/warm".
     expect(chunks.rows[0]!.n).toBe(103);
@@ -306,15 +319,23 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
   it("keeps a fixed statement count with a byte quota", async () => {
     const statementsFor = async (n: number, dir: string) => {
       const counter = { n: 0 };
-      const fs = await open({ maxWorkspaceBytes: 1_000_000 }, counting(client, counter));
+      const fs = await open(
+        { maxWorkspaceBytes: 1_000_000 },
+        counting(client, counter)
+      );
       await fs.writeFile("/warm", "x");
       counter.n = 0;
       await fs.writeFiles(
-        Array.from({ length: n }, (_, i) => ({ path: `${dir}/f${i}`, content: `${dir} ${i}` })),
+        Array.from({ length: n }, (_, i) => ({
+          path: `${dir}/f${i}`,
+          content: `${dir} ${i}`,
+        }))
       );
       return counter.n;
     };
-    expect(await statementsFor(100, "/big")).toBe(await statementsFor(2, "/small"));
+    expect(await statementsFor(100, "/big")).toBe(
+      await statementsFor(2, "/small")
+    );
   });
 
   it("does not deadlock with writeFile under a byte quota", async () => {
@@ -327,8 +348,8 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
               { path: `/d/batch${i}/a`, content: `a${i}` },
               { path: `/d/batch${i}/b`, content: `b${i}` },
             ])
-          : fs.writeFile(`/d/single${i}/x`, `x${i}`),
-      ),
+          : fs.writeFile(`/d/single${i}/x`, `x${i}`)
+      )
     );
     expect((await fs.readdir("/d")).length).toBe(8);
   });
@@ -336,10 +357,13 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
   it("applies writeFile's size and depth limits", async () => {
     const fs = await open({ maxFileSize: 4, maxDepth: 3 });
     await expect(
-      fs.writeFiles([{ path: "/a", content: "ok" }, { path: "/b", content: "too big" }]),
+      fs.writeFiles([
+        { path: "/a", content: "ok" },
+        { path: "/b", content: "too big" },
+      ])
     ).rejects.toThrow(/File too large/);
     await expect(
-      fs.writeFiles([{ path: "/a/b/c/d", content: "x" }]),
+      fs.writeFiles([{ path: "/a/b/c/d", content: "x" }])
     ).rejects.toThrow(/Path too deep/);
     expect(await fs.exists("/a")).toBe(false);
   });
@@ -356,7 +380,11 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
 
   it("refuses to write over the root", async () => {
     const fs = await open();
-    await expectFsError(fs.writeFiles([{ path: "/", content: "x" }]), "EISDIR", "/");
+    await expectFsError(
+      fs.writeFiles([{ path: "/", content: "x" }]),
+      "EISDIR",
+      "/"
+    );
   });
 
   it("reports paths relative to a versioned() handle", async () => {
@@ -373,7 +401,9 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
       directories: ["/x"],
     });
     expect(await proj.readFile("/x/one.txt")).toBe("1");
-    expect(await proj.readdir("/")).toEqual(expect.arrayContaining(["x", "two.txt"]));
+    expect(await proj.readdir("/")).toEqual(
+      expect.arrayContaining(["x", "two.txt"])
+    );
   });
 
   it("writes into a forked version only", async () => {

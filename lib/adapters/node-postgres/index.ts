@@ -1,3 +1,10 @@
+import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
+import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
+import { setup as coreSetup } from "../../core/setup.js";
+import {
+  settingsLiteralSql,
+  settingsStatement,
+} from "../../core/tx-settings.js";
 import type {
   SqlClient,
   QueryResult,
@@ -6,13 +13,9 @@ import type {
   PgFileSystemOptions,
   DropWorkspaceOptions,
   DropWorkspaceResult,
+  TxSettings,
 } from "../../core/types.js";
 import { SqlError } from "../../core/types.js";
-import type { TxSettings } from "../../core/types.js";
-import { settingsLiteralSql, settingsStatement } from "../../core/tx-settings.js";
-import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
-import { setup as coreSetup } from "../../core/setup.js";
-import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
 
 export {
   FsQuotaError,
@@ -34,7 +37,10 @@ export type {
  * Keeps `pg` as a peer dep: no direct import required.
  */
 export interface NodePgPoolClient {
-  query(text: string, values?: unknown[]): Promise<{
+  query(
+    text: string,
+    values?: unknown[]
+  ): Promise<{
     rows: Record<string, unknown>[];
     rowCount: number | null;
   }>;
@@ -47,7 +53,10 @@ export interface NodePgPoolClient {
  * Structural interface matching `pg.Pool`.
  */
 export interface NodePgPool {
-  query(text: string, values?: unknown[]): Promise<{
+  query(
+    text: string,
+    values?: unknown[]
+  ): Promise<{
     rows: Record<string, unknown>[];
     rowCount: number | null;
   }>;
@@ -66,7 +75,7 @@ function wrapPoolClient(poolClient: NodePgPoolClient): SqlClient {
   return {
     async query<T = Record<string, unknown>>(
       text: string,
-      params: SqlParam[] = [],
+      params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       try {
         const result = await poolClient.query(text, params as unknown[]);
@@ -74,8 +83,8 @@ function wrapPoolClient(poolClient: NodePgPoolClient): SqlClient {
           rows: result.rows as T[],
           rowCount: result.rowCount,
         };
-      } catch (e: unknown) {
-        throw wrapError(e);
+      } catch (error: unknown) {
+        throw wrapError(error);
       }
     },
 
@@ -86,13 +95,13 @@ function wrapPoolClient(poolClient: NodePgPoolClient): SqlClient {
         const result = await fn(wrapPoolClient(poolClient));
         await poolClient.query(`RELEASE SAVEPOINT ${sp}`);
         return result;
-      } catch (e: unknown) {
+      } catch (error: unknown) {
         try {
           await poolClient.query(`ROLLBACK TO SAVEPOINT ${sp}`);
         } catch {
           // ignore rollback errors
         }
-        throw e;
+        throw error;
       }
     },
   };
@@ -114,11 +123,12 @@ export function createNodePgClient(pool: NodePgPool): SqlClient {
   // Only a real pool gets the pipelined path: a single `pg.Client` (maybe
   // inside the caller's transaction) has no `totalCount`, and its reads take
   // the core fallback, a savepoint in whatever transaction it is in.
-  const isPool = typeof (pool as { totalCount?: unknown }).totalCount === "number";
+  const isPool =
+    typeof (pool as { totalCount?: unknown }).totalCount === "number";
   return {
     async query<T = Record<string, unknown>>(
       text: string,
-      params: SqlParam[] = [],
+      params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       try {
         const result = await pool.query(text, params as unknown[]);
@@ -126,8 +136,8 @@ export function createNodePgClient(pool: NodePgPool): SqlClient {
           rows: result.rows as T[],
           rowCount: result.rowCount,
         };
-      } catch (e: unknown) {
-        throw wrapError(e);
+      } catch (error: unknown) {
+        throw wrapError(error);
       }
     },
 
@@ -138,13 +148,13 @@ export function createNodePgClient(pool: NodePgPool): SqlClient {
         const result = await fn(wrapPoolClient(poolClient));
         await poolClient.query("COMMIT");
         return result;
-      } catch (e: unknown) {
+      } catch (error: unknown) {
         try {
           await poolClient.query("ROLLBACK");
         } catch {
           // ignore rollback errors
         }
-        throw e;
+        throw error;
       } finally {
         poolClient.release();
       }
@@ -152,24 +162,32 @@ export function createNodePgClient(pool: NodePgPool): SqlClient {
 
     ...(isPool
       ? {
-        async queryWithSettings<T = Record<string, unknown>>(
-          settings: TxSettings,
-          text: string,
-          params: SqlParam[] = [],
-        ): Promise<QueryResult<T>> {
-          try {
-            const result = await nodePgQueryWithSettings(pool, settings, text, params);
-            return { rows: result.rows as T[], rowCount: result.rowCount };
-          } catch (e: unknown) {
-            throw wrapError(e);
-          }
-        },
+          async queryWithSettings<T = Record<string, unknown>>(
+            settings: TxSettings,
+            text: string,
+            params: SqlParam[] = []
+          ): Promise<QueryResult<T>> {
+            try {
+              const result = await nodePgQueryWithSettings(
+                pool,
+                settings,
+                text,
+                params
+              );
+              return { rows: result.rows as T[], rowCount: result.rowCount };
+            } catch (error: unknown) {
+              throw wrapError(error);
+            }
+          },
         }
       : {}),
   };
 }
 
-type PgResult = { rows: Record<string, unknown>[]; rowCount: number | null };
+interface PgResult {
+  rows: Record<string, unknown>[];
+  rowCount: number | null;
+}
 
 /**
  * [settings][query] as one transaction on a pooled client.
@@ -181,7 +199,7 @@ export async function nodePgQueryWithSettings(
   pool: NodePgPool,
   settings: TxSettings,
   text: string,
-  params: SqlParam[],
+  params: SqlParam[]
 ): Promise<PgResult> {
   const c = await pool.connect();
   const release = (): void => c.release();
@@ -192,7 +210,9 @@ export async function nodePgQueryWithSettings(
     const query = c.query(text, params as unknown[]);
     void c.query("COMMIT").then(release, drop);
     const settled = await Promise.allSettled([...head, query]);
-    for (const one of settled) if (one.status === "rejected") throw one.reason;
+    for (const one of settled) {
+      if (one.status === "rejected") throw one.reason;
+    }
     return (settled[2] as PromiseFulfilledResult<PgResult>).value;
   }
   try {
@@ -200,9 +220,9 @@ export async function nodePgQueryWithSettings(
     const result = await c.query(text, params as unknown[]);
     void c.query("COMMIT").then(release, drop);
     return result;
-  } catch (e: unknown) {
+  } catch (error: unknown) {
     void c.query("ROLLBACK").then(release, drop);
-    throw e;
+    throw error;
   }
 }
 
@@ -231,7 +251,7 @@ export function setup(pool: NodePgPool, options?: SetupOptions): Promise<void> {
 export function dropWorkspace(
   pool: NodePgPool,
   workspaceId: string,
-  options?: DropWorkspaceOptions,
+  options?: DropWorkspaceOptions
 ): Promise<DropWorkspaceResult> {
   return coreDropWorkspace(createNodePgClient(pool), workspaceId, options);
 }
@@ -272,16 +292,15 @@ interface PgErrorShape extends Error {
 }
 
 function isPgError(e: unknown): e is PgErrorShape {
-  return (
-    e instanceof Error &&
-    "code" in e && typeof e.code === "string"
-  );
+  return e instanceof Error && "code" in e && typeof e.code === "string";
 }
 
 function wrapError(e: unknown): Error {
   if (isPgError(e)) {
     return new SqlError(e.message, e.code, e.detail, e.constraint, e);
   }
-  if (e instanceof Error) return e;
+  if (e instanceof Error) {
+    return e;
+  }
   return new Error(String(e));
 }

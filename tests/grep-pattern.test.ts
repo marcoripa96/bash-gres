@@ -1,13 +1,19 @@
 import { describe, it, expect } from "bun:test";
+
 import {
   compileGrepPattern,
   GrepPatternError,
-  type GrepPatternOptions,
 } from "../lib/core/grep-pattern.js";
+import type { GrepPatternOptions } from "../lib/core/grep-pattern.js";
 
-function source(pattern: string | string[], options: GrepPatternOptions = {}): string {
+function source(
+  pattern: string | string[],
+  options: GrepPatternOptions = {}
+): string {
   const c = compileGrepPattern(pattern, options);
-  if (c.kind !== "regex") throw new Error(`expected a regex, got literal ${c.text}`);
+  if (c.kind !== "regex") {
+    throw new Error(`expected a regex, got literal ${c.text}`);
+  }
   return c.source;
 }
 
@@ -25,8 +31,12 @@ describe("compileGrepPattern", () => {
       kind: "literal",
       text: "a.b",
     });
-    expect(compileGrepPattern("hello world", { syntax: "extended" }).kind).toBe("literal");
-    expect(compileGrepPattern("a+b", { syntax: "extended" }).kind).toBe("regex");
+    expect(compileGrepPattern("hello world", { syntax: "extended" }).kind).toBe(
+      "literal"
+    );
+    expect(compileGrepPattern("a+b", { syntax: "extended" }).kind).toBe(
+      "regex"
+    );
   });
 
   it("reads BRE operators as the escaped forms and the bare ones as literals", () => {
@@ -101,7 +111,9 @@ describe("compileGrepPattern", () => {
     // ARE lets them match a newline.
     expect(ere("\\w+\\s\\d")).toBe("\\w+(?:(?!\\n)\\s)\\d");
     expect(ere("\\W\\D")).toBe("[^[:alnum:]_][^[:digit:]]");
-    expect(ere("[[:space:]x][^[:space:]][a-z]")).toBe("(?:(?!\\n)[[:space:]x])[^[:space:]][a-z]");
+    expect(ere("[[:space:]x][^[:space:]][a-z]")).toBe(
+      "(?:(?!\\n)[[:space:]x])[^[:space:]][a-z]"
+    );
   });
 
   it("keeps backslashes literal inside brackets", () => {
@@ -112,14 +124,18 @@ describe("compileGrepPattern", () => {
   });
 
   it("escapes every punctuation char of a fixed string, and no letter", () => {
-    expect(source(["a.b", "c*d"], { syntax: "fixed" })).toBe("(?:a\\.b)|(?:c\\*d)");
-    expect(source("é.x", { syntax: "fixed", wordMatch: true })).toContain("é\\.x");
+    expect(source(["a.b", "c*d"], { syntax: "fixed" })).toBe(
+      "(?:a\\.b)|(?:c\\*d)"
+    );
+    expect(source("é.x", { syntax: "fixed", wordMatch: true })).toContain(
+      "é\\.x"
+    );
   });
 
   it("wraps for -x and -w", () => {
     expect(source("ab", { lineMatch: true })).toBe("^(?:ab)$");
     expect(source("ab", { wordMatch: true })).toBe(
-      "(?<![[:alnum:]_])(?:ab)(?![[:alnum:]_])",
+      "(?<![[:alnum:]_])(?:ab)(?![[:alnum:]_])"
     );
   });
 
@@ -136,8 +152,10 @@ describe("compileGrepPattern", () => {
   });
 
   describe("indexable: every match holds three letters or digits in a row", () => {
-    const indexable = (p: string | string[], o: GrepPatternOptions = { syntax: "extended" }) =>
-      compileGrepPattern(p, o).indexable;
+    const indexable = (
+      p: string | string[],
+      o: GrepPatternOptions = { syntax: "extended" }
+    ) => compileGrepPattern(p, o).indexable;
 
     it("judges literals by their longest alphanumeric run", () => {
       expect(indexable("abc")).toBe(true);
@@ -171,8 +189,12 @@ describe("compileGrepPattern", () => {
     });
 
     it("ignores the -w and -x wrappers", () => {
-      expect(indexable("foo", { syntax: "extended", wordMatch: true })).toBe(true);
-      expect(indexable("fo", { syntax: "extended", lineMatch: true })).toBe(false);
+      expect(indexable("foo", { syntax: "extended", wordMatch: true })).toBe(
+        true
+      );
+      expect(indexable("fo", { syntax: "extended", lineMatch: true })).toBe(
+        false
+      );
     });
   });
 });

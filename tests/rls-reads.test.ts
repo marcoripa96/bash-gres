@@ -6,17 +6,25 @@
  * `statement_timeout`, single-statement reads included.
  */
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
-import postgres from "postgres";
-import pg from "pg";
+
 import { drizzle } from "drizzle-orm/postgres-js";
-import { ensureSetup } from "./global-setup.js";
-import { TEST_DB_URL, WORKER_TAG, bunSqlTestClient, createTestSql, resetWorkspace } from "./helpers.js";
-import { createPostgresClient } from "../lib/adapters/postgres/index.js";
-import { createNodePgClient } from "../lib/adapters/node-postgres/index.js";
+import pg from "pg";
+import postgres from "postgres";
+
 import { createDrizzleClient } from "../lib/adapters/drizzle/adapter.js";
+import { createNodePgClient } from "../lib/adapters/node-postgres/index.js";
+import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { RLS_TABLES, setup } from "../lib/core/setup.js";
 import type { SqlClient } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import {
+  TEST_DB_URL,
+  WORKER_TAG,
+  bunSqlTestClient,
+  createTestSql,
+  resetWorkspace,
+} from "./helpers.js";
 
 const ROLE = `bashgres_rls_app_${WORKER_TAG}`;
 const PASSWORD = "bashgres_rls_app";
@@ -32,33 +40,58 @@ function roleUrl(): string {
 
 type Factory = () => { client: SqlClient; teardown: () => Promise<void> };
 
-const ADAPTERS: Array<[string, Factory]> = [
-  ["postgres", () => {
-    const sql = postgres(roleUrl(), { onnotice: () => {} });
-    return { client: createPostgresClient(sql), teardown: () => sql.end() };
-  }],
-  ["postgres-prepared", () => {
-    const sql = postgres(roleUrl(), { onnotice: () => {} });
-    return { client: createPostgresClient(sql, { prepare: true }), teardown: () => sql.end() };
-  }],
-  ["drizzle", () => {
-    const sql = postgres(roleUrl(), { onnotice: () => {} });
-    return { client: createDrizzleClient(drizzle({ client: sql })), teardown: () => sql.end() };
-  }],
-  ["node-postgres", () => {
-    const pool = new pg.Pool({ connectionString: roleUrl() });
-    return { client: createNodePgClient(pool), teardown: () => pool.end() };
-  }],
+const ADAPTERS: [string, Factory][] = [
+  [
+    "postgres",
+    () => {
+      const sql = postgres(roleUrl(), { onnotice: () => {} });
+      return { client: createPostgresClient(sql), teardown: () => sql.end() };
+    },
+  ],
+  [
+    "postgres-prepared",
+    () => {
+      const sql = postgres(roleUrl(), { onnotice: () => {} });
+      return {
+        client: createPostgresClient(sql, { prepare: true }),
+        teardown: () => sql.end(),
+      };
+    },
+  ],
+  [
+    "drizzle",
+    () => {
+      const sql = postgres(roleUrl(), { onnotice: () => {} });
+      return {
+        client: createDrizzleClient(drizzle({ client: sql })),
+        teardown: () => sql.end(),
+      };
+    },
+  ],
+  [
+    "node-postgres",
+    () => {
+      const pool = new pg.Pool({ connectionString: roleUrl() });
+      return { client: createNodePgClient(pool), teardown: () => pool.end() };
+    },
+  ],
   // Drizzle over Bun SQL, when the suite runs under Bun (npm run test:bun).
-  ...(typeof (globalThis as { Bun?: unknown }).Bun !== "undefined"
-    ? [["drizzle-bun-sql", () => bunSqlTestClient(roleUrl())!] as [string, Factory]]
+  ...((globalThis as { Bun?: unknown }).Bun !== undefined
+    ? [
+        ["drizzle-bun-sql", () => bunSqlTestClient(roleUrl())!] as [
+          string,
+          Factory,
+        ],
+      ]
     : []),
 ];
 
 /** Exposes the read wrapper every single-statement read goes through. */
 class ProbeFs extends PgFileSystem {
   readQuery<T>(text: string): Promise<T[]> {
-    return this.withReadOnlyWorkspace(async (tx) => (await tx.query<T>(text)).rows);
+    return this.withReadOnlyWorkspace(
+      async (tx) => (await tx.query<T>(text)).rows
+    );
   }
 }
 
@@ -79,9 +112,13 @@ describe("reads under row-level security", () => {
       END $$;
     `);
     for (const table of RLS_TABLES) {
-      await admin.unsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON ${table} TO ${ROLE}`);
+      await admin.unsafe(
+        `GRANT SELECT, INSERT, UPDATE, DELETE ON ${table} TO ${ROLE}`
+      );
     }
-    await admin.unsafe(`GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO ${ROLE}`);
+    await admin.unsafe(
+      `GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO ${ROLE}`
+    );
     await resetWorkspace(adminClient, WS);
     await resetWorkspace(adminClient, OTHER);
   });
@@ -97,10 +134,14 @@ describe("reads under row-level security", () => {
       await resetWorkspace(adminClient, WS);
       await resetWorkspace(adminClient, OTHER);
       for (const table of RLS_TABLES) {
-        await admin.unsafe(`REVOKE ALL ON ${table} FROM ${ROLE}`).catch(() => undefined);
+        await admin
+          .unsafe(`REVOKE ALL ON ${table} FROM ${ROLE}`)
+          .catch(() => {});
       }
-      await admin.unsafe(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM ${ROLE}`).catch(() => undefined);
-      await admin.unsafe(`DROP ROLE IF EXISTS ${ROLE}`).catch(() => undefined);
+      await admin
+        .unsafe(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM ${ROLE}`)
+        .catch(() => {});
+      await admin.unsafe(`DROP ROLE IF EXISTS ${ROLE}`).catch(() => {});
       await admin.end();
     }
   });
@@ -121,10 +162,10 @@ describe("reads under row-level security", () => {
     });
 
     it("runs as a role the policy applies to", async () => {
-      const rows = (await client.query<{ bypass: boolean; rls: boolean }>(
+      const { rows } = await client.query<{ bypass: boolean; rls: boolean }>(
         `SELECT r.rolsuper OR r.rolbypassrls AS bypass, row_security_active('fs_entries') AS rls
-         FROM pg_roles r WHERE r.rolname = current_user`,
-      )).rows;
+         FROM pg_roles r WHERE r.rolname = current_user`
+      );
       expect(rows[0]).toEqual({ bypass: false, rls: true });
     });
 
@@ -140,14 +181,22 @@ describe("reads under row-level security", () => {
       expect(await reader.readFile("/docs/a.md")).toBe("alpha\n");
       expect((await reader.stat("/docs/b.md")).size).toBe(5);
       expect((await reader.readdir("/docs")).sort()).toEqual(["a.md", "b.md"]);
-      expect(await reader.readFiles(["/docs/a.md", "/docs/b.md"])).toEqual(["alpha\n", "beta\n"]);
+      expect(await reader.readFiles(["/docs/a.md", "/docs/b.md"])).toEqual([
+        "alpha\n",
+        "beta\n",
+      ]);
 
       // The one-statement write paths (warm caches) under the policy too.
       await fs.writeFile("/docs/a.md", "alpha 2\n");
-      const based = await fs.writeFileWithBase("/docs/b.md", "beta 2\n", { base: { content: "beta\n" } });
+      const based = await fs.writeFileWithBase("/docs/b.md", "beta 2\n", {
+        base: { content: "beta\n" },
+      });
       expect(based.outcome).toBe("written");
       const fresh = new PgFileSystem({ db: client, workspaceId: ws });
-      expect(await fresh.readFiles(["/docs/a.md", "/docs/b.md"])).toEqual(["alpha 2\n", "beta 2\n"]);
+      expect(await fresh.readFiles(["/docs/a.md", "/docs/b.md"])).toEqual([
+        "alpha 2\n",
+        "beta 2\n",
+      ]);
       await fs.writeFile("/docs/a.md", "alpha\n");
       await fs.writeFile("/docs/b.md", "beta\n");
 
@@ -160,13 +209,22 @@ describe("reads under row-level security", () => {
     });
 
     it("reads carry the workspace and the statement timeout", async () => {
-      const fs = new ProbeFs({ db: client, workspaceId: ws, statementTimeoutMs: 250 });
-      const [settings] = await fs.readQuery<{ ws: string | null; timeout: string }>(
+      const fs = new ProbeFs({
+        db: client,
+        workspaceId: ws,
+        statementTimeoutMs: 250,
+      });
+      const [settings] = await fs.readQuery<{
+        ws: string | null;
+        timeout: string;
+      }>(
         `SELECT current_setting('app.workspace_id', true) AS ws,
-                current_setting('statement_timeout') AS timeout`,
+                current_setting('statement_timeout') AS timeout`
       );
       expect(settings).toEqual({ ws, timeout: "250ms" });
-      await expect(fs.readQuery("SELECT pg_sleep(2)")).rejects.toMatchObject({ code: "57014" });
+      await expect(fs.readQuery("SELECT pg_sleep(2)")).rejects.toMatchObject({
+        code: "57014",
+      });
     });
   });
 });

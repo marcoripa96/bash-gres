@@ -1,9 +1,18 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { SqlError } from "../lib/core/types.js";
+import type { TraceEvent } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
-import { SqlError, type TraceEvent } from "../lib/core/types.js";
 
 /** Simulate an old database migrated before fs_blob_chunks existed. */
 function missingChunkTableClient(real: SqlClient): SqlClient {
@@ -41,11 +50,11 @@ const PAGE = [
 
 async function chunkRowCount(
   client: SqlClient,
-  workspaceId: string,
+  workspaceId: string
 ): Promise<number> {
   const r = await client.query<{ count: number | string }>(
     "SELECT COUNT(*) AS count FROM fs_blob_chunks WHERE workspace_id = $1",
-    [workspaceId],
+    [workspaceId]
   );
   return Number(r.rows[0]?.count ?? 0);
 }
@@ -107,17 +116,17 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
 
     // ...but all three paths resolve to the shared chunk set.
     expect(await fs.readFileChunks("/b.md")).toEqual(
-      await fs.readFileChunks("/a.md"),
+      await fs.readFileChunks("/a.md")
     );
     expect(await fs.readFileChunks("/c.md")).toEqual(
-      await fs.readFileChunks("/a.md"),
+      await fs.readFileChunks("/a.md")
     );
   });
 
   it("chunks changed content as a new blob's rows", async () => {
     await fs.writeFile("/a.md", PAGE);
     const before = await chunkRowCount(client, WS);
-    await fs.writeFile("/a.md", PAGE + "\n\n## New\n\nSection.");
+    await fs.writeFile("/a.md", `${PAGE}\n\n## New\n\nSection.`);
     expect(await chunkRowCount(client, WS)).toBeGreaterThan(before);
     const chunks = await fs.readFileChunks("/a.md");
     expect(chunks.at(-1)!.headingPath).toBe("Widget Co > New");
@@ -142,10 +151,14 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
     await fs.writeFile("/content/about.md", PAGE);
     await fs.symlink("/content/about.md", "/link.md");
     expect(await fs.readFileChunks("/link.md")).toEqual(
-      await fs.readFileChunks("/content/about.md"),
+      await fs.readFileChunks("/content/about.md")
     );
-    await expect(fs.readFileChunks("/content")).rejects.toThrow(/EISDIR|directory/);
-    await expect(fs.readFileChunks("/nope.md")).rejects.toThrow(/ENOENT|no such/);
+    await expect(fs.readFileChunks("/content")).rejects.toThrow(
+      /EISDIR|directory/
+    );
+    await expect(fs.readFileChunks("/nope.md")).rejects.toThrow(
+      /ENOENT|no such/
+    );
   });
 
   it("reads a file's chunks in one statement, empty files as []", async () => {
@@ -160,7 +173,7 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
     await traced.exists("/"); // resolve and cache the version id first
     events.length = 0;
     expect(await traced.readFileChunks("/content/about.md")).toEqual(
-      await fs.readFileChunks("/content/about.md"),
+      await fs.readFileChunks("/content/about.md")
     );
     expect(events.filter((e) => e.type === "query")).toHaveLength(1);
     expect(await traced.readFileChunks("/empty.md")).toEqual([]);
@@ -175,7 +188,7 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
     await expect(old.readFileChunks("/nope.md")).rejects.toThrow(/ENOENT/);
     await expect(old.readFileChunks("/content")).rejects.toThrow(/EISDIR/);
     await expect(old.readFileChunks("/content/about.md")).rejects.toThrow(
-      /fs_blob_chunks table does not exist.*re-run setup\(\)/,
+      /fs_blob_chunks table does not exist.*re-run setup\(\)/
     );
   });
 
@@ -184,7 +197,7 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
     const rows = await chunkRowCount(client, WS);
     const forked = await fs.fork("crawl");
     expect(await forked.readFileChunks("/a.md")).toEqual(
-      await fs.readFileChunks("/a.md"),
+      await fs.readFileChunks("/a.md")
     );
     expect(await chunkRowCount(client, WS)).toBe(rows); // nothing re-chunked
   });
@@ -297,7 +310,7 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
         permissions: { read: true, write: false },
       });
       await expect(readonly.backfillChunks()).rejects.toThrow(
-        /EPERM|read-only/,
+        /EPERM|read-only/
       );
     });
   });

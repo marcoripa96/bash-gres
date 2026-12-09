@@ -1,5 +1,5 @@
-import type { MergeConflictInput, MergeResolution } from "./types.js";
 import { matchLines, splitLines } from "./text-diff.js";
+import type { MergeConflictInput, MergeResolution } from "./types.js";
 
 export interface TextMergeOptions {
   /** Names written after the conflict markers. Default `ours` / `theirs`. */
@@ -33,16 +33,20 @@ export function mergeText(
   base: string,
   ours: string,
   theirs: string,
-  opts?: TextMergeOptions,
+  opts?: TextMergeOptions
 ): TextMergeResult {
   const o = splitLines(base);
   const a = splitLines(ours);
   const b = splitLines(theirs);
 
   const aOf = new Int32Array(o.length).fill(-1);
-  for (const [i, j] of matchLines(o, a)) aOf[i] = j;
+  for (const [i, j] of matchLines(o, a)) {
+    aOf[i] = j;
+  }
   const bOf = new Int32Array(o.length).fill(-1);
-  for (const [i, j] of matchLines(o, b)) bOf[i] = j;
+  for (const [i, j] of matchLines(o, b)) {
+    bOf[i] = j;
+  }
 
   const out: string[] = [];
   let conflicts = 0;
@@ -59,14 +63,23 @@ export function mergeText(
     const oc = o.slice(io, eo);
     const ac = a.slice(ia, ea);
     const bc = b.slice(ib, eb);
-    if (oc.length === 0 && ac.length === 0 && bc.length === 0) return;
-    if (sameLines(ac, oc)) out.push(...bc);
-    else if (sameLines(bc, oc)) out.push(...ac);
-    else if (sameLines(ac, bc)) out.push(...ac);
-    else {
+    if (oc.length === 0 && ac.length === 0 && bc.length === 0) {
+      return;
+    }
+    if (sameLines(ac, oc)) {
+      out.push(...bc);
+    } else if (sameLines(bc, oc)) {
+      out.push(...ac);
+    } else if (sameLines(ac, bc)) {
+      out.push(...ac);
+    } else {
       conflicts++;
-      out.push(`<<<<<<< ${labels.ours}\n`, ...terminated(ac));
-      out.push("=======\n", ...terminated(bc));
+      out.push(
+        `<<<<<<< ${labels.ours}\n`,
+        ...terminated(ac),
+        "=======\n",
+        ...terminated(bc)
+      );
       out.push(`>>>>>>> ${labels.theirs}\n`);
     }
   };
@@ -74,7 +87,9 @@ export function mergeText(
   for (let i = 0; i < o.length; i++) {
     const ja = aOf[i]!;
     const jb = bOf[i]!;
-    if (ja < 0 || jb < 0) continue;
+    if (ja < 0 || jb < 0) {
+      continue;
+    }
     emitRegion(i, ja, jb);
     out.push(o[i]!);
     io = i + 1;
@@ -90,15 +105,21 @@ export function mergeText(
 }
 
 function sameLines(x: string[], y: string[]): boolean {
-  if (x.length !== y.length) return false;
-  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  if (x.length !== y.length) {
+    return false;
+  }
+  for (let i = 0; i < x.length; i++) {
+    if (x[i] !== y[i]) return false;
+  }
   return true;
 }
 
 /** Lines inside a conflict block need a newline before the next marker. */
 function terminated(lines: string[]): string[] {
-  const last = lines[lines.length - 1];
-  if (last === undefined || last.endsWith("\n")) return lines;
+  const last = lines.at(-1);
+  if (last === undefined || last.endsWith("\n")) {
+    return lines;
+  }
   return [...lines.slice(0, -1), `${last}\n`];
 }
 
@@ -115,11 +136,17 @@ function terminated(lines: string[]): string[] {
  * ```
  */
 export function textMergeResolver(
-  input: MergeConflictInput,
+  input: MergeConflictInput
 ): MergeResolution | undefined {
   const { base, ours, theirs } = input;
-  if (base === null || ours === null || theirs === null) return undefined;
-  if (base.content === null || ours.content === null || theirs.content === null) {
+  if (base === null || ours === null || theirs === null) {
+    return undefined;
+  }
+  if (
+    base.content === null ||
+    ours.content === null ||
+    theirs.content === null
+  ) {
     return undefined;
   }
   const merged = mergeText(base.content, ours.content, theirs.content);

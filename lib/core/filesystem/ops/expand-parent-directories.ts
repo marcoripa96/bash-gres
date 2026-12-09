@@ -1,5 +1,5 @@
-import { FsError } from "../../types.js";
 import { parentPath } from "../../path-encoding.js";
+import { FsError } from "../../types.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
 import { op } from "./context.js";
 
@@ -10,39 +10,47 @@ import { op } from "./context.js";
  * `writes`, `writePathSet`, and `applied` in place. Used by `cherryPick()`
  * and `revert()`; `merge()` inlines the same logic with a base map.
  */
-export const expandParentDirectories = op((
-  ctx,
-  writes: Array<{ internalPath: string; shape: InternalEntryShape | null }>,
-  writePathSet: Set<string>,
-  applied: string[],
-  oursMap: Map<string, InternalEntryShape>,
-  sources: Array<Map<string, InternalEntryShape>>,
-  op: string,
-): void => {
+export const expandParentDirectories = op(
+  (
+    ctx,
+    writes: { internalPath: string; shape: InternalEntryShape | null }[],
+    writePathSet: Set<string>,
+    applied: string[],
+    oursMap: Map<string, InternalEntryShape>,
+    sources: Map<string, InternalEntryShape>[],
+    op: string
+  ): void => {
     const post = new Map(oursMap);
     for (const w of writes) {
-      if (w.shape === null) post.delete(w.internalPath);
-      else post.set(w.internalPath, w.shape);
+      if (w.shape === null) {
+        post.delete(w.internalPath);
+      } else {
+        post.set(w.internalPath, w.shape);
+      }
     }
-    const initialWrites = writes.slice();
+    const initialWrites = [...writes];
     for (const w of initialWrites) {
-      if (w.shape === null) continue;
-      if (w.shape.type !== "file" && w.shape.type !== "symlink") continue;
+      if (w.shape === null) {
+        continue;
+      }
+      if (w.shape.type !== "file" && w.shape.type !== "symlink") {
+        continue;
+      }
       let p = parentPath(w.internalPath);
       while (true) {
         const v = post.get(p);
-        if (v?.type === "directory") break;
+        if (v?.type === "directory") {
+          break;
+        }
         if (v) {
           throw new FsError(
             "ENOTDIR",
             `${op}: parent path is not a directory`,
-            ctx.toUserPath(p),
+            ctx.toUserPath(p)
           );
         }
         if (p === "/") {
-          throw new Error(
-            `${op}: root directory not visible in destination`,
-          );
+          throw new Error(`${op}: root directory not visible in destination`);
         }
         let srcDir: InternalEntryShape | undefined;
         for (const m of sources) {
@@ -54,7 +62,7 @@ export const expandParentDirectories = op((
         }
         if (!srcDir) {
           throw new Error(
-            `${op}: cannot create implicit parent directory '${ctx.toUserPath(p)}': source view has no directory at this path`,
+            `${op}: cannot create implicit parent directory '${ctx.toUserPath(p)}': source view has no directory at this path`
           );
         }
         if (!writePathSet.has(p)) {
@@ -66,4 +74,5 @@ export const expandParentDirectories = op((
         p = parentPath(p);
       }
     }
-  });
+  }
+);

@@ -1,12 +1,11 @@
-import type { SqlClient, SqlParam } from "./types.js";
+import { emptyExcludes, excludeWhereSql } from "./exclude.js";
+import type { CompiledExcludes } from "./exclude.js";
+import { GREP_ARE_PREFIX } from "./grep-pattern.js";
+import type { CompiledGrepPattern } from "./grep-pattern.js";
+import { emptyMounts, mountWhereSql } from "./mounts.js";
+import type { CompiledMounts } from "./mounts.js";
 import { pathToLtree, ltreeToPath } from "./path-encoding.js";
-import {
-  emptyExcludes,
-  excludeWhereSql,
-  type CompiledExcludes,
-} from "./exclude.js";
-import { emptyMounts, mountWhereSql, type CompiledMounts } from "./mounts.js";
-import { GREP_ARE_PREFIX, type CompiledGrepPattern } from "./grep-pattern.js";
+import type { SqlClient, SqlParam } from "./types.js";
 
 /**
  * Name of the trigram index `setup({ enableTrigramSearch: true })` creates
@@ -94,15 +93,18 @@ class Params {
 }
 
 function escapeLike(text: string): string {
-  return text.replace(/[\\%_]/g, (c) => `\\${c}`);
+  return text.replaceAll(/[\\%_]/g, (c) => `\\${c}`);
 }
 
 /** The pattern as one ARE, newline-sensitive. */
 function areSource(pattern: CompiledGrepPattern): string {
-  if (pattern.kind === "regex") return GREP_ARE_PREFIX + pattern.source;
+  if (pattern.kind === "regex") {
+    return GREP_ARE_PREFIX + pattern.source;
+  }
   // A literal: every ASCII punctuation char escaped, which ARE reads as itself.
   return (
-    GREP_ARE_PREFIX + pattern.text.replace(/[!-/:-@[-`{-~]/g, (c) => `\\${c}`)
+    GREP_ARE_PREFIX +
+    pattern.text.replaceAll(/[!-/:-@[-`{-~]/g, (c) => `\\${c}`)
   );
 }
 
@@ -134,7 +136,7 @@ export const GREP_PROBE_FUNCTION = "fs_grep_probe";
 function predicates(
   pattern: CompiledGrepPattern,
   ignoreCase: boolean,
-  params: Params,
+  params: Params
 ): {
   content: (expr?: string) => string;
   line: (expr: string) => string;
@@ -161,7 +163,8 @@ function predicates(
       // ANALYZE skips values over 1 kB, and statistics drawn from small
       // files only make a seq scan look cheap.
       probeWhere: () => `b.content LIKE (SELECT ${like()})`,
-      probeCall: (limit) => `${GREP_PROBE_FUNCTION}('like', ${like()}, ${limit})`,
+      probeCall: (limit) =>
+        `${GREP_PROBE_FUNCTION}('like', ${like()}, ${limit})`,
       are,
       flags,
     };
@@ -186,9 +189,13 @@ function visibleFilesSql(
   scopes: string,
   excludes: CompiledExcludes | undefined,
   mounts: CompiledMounts | undefined,
-  params: Params,
+  params: Params
 ): string {
-  const exc = excludeWhereSql(excludes ?? emptyExcludes(), "e.path", params.next);
+  const exc = excludeWhereSql(
+    excludes ?? emptyExcludes(),
+    "e.path",
+    params.next
+  );
   params.addAll(exc.params);
   const mnt = mountWhereSql(mounts ?? emptyMounts(), "e.path", params.next);
   params.addAll(mnt.params);
@@ -243,15 +250,16 @@ export async function grepQuery(
   workspaceId: string,
   versionId: number,
   pattern: CompiledGrepPattern,
-  opts: GrepQueryOpts,
+  opts: GrepQueryOpts
 ): Promise<GrepLineRow[] | GrepCountRow[] | string[]> {
   const params = new Params();
   params.add(workspaceId); // $1
   params.add(versionId); // $2
   const scopes = `${params.add(opts.paths.map((p) => pathToLtree(p, workspaceId)))}::text[]::ltree[]`;
   const pred = predicates(pattern, opts.ignoreCase, params);
-  const probe: GrepProbe = opts.invert || !pattern.indexable ? "none" : opts.probe;
-  const mode = opts.mode;
+  const probe: GrepProbe =
+    opts.invert || !pattern.indexable ? "none" : opts.probe;
+  const { mode } = opts;
 
   let invertRef: string | null = null;
   const invert = () => (invertRef ??= `${params.add(opts.invert)}::boolean`);
@@ -268,12 +276,21 @@ export async function grepQuery(
   // -- The probe CTEs, or constants without a probe.
   const ctes: string[] = [];
   let inverted = "false";
-  let invFiles = "SELECT NULL::ltree AS path, NULL::bytea AS blob_hash WHERE false";
+  let invFiles =
+    "SELECT NULL::ltree AS path, NULL::bytea AS blob_hash WHERE false";
   if (probe !== "none") {
     const limit = `${params.add(GREP_PROBE_LIMIT)}::int`;
-    const exc = excludeWhereSql(opts.excludes ?? emptyExcludes(), "e.path", params.next);
+    const exc = excludeWhereSql(
+      opts.excludes ?? emptyExcludes(),
+      "e.path",
+      params.next
+    );
     params.addAll(exc.params);
-    const mnt = mountWhereSql(opts.mounts ?? emptyMounts(), "e.path", params.next);
+    const mnt = mountWhereSql(
+      opts.mounts ?? emptyMounts(),
+      "e.path",
+      params.next
+    );
     params.addAll(mnt.params);
     ctes.push(
       probe === "function"
@@ -316,7 +333,7 @@ export async function grepQuery(
          AND e.path <@ ANY (${scopes})
          AND ${exc.sql}
          AND ${mnt.sql}
-     )`,
+     )`
     );
     inverted = "(SELECT inverted FROM grep_mode)";
     // The visible entry at V of each in-scope path that has an entry
@@ -367,14 +384,17 @@ export async function grepQuery(
       mode.kind === "files" && !opts.invert
         ? await client.query<{ path: string; v: boolean | string }>(
             filesWithMatchSql(),
-            params.values,
+            params.values
           )
         : await client.query<{ path: string; v: boolean | string | number }>(
             perBlobSql(),
-            params.values,
+            params.values
           );
     if (mode.kind === "count") {
-      return result.rows.map((r) => ({ path: ltreeToPath(r.path), count: Number(r.v) }));
+      return result.rows.map((r) => ({
+        path: ltreeToPath(r.path),
+        count: Number(r.v),
+      }));
     }
     const want = mode.withMatch;
     return result.rows
@@ -407,9 +427,10 @@ export async function grepQuery(
        ) r
        ORDER BY path`;
     }
-    const matches = probe === "none"
-      ? scanMatches
-      : `SELECT hash FROM probe WHERE ${inverted}
+    const matches =
+      probe === "none"
+        ? scanMatches
+        : `SELECT hash FROM probe WHERE ${inverted}
          UNION ALL
          ${scanMatches} AND NOT ${inverted}`;
     return `${withCtes([`matches AS MATERIALIZED (${matches})`])}SELECT v.path::text AS path,
@@ -445,9 +466,10 @@ export async function grepQuery(
              AND ${blobMayMatch()}
              AND ${selectedOn("l.line")}
            GROUP BY b.workspace_id, b.hash`;
-    const counts = probe === "none"
-      ? agg(`b.hash IN (${scopeBlobs})`)
-      : `${agg(`(b.hash IN (SELECT hash FROM probe)) IS TRUE AND ${inverted}`)}
+    const counts =
+      probe === "none"
+        ? agg(`b.hash IN (${scopeBlobs})`)
+        : `${agg(`(b.hash IN (SELECT hash FROM probe)) IS TRUE AND ${inverted}`)}
          UNION ALL
          ${agg(`b.hash IN (${scopeBlobs}) AND NOT ${inverted}`)}`;
     // Computed once (MATERIALIZED): the visible files are estimated at
@@ -545,7 +567,9 @@ export async function grepQuery(
               THEN (f.blob_hash IN (SELECT hash FROM probe)) IS TRUE
               ELSE ${pred.content()} END`;
 
-  const select = (fileSource: string) => `SELECT f.path::text AS path, o.n, o.line, o.ctx, o.off, o.parts
+  const select = (
+    fileSource: string
+  ) => `SELECT f.path::text AS path, o.n, o.line, o.ctx, o.off, o.parts
        FROM (${fileSource}) f
        CROSS JOIN LATERAL (
          -- OFFSET 0: a lookup per file in path order, never flattened
@@ -576,9 +600,11 @@ export async function grepQuery(
         WHERE NOT ${inverted}
         ORDER BY f.path, o.n
         LIMIT ${limit}::int)`);
-  const sql = `${withCtes([`scope_files AS MATERIALIZED (
+  const sql = `${withCtes([
+    `scope_files AS MATERIALIZED (
        ${files}
-     )`])}
+     )`,
+  ])}
      SELECT path, n, line, ctx, off, parts FROM (
        ${branches.join("\n       UNION ALL\n       ")}
      ) r`;
@@ -596,13 +622,18 @@ export async function grepQuery(
     const byteOffset = r.off === null ? null : Number(r.off);
     let parts: GrepPartRow[] | null = null;
     if (r.parts !== null) {
-      parts = (JSON.parse(r.parts) as Array<[string, number]>).map(([text, pos]) => ({
-        text,
-        byteOffset:
-          byteOffset === null
-            ? null
-            : byteOffset + Buffer.byteLength(r.line.slice(0, codeUnitIndex(r.line, pos - 1))),
-      }));
+      parts = (JSON.parse(r.parts) as [string, number][]).map(
+        ([text, pos]) => ({
+          text,
+          byteOffset:
+            byteOffset === null
+              ? null
+              : byteOffset +
+                Buffer.byteLength(
+                  r.line.slice(0, codeUnitIndex(r.line, pos - 1))
+                ),
+        })
+      );
     }
     return {
       path: ltreeToPath(r.path),
@@ -622,7 +653,7 @@ export async function grepQuery(
  * ordinary operators, and sizes workers from the heap, not the TOAST
  * table that holds the content).
  */
-export const GREP_PARALLEL_SETTINGS: ReadonlyArray<readonly [string, string]> = [
+export const GREP_PARALLEL_SETTINGS: readonly (readonly [string, string])[] = [
   ["max_parallel_workers_per_gather", "4"],
   ["parallel_setup_cost", "10"],
 ];
@@ -631,7 +662,7 @@ export const GREP_PARALLEL_SETTINGS: ReadonlyArray<readonly [string, string]> = 
 function codeUnitIndex(s: string, chars: number): number {
   let i = 0;
   for (let c = 0; c < chars && i < s.length; c++) {
-    i += s.codePointAt(i)! > 0xffff ? 2 : 1;
+    i += s.codePointAt(i)! > 0xff_ff ? 2 : 1;
   }
   return i;
 }

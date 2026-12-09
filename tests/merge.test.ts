@@ -1,7 +1,15 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "merge-test";
@@ -235,7 +243,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
           "/dir/a.txt",
           "/dir/b.txt",
           "/dir/c.txt",
-        ]),
+        ])
       );
 
       expect(await main.exists("/dir")).toBe(false);
@@ -261,9 +269,9 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
       await exp.writeFile("/keep.txt", "modified");
 
       const dry = await main.merge("exp", { dryRun: true });
-      const dryApplied = dry.applied.slice();
-      const drySkipped = dry.skipped.slice();
-      const dryConflicts = dry.conflicts.slice();
+      const dryApplied = [...dry.applied];
+      const drySkipped = [...dry.skipped];
+      const dryConflicts = [...dry.conflicts];
 
       // Destination is untouched.
       expect(await main.exists("/new.txt")).toBe(false);
@@ -320,7 +328,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
 
       const result = await main.merge("exp", { paths: ["/dir"] });
       expect(result.applied).toEqual(
-        expect.arrayContaining(["/dir/a", "/dir/c"]),
+        expect.arrayContaining(["/dir/a", "/dir/c"])
       );
       expect(result.applied).not.toContain("/other");
       expect(await main.readFile("/dir/a")).toBe("A2");
@@ -386,9 +394,9 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
       await exp.writeFile("/a.txt", "Y");
 
       // /a.txt is a file, not a directory, in destination.
-      await expect(
-        main.merge("exp", { pathScope: "/a.txt" }),
-      ).rejects.toThrow(/pathScope/);
+      await expect(main.merge("exp", { pathScope: "/a.txt" })).rejects.toThrow(
+        /pathScope/
+      );
     });
   });
 

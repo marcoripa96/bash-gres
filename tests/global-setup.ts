@@ -1,10 +1,12 @@
-import { createTestClient } from "./helpers.js";
 import { setup } from "../lib/core/setup.js";
+import { createTestClient } from "./helpers.js";
 
 let initialized = false;
 
 export async function ensureSetup(): Promise<void> {
-  if (initialized) return;
+  if (initialized) {
+    return;
+  }
   const { client, sql } = createTestClient();
   await setup(client, {
     enableRLS: false,

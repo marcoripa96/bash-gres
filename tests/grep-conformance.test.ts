@@ -6,10 +6,11 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
 import { readFileSync } from "node:fs";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { GrepPatternError } from "../lib/core/grep-pattern.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "grep-conformance";
@@ -22,7 +23,7 @@ interface Case {
   input: string;
 }
 
-const SUITES: Array<{ name: string; syntax: "basic" | "extended" }> = [
+const SUITES: { name: string; syntax: "basic" | "extended" }[] = [
   { name: "spencer1", syntax: "extended" },
   { name: "bre", syntax: "basic" },
   { name: "ere", syntax: "extended" },
@@ -31,14 +32,18 @@ const SUITES: Array<{ name: string; syntax: "basic" | "extended" }> = [
 function loadCases(name: string): Case[] {
   const text = readFileSync(
     new URL(`./fixtures/gnu-grep/${name}.tests`, import.meta.url),
-    "utf8",
+    "utf-8"
   );
   const cases: Case[] = [];
   for (const line of text.split("\n")) {
-    if (line === "" || line.startsWith("#")) continue;
+    if (line === "" || line.startsWith("#")) {
+      continue;
+    }
     const fields = line.split("@");
     // A fourth field marks a case GNU grep itself does not conform to.
-    if (fields.length !== 3) continue;
+    if (fields.length !== 3) {
+      continue;
+    }
     const [status, pattern, input] = fields as [string, string, string];
     cases.push({
       suite: name,
@@ -71,8 +76,8 @@ describe("grep conformance (GNU grep's Spencer, BRE and ERE cases)", () => {
         loadCases(s.name).map((c) => ({
           path: `/${c.suite}/${c.index}.txt`,
           content: `${c.input}\n`,
-        })),
-      ),
+        }))
+      )
     );
   });
 
@@ -82,23 +87,24 @@ describe("grep conformance (GNU grep's Spencer, BRE and ERE cases)", () => {
 
   for (const suite of SUITES) {
     describe(suite.name, () => {
-      it.each(loadCases(suite.name).map((c) => [c.index, c.pattern, c.input, c] as const))(
-        "#%i %s on %s",
-        async (_i, _p, _in, c) => {
-          let status: 0 | 1 | 2;
-          try {
-            const hits = await fs.grep(c.pattern, {
-              path: `/${c.suite}/${c.index}.txt`,
-              syntax: suite.syntax,
-            });
-            status = hits.length > 0 ? 0 : 1;
-          } catch (e) {
-            if (!(e instanceof GrepPatternError)) throw e;
-            status = 2;
-          }
-          expect(status).toBe(c.status);
-        },
-      );
+      it.each(
+        loadCases(suite.name).map(
+          (c) => [c.index, c.pattern, c.input, c] as const
+        )
+      )("#%i %s on %s", async (_i, _p, _in, c) => {
+        let status: 0 | 1 | 2;
+        try {
+          const hits = await fs.grep(c.pattern, {
+            path: `/${c.suite}/${c.index}.txt`,
+            syntax: suite.syntax,
+          });
+          status = hits.length > 0 ? 0 : 1;
+        } catch (error) {
+          if (!(error instanceof GrepPatternError)) throw error;
+          status = 2;
+        }
+        expect(status).toBe(c.status);
+      });
     });
   }
 });

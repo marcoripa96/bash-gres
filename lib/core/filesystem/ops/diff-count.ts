@@ -1,5 +1,5 @@
-import type { SqlParam, VersionDiffCountOptions } from "../../types.js";
 import { pathToLtree, normalizePath } from "../../path-encoding.js";
+import type { SqlParam, VersionDiffCountOptions } from "../../types.js";
 import { op } from "./context.js";
 
 interface DiffCountRow {
@@ -10,36 +10,37 @@ interface DiffCountRow {
  * Count changed paths between this version and `other` using the same comparison
  * semantics as `diff()`, but without returning the changed rows.
  */
-export const diffCount = op(async (
-  ctx,
-  other: string,
-  opts?: VersionDiffCountOptions,
-): Promise<number> => {
-  if (other.length === 0) {
-    throw new Error("diffCount: other must be a non-empty version label");
-  }
-  const scopeUser = opts?.path ? normalizePath(opts.path) : "/";
-  ctx.guardRead(scopeUser);
-  const internalScope = ctx.toInternalPath(scopeUser);
-  const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
-
-  return ctx.withReadOnlyWorkspace(async (tx) => {
-    const ourId = await ctx.getCurrentVersionId(tx);
-    const theirId = await ctx.requireVersionIdByLabel(tx, other);
-
-    const params: SqlParam[] = [ctx.workspaceId, ourId, theirId, scopeLtree];
-    const exc = ctx.buildExcludeClause("e.path", params.length + 1);
-    params.push(...exc.params);
-    const mnt = ctx.buildMountClause("e.path", params.length + 1);
-    params.push(...mnt.params);
-
-    let nodeTypeClause = "";
-    if (opts?.nodeType !== undefined) {
-      params.push(opts.nodeType);
-      nodeTypeClause = `AND (ours.node_type = $${params.length} OR theirs.node_type = $${params.length})`;
+export const diffCount = op(
+  async (
+    ctx,
+    other: string,
+    opts?: VersionDiffCountOptions
+  ): Promise<number> => {
+    if (other.length === 0) {
+      throw new Error("diffCount: other must be a non-empty version label");
     }
+    const scopeUser = opts?.path ? normalizePath(opts.path) : "/";
+    ctx.guardRead(scopeUser);
+    const internalScope = ctx.toInternalPath(scopeUser);
+    const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
 
-    const sql = `
+    return ctx.withReadOnlyWorkspace(async (tx) => {
+      const ourId = await ctx.getCurrentVersionId(tx);
+      const theirId = await ctx.requireVersionIdByLabel(tx, other);
+
+      const params: SqlParam[] = [ctx.workspaceId, ourId, theirId, scopeLtree];
+      const exc = ctx.buildExcludeClause("e.path", params.length + 1);
+      params.push(...exc.params);
+      const mnt = ctx.buildMountClause("e.path", params.length + 1);
+      params.push(...mnt.params);
+
+      let nodeTypeClause = "";
+      if (opts?.nodeType !== undefined) {
+        params.push(opts.nodeType);
+        nodeTypeClause = `AND (ours.node_type = $${params.length} OR theirs.node_type = $${params.length})`;
+      }
+
+      const sql = `
       WITH ours_raw AS (
         SELECT DISTINCT ON (e.path)
           e.path,
@@ -90,7 +91,8 @@ export const diffCount = op(async (
       ${nodeTypeClause}
     `;
 
-    const result = await tx.query<DiffCountRow>(sql, params);
-    return Number(result.rows[0]?.count ?? 0);
-  });
-});
+      const result = await tx.query<DiffCountRow>(sql, params);
+      return Number(result.rows[0]?.count ?? 0);
+    });
+  }
+);

@@ -2,13 +2,14 @@
  * Shared bench plumbing: open a SqlClient over the driver under test, and
  * optionally put bench/latency-proxy in front of the database.
  */
-import { fork, type ChildProcess } from "node:child_process";
+import { fork } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+
 import postgresLib from "postgres";
+
+import { createDrizzleClient } from "../lib/adapters/drizzle/adapter.js";
+import type { DrizzleDb } from "../lib/adapters/drizzle/adapter.js";
 import { createPostgresClient } from "../lib/adapters/postgres/index.js";
-import {
-  createDrizzleClient,
-  type DrizzleDb,
-} from "../lib/adapters/drizzle/adapter.js";
 import type { SqlClient } from "../lib/core/types.js";
 
 export type BenchDriver = "postgres" | "bun-drizzle";
@@ -19,7 +20,10 @@ export interface BenchConnection {
 }
 
 interface BunSqlModule {
-  SQL: new (url: string, options: { max: number }) => { close(): Promise<void> };
+  SQL: new (
+    url: string,
+    options: { max: number }
+  ) => { close(): Promise<void> };
 }
 interface BunDrizzleModule {
   drizzle: (config: { client: unknown }) => DrizzleDb;
@@ -33,7 +37,7 @@ interface BunDrizzleModule {
 export async function connect(
   url: URL,
   driver: BenchDriver,
-  pool: number,
+  pool: number
 ): Promise<BenchConnection> {
   if (driver === "bun-drizzle") {
     // Variable specifiers keep tsc from resolving Bun-only modules.
@@ -42,11 +46,16 @@ export async function connect(
     const { SQL } = (await import(bunSpecifier)) as BunSqlModule;
     const { drizzle } = (await import(drizzleSpecifier)) as BunDrizzleModule;
     const sql = new SQL(url.href, { max: pool });
-    return { client: createDrizzleClient(drizzle({ client: sql })), close: () => sql.close() };
+    return {
+      client: createDrizzleClient(drizzle({ client: sql })),
+      close: () => sql.close(),
+    };
   }
   const sql = postgresLib(url.href, { onnotice: () => {}, max: pool });
   return {
-    client: createPostgresClient(sql, { prepare: process.env["PREPARE"] === "1" }),
+    client: createPostgresClient(sql, {
+      prepare: process.env["PREPARE"] === "1",
+    }),
     close: () => sql.end(),
   };
 }
@@ -59,9 +68,9 @@ export async function connect(
 export async function startLatencyProxy(
   target: URL,
   oneWayMs: string,
-  listenPort: number,
+  listenPort: number
 ): Promise<{ url: URL; proc: ChildProcess }> {
-  const proc = fork(new URL("./latency-proxy.js", import.meta.url), [
+  const proc = fork(new URL("latency-proxy.js", import.meta.url), [
     String(listenPort),
     target.hostname,
     target.port || "5432",
@@ -70,7 +79,7 @@ export async function startLatencyProxy(
   await new Promise<void>((resolve, reject) => {
     proc.once("message", () => resolve());
     proc.once("exit", (code) =>
-      reject(new Error(`latency proxy exited (${code})`)),
+      reject(new Error(`latency proxy exited (${code})`))
     );
   });
   const url = new URL(target);

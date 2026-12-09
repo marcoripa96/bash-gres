@@ -11,20 +11,22 @@
  * is not GNU grep.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from "bun:test";
-import { trustedIo } from "../lib/adapters/just-bash/index.js";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+
 import { Bash, InMemoryFs, MountableFs } from "just-bash";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
-import { PgFileSystem } from "../lib/core/filesystem.js";
+import type { CommandContext } from "just-bash";
+
 import {
   createGrepCommand,
   runBuiltinGrep,
 } from "../lib/adapters/just-bash/grep-command.js";
-import type { CommandContext } from "just-bash";
+import { trustedIo } from "../lib/adapters/just-bash/index.js";
+import { PgFileSystem } from "../lib/core/filesystem.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "grep-command";
@@ -49,9 +51,11 @@ const TREE: Record<string, string> = {
     "  return { id, isActive: true };",
     "}",
   ].join("\n"), // no final newline
-  "src/lib/math.ts": "export const add = (a: number, b: number) => a + b;\nexport const PI = 3.14159;\n",
+  "src/lib/math.ts":
+    "export const add = (a: number, b: number) => a + b;\nexport const PI = 3.14159;\n",
   "src/lib/empty.ts": "",
-  "docs/guide.md": "Use authenticate() first.\nCosts $5 (a.k.a. five) per call.\n\nauthenticate again\n",
+  "docs/guide.md":
+    "Use authenticate() first.\nCosts $5 (a.k.a. five) per call.\n\nauthenticate again\n",
   "docs/with space.md": "a file with a space in its name\nTODO rename\n",
   "docs/crlf.txt": "windows line\r\nsecond\r\n",
   "docs/unicode.md": "café olé\nnaïve TODO\n",
@@ -137,7 +141,9 @@ const COMMANDS = [
 ];
 
 function hasGnuGrep(): boolean {
-  const r = spawnSync("grep", ["--version"], { env: { PATH: "/usr/bin:/bin" } });
+  const r = spawnSync("grep", ["--version"], {
+    env: { PATH: "/usr/bin:/bin" },
+  });
   return r.status === 0 && /GNU grep/.test(r.stdout.toString());
 }
 
@@ -149,7 +155,9 @@ interface Run {
 
 function normalize(stdout: string, stderr: string, exitCode: number): Run {
   const lines = stdout.split("\n");
-  if (lines.at(-1) === "") lines.pop();
+  if (lines.at(-1) === "") {
+    lines.pop();
+  }
   return { exitCode, lines: lines.sort(), stderr: stderr.length > 0 };
 }
 
@@ -180,10 +188,13 @@ describe("grep command", () => {
     client = test.client;
     teardown = test.teardown;
     await resetWorkspace(client, WS);
-    fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS });
+    fs = new PgFileSystem({ runIo: trustedIo, db: client, workspaceId: WS });
     await fs.init();
     await fs.writeFiles(
-      Object.entries(TREE).map(([path, content]) => ({ path: `/repo/${path}`, content })),
+      Object.entries(TREE).map(([path, content]) => ({
+        path: `/repo/${path}`,
+        content,
+      }))
     );
     dir = mkdtempSync(join(tmpdir(), "bash-gres-grep-"));
     for (const [path, content] of Object.entries(TREE)) {
@@ -194,7 +205,11 @@ describe("grep command", () => {
       fallbacks++;
       return runBuiltinGrep(args, ctx);
     };
-    ours = new Bash({ fs, cwd: "/repo", customCommands: [createGrepCommand({ fs, fallback })] });
+    ours = new Bash({
+      fs,
+      cwd: "/repo",
+      customCommands: [createGrepCommand({ fs, fallback })],
+    });
     builtin = new Bash({ fs, cwd: "/repo" });
   });
 
@@ -202,8 +217,9 @@ describe("grep command", () => {
     rmSync(dir, { recursive: true, force: true });
     if (builtinDiffs.length > 0) {
       console.info(
-        `just-bash's built-in grep differs from GNU grep on ${builtinDiffs.length} of ${COMMANDS.length} command lines:\n` +
-          builtinDiffs.join("\n"),
+        `just-bash's built-in grep differs from GNU grep on ${builtinDiffs.length} of ${COMMANDS.length} command lines:\n${builtinDiffs.join(
+          "\n"
+        )}`
       );
     }
     await teardown();
@@ -221,7 +237,9 @@ describe("grep command", () => {
     } else {
       expect(served).toBe(true);
     }
-    if (!gnu) return;
+    if (!gnu) {
+      return;
+    }
 
     const reference = runGnu(dir, command);
     if (!PASSTHROUGH.has(command)) {
@@ -231,7 +249,7 @@ describe("grep command", () => {
       const bRun = normalize(b.stdout, b.stderr, b.exitCode);
       if (JSON.stringify(bRun) !== JSON.stringify(reference)) {
         builtinDiffs.push(
-          `  ${command}\n    GNU:      ${JSON.stringify(reference)}\n    built-in: ${JSON.stringify(bRun)}`,
+          `  ${command}\n    GNU:      ${JSON.stringify(reference)}\n    built-in: ${JSON.stringify(bRun)}`
         );
       }
     }
@@ -246,7 +264,10 @@ describe("grep command", () => {
     await ours.exec("grep -rn -C1 TODO src docs notes.txt README.md");
     expect(lines).toHaveBeenCalledTimes(2);
     expect(lines.mock.calls[1]![1]?.path).toEqual([
-      "/repo/src", "/repo/docs", "/repo/notes.txt", "/repo/README.md",
+      "/repo/src",
+      "/repo/docs",
+      "/repo/notes.txt",
+      "/repo/README.md",
     ]);
     await ours.exec("grep -c TODO notes.txt README.md");
     expect(counts).toHaveBeenCalledTimes(1);
@@ -264,9 +285,18 @@ describe("grep command", () => {
 
   describe("on a MountableFs", () => {
     it("serves paths on a PgFileSystem mount and hands the rest to the built-in", async () => {
-      const memory = new InMemoryFs({ "/notes/todo.txt": "TODO from memory\n" });
-      const mounted = new MountableFs({ base: memory, mounts: [{ mountPoint: "/pg", filesystem: fs }] });
-      const session = new Bash({ fs: mounted, cwd: "/", customCommands: [createGrepCommand({ fs: mounted })] });
+      const memory = new InMemoryFs({
+        "/notes/todo.txt": "TODO from memory\n",
+      });
+      const mounted = new MountableFs({
+        base: memory,
+        mounts: [{ mountPoint: "/pg", filesystem: fs }],
+      });
+      const session = new Bash({
+        fs: mounted,
+        cwd: "/",
+        customCommands: [createGrepCommand({ fs: mounted })],
+      });
       const plain = new Bash({ fs: mounted, cwd: "/" });
       const spy = vi.spyOn(fs, "grep");
       const filesSpy = vi.spyOn(fs, "grepFiles");
@@ -278,14 +308,19 @@ describe("grep command", () => {
       ]) {
         const before = spy.mock.calls.length + filesSpy.mock.calls.length;
         const r = await session.exec(command);
-        expect(spy.mock.calls.length + filesSpy.mock.calls.length).toBeGreaterThan(before);
+        expect(
+          spy.mock.calls.length + filesSpy.mock.calls.length
+        ).toBeGreaterThan(before);
         const p = await plain.exec(command);
         expect(normalize(r.stdout, r.stderr, r.exitCode).lines).toEqual(
-          normalize(p.stdout, p.stderr, p.exitCode).lines,
+          normalize(p.stdout, p.stderr, p.exitCode).lines
         );
         expect(r.stdout).toMatch(/^\/?pg\/repo\//m);
       }
-      expect(spy.mock.calls.map((c) => c[1]?.path)).toEqual([["/repo/src"], ["/repo/docs"]]);
+      expect(spy.mock.calls.map((c) => c[1]?.path)).toEqual([
+        ["/repo/src"],
+        ["/repo/docs"],
+      ]);
       expect(filesSpy.mock.calls.map((c) => c[1]?.path)).toEqual([["/"]]);
 
       // Another mount, or a subtree that holds the PgFileSystem mount: the built-in.

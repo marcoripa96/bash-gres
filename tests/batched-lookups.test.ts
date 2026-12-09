@@ -1,9 +1,17 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { queryWithSettings } from "../lib/core/tx-settings.js";
 import type { SqlClient, TraceEvent } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 
 const WS = "batched-lookups";
 
@@ -18,8 +26,8 @@ type Outcome = { ok: unknown } | { err: string };
 async function settle(p: Promise<unknown>): Promise<Outcome> {
   try {
     return { ok: await p };
-  } catch (e) {
-    return { err: (e as { code?: string }).code ?? String(e) };
+  } catch (error) {
+    return { err: (error as { code?: string }).code ?? String(error) };
   }
 }
 
@@ -56,7 +64,9 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
     const writer = new PgFileSystem({ db: client, workspaceId: WS });
     await writer.init();
     await writer.mkdir("/d/sub", { recursive: true });
-    for (let i = 0; i < 20; i++) await writer.writeFile(`/d/f${i}.txt`, `${i}`);
+    for (let i = 0; i < 20; i++) {
+      await writer.writeFile(`/d/f${i}.txt`, `${i}`);
+    }
     await writer.writeFile("/d/secret.log", "hidden");
     await writer.symlink("/d/f1.txt", "/d/link");
     await writer.symlink("/d/nowhere", "/d/broken");
@@ -89,18 +99,20 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
 
   it("answers a burst of stats with one query, same results as one at a time", async () => {
     const sequential: Outcome[] = [];
-    for (const p of PATHS) sequential.push(shape(await settle(fs.stat(p))));
+    for (const p of PATHS) {
+      sequential.push(shape(await settle(fs.stat(p))));
+    }
     events.length = 0;
 
-    const batched = (await Promise.all(PATHS.map((p) => settle(fs.stat(p))))).map(
-      shape,
-    );
+    const batched = (
+      await Promise.all(PATHS.map((p) => settle(fs.stat(p))))
+    ).map(shape);
 
     expect(batched).toEqual(sequential);
     // One lookup for the burst, plus the per-call follow-ups for symlinks
     // (link -> target, broken -> ENOENT, loop-a -> ELOOP chain).
     const followUps = events.filter(
-      (e) => e.type === "query" && !isBatchQuery(e),
+      (e) => e.type === "query" && !isBatchQuery(e)
     ).length;
     const batchedQueries = events.filter(isBatchQuery).length;
     expect(batchedQueries).toBe(1);
@@ -170,14 +182,16 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
     };
     const flaky = new PgFileSystem({ db: failing, workspaceId: WS });
     const results = await Promise.all(
-      ["/d/f0.txt", "/d/missing.txt", "/d/sub"].map((p) => settle(flaky.exists(p))),
+      ["/d/f0.txt", "/d/missing.txt", "/d/sub"].map((p) =>
+        settle(flaky.exists(p))
+      )
     );
     expect(batchFailures).toBe(1);
     expect(results).toEqual([{ ok: true }, { ok: false }, { ok: true }]);
   });
 
   it("fails only the call whose path can't be encoded", async () => {
-    const tooLong = "/d/" + "a".repeat(300);
+    const tooLong = `/d/${"a".repeat(300)}`;
     const alone = await settle(fs.exists(tooLong));
     expect("err" in alone).toBe(true);
 
@@ -208,7 +222,7 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
       mount: [{ path: "/d/sub" }],
     });
     const results = await Promise.all(
-      ["/d/f0.txt", "/d/sub", "/d", "/"].map((p) => settle(view.exists(p))),
+      ["/d/f0.txt", "/d/sub", "/d", "/"].map((p) => settle(view.exists(p)))
     );
     // Outside the mount is invisible; the mount and its ancestors are visible.
     expect(results).toEqual([
@@ -218,7 +232,7 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
       { ok: true },
     ]);
     const reads = await Promise.all(
-      ["/d/f0.txt", "/d/f1.txt"].map((p) => settle(view.readFile(p))),
+      ["/d/f0.txt", "/d/f1.txt"].map((p) => settle(view.readFile(p)))
     );
     expect(reads).toEqual([{ err: "ENOENT" }, { err: "ENOENT" }]);
   });
@@ -252,10 +266,14 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
 
     it("answers a burst with one query, same results as one at a time", async () => {
       const sequential: Outcome[] = [];
-      for (const p of READS) sequential.push(await settle(reader.readFile(p)));
+      for (const p of READS) {
+        sequential.push(await settle(reader.readFile(p)));
+      }
       events.length = 0;
 
-      const batched = await Promise.all(READS.map((p) => settle(reader.readFile(p))));
+      const batched = await Promise.all(
+        READS.map((p) => settle(reader.readFile(p)))
+      );
 
       expect(batched).toEqual(sequential);
       expect(sequential).toContainEqual({ err: "EISDIR" });
@@ -266,14 +284,19 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
     });
 
     it("fails only the read whose path can't be encoded", async () => {
-      const tooLong = "/d/" + "b".repeat(300);
+      const tooLong = `/d/${"b".repeat(300)}`;
       const alone = await settle(reader.readFile(tooLong));
       expect("err" in alone).toBe(true);
-      const paths = [tooLong, ...Array.from({ length: 20 }, (_, i) => `/d/f${i}.txt`)];
-      const results = await Promise.all(paths.map((p) => settle(reader.readFile(p))));
+      const paths = [
+        tooLong,
+        ...Array.from({ length: 20 }, (_, i) => `/d/f${i}.txt`),
+      ];
+      const results = await Promise.all(
+        paths.map((p) => settle(reader.readFile(p)))
+      );
       expect(results[0]).toEqual(alone);
       expect(results.slice(1)).toEqual(
-        Array.from({ length: 20 }, (_, i) => ({ ok: `${i}` })),
+        Array.from({ length: 20 }, (_, i) => ({ ok: `${i}` }))
       );
     });
 
@@ -284,11 +307,15 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
         ...Array.from({ length: 20 }, (_, i) => `/d/f${i}.txt`),
         ...Array.from({ length: 20 }, (_, i) => `/d/gone${i}.txt`),
       ];
-      const results = await Promise.all(paths.map((p) => settle(reader.readFile(p))));
-      expect(results.slice(0, 20)).toEqual(
-        Array.from({ length: 20 }, (_, i) => ({ ok: `${i}` })),
+      const results = await Promise.all(
+        paths.map((p) => settle(reader.readFile(p)))
       );
-      expect(results.slice(20).every((r) => "err" in r && r.err === "ENOENT")).toBe(true);
+      expect(results.slice(0, 20)).toEqual(
+        Array.from({ length: 20 }, (_, i) => ({ ok: `${i}` }))
+      );
+      expect(
+        results.slice(20).every((r) => "err" in r && r.err === "ENOENT")
+      ).toBe(true);
       // 40 distinct paths: 32 + 8, two batch statements issued together.
       expect(events.filter(isReadBatch)).toHaveLength(2);
     });

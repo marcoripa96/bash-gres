@@ -1,25 +1,28 @@
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
+
 import type { ChunkingOptions } from "../../chunking.js";
-import type { PgFileSystemOptions, SqlClient, SqlParam, TxSettings } from "../../types.js";
-import { queryWithSettings } from "../../tx-settings.js";
-import { FsError, SqlError } from "../../types.js";
-import { readonlySqlClient } from "../../readonly.js";
-import { traceMethods, traceSqlClient } from "../../trace.js";
-import { runIoSqlClient, sandboxHintSqlClient } from "../../run-io.js";
-import { normalizePath } from "../../path-encoding.js";
-import {
-  compileExcludes,
-  excludeWhereSql,
-  isExcluded,
-  type CompiledExcludes,
-} from "../../exclude.js";
+import { compileExcludes, excludeWhereSql, isExcluded } from "../../exclude.js";
+import type { CompiledExcludes } from "../../exclude.js";
 import {
   compileMounts,
   mountVisible,
   mountWritable,
   mountWhereSql,
-  type CompiledMounts,
 } from "../../mounts.js";
+import type { CompiledMounts } from "../../mounts.js";
+import { normalizePath } from "../../path-encoding.js";
+import { readonlySqlClient } from "../../readonly.js";
+import { runIoSqlClient, sandboxHintSqlClient } from "../../run-io.js";
+import { traceMethods, traceSqlClient } from "../../trace.js";
+import { queryWithSettings } from "../../tx-settings.js";
+import type {
+  PgFileSystemOptions,
+  SqlClient,
+  SqlParam,
+  TxSettings,
+} from "../../types.js";
+import { FsError, SqlError } from "../../types.js";
+import { blobGuardFrom } from "../internals/blob-guard.js";
 import {
   DEFAULT_MAX_CP_NODES,
   DEFAULT_MAX_DEPTH,
@@ -30,7 +33,6 @@ import {
   DEFAULT_VERSION,
   FROZEN_VERSION_DETAIL,
 } from "../internals/constants.js";
-import { blobGuardFrom } from "../internals/blob-guard.js";
 
 export class FsStateBase {
   protected client: SqlClient;
@@ -104,7 +106,7 @@ export class FsStateBase {
    * transaction commits. Set on the facade by `transaction()`; never mutated on
    * a top-level instance.
    */
-  protected postCommitHooks: Array<() => void> | null = null;
+  protected postCommitHooks: (() => void)[] | null = null;
   /**
    * The instance that produced this facade via `createTxFacade()`. Used so that
    * post-commit hooks (such as label updates) can target the surviving outer
@@ -124,7 +126,10 @@ export class FsStateBase {
     ) {
       throw new Error("versionId must be a positive safe integer");
     }
-    if (options.versionId !== undefined && options.permissions?.write !== false) {
+    if (
+      options.versionId !== undefined &&
+      options.permissions?.write !== false
+    ) {
       throw new Error("versionId requires permissions.write to be false");
     }
     const perms = {
@@ -142,7 +147,9 @@ export class FsStateBase {
     const wire = options.trace ? traceSqlClient(io, options.trace) : io;
     this.client = perms.write ? wire : readonlySqlClient(wire);
     this.wireClient = wire;
-    if (options.trace) traceMethods(this, options.trace);
+    if (options.trace) {
+      traceMethods(this, options.trace);
+    }
     this.workspaceId = options.workspaceId ?? randomUUID();
     this.versionLabel = options.version ?? DEFAULT_VERSION;
     this.requestedVersionId = options.versionId ?? null;
@@ -154,13 +161,12 @@ export class FsStateBase {
     this.maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
     this.maxWorkspaceBytes = options.maxWorkspaceBytes;
     this.maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
-    this.maxSymlinkDepth =
-      options.maxSymlinkDepth ?? DEFAULT_MAX_SYMLINK_DEPTH;
+    this.maxSymlinkDepth = options.maxSymlinkDepth ?? DEFAULT_MAX_SYMLINK_DEPTH;
     this.maxCpNodes = options.maxCpNodes ?? DEFAULT_MAX_CP_NODES;
     this.statementTimeoutMs =
       options.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS;
-    const embed = options.embed;
-    const runIo = options.runIo;
+    const { embed } = options;
+    const { runIo } = options;
     this.embed = embed && runIo ? (texts) => runIo(() => embed(texts)) : embed;
     this.embeddingDimensions = options.embeddingDimensions;
     this.chunking = options.chunking
@@ -174,7 +180,7 @@ export class FsStateBase {
     this.excludes = compileExcludes(
       options.exclude,
       this.rootDir,
-      this.workspaceId,
+      this.workspaceId
     );
     this.mounts = compileMounts(options.mount, this.rootDir, this.workspaceId);
     this.baseOptions = {
@@ -207,7 +213,7 @@ export class FsStateBase {
   protected runInWorkspace<T>(
     client: SqlClient,
     fn: (tx: SqlClient) => Promise<T>,
-    opts: { blobGuard?: boolean } = {},
+    opts: { blobGuard?: boolean } = {}
   ): Promise<T> {
     // A writable handle's transaction holds the blob guard shared from its
     // first statement to commit (see BLOB_GUARD_LOCK_KEY): taken before the
@@ -221,7 +227,7 @@ export class FsStateBase {
            set_config('statement_timeout', $2, true)${
              guard ? `\n         FROM ${blobGuardFrom("$1")}` : ""
            }`,
-        [this.workspaceId, String(this.statementTimeoutMs)],
+        [this.workspaceId, String(this.statementTimeoutMs)]
       );
       return fn(tx);
     });
@@ -234,15 +240,15 @@ export class FsStateBase {
    * forever). Maps SQLSTATE 25006 like `withWorkspace`.
    */
   protected async withWorkspaceUnguarded<T>(
-    fn: (tx: SqlClient) => Promise<T>,
+    fn: (tx: SqlClient) => Promise<T>
   ): Promise<T> {
     try {
       return await this.runInWorkspace(this.client, fn, { blobGuard: false });
-    } catch (e) {
-      if (e instanceof SqlError && e.code === "25006") {
-        throw readOnlyError(e);
+    } catch (error) {
+      if (error instanceof SqlError && error.code === "25006") {
+        throw readOnlyError(error);
       }
-      throw e;
+      throw error;
     }
   }
 
@@ -255,18 +261,20 @@ export class FsStateBase {
    */
   protected async withParallelRead<T>(
     fn: (tx: SqlClient) => Promise<T>,
-    settings: ReadonlyArray<readonly [string, string]>,
+    settings: readonly (readonly [string, string])[]
   ): Promise<T> {
     try {
-      if (this.txClient) return await fn(this.txClient);
+      if (this.txClient) {
+        return await fn(this.txClient);
+      }
       // Each statement carries the extra settings with the workspace ones:
       // one round trip, and the statement is free to run in parallel.
       return await fn(this.readClientWith(settings));
-    } catch (e) {
-      if (e instanceof SqlError && e.code === "25006") {
-        throw readOnlyError(e);
+    } catch (error) {
+      if (error instanceof SqlError && error.code === "25006") {
+        throw readOnlyError(error);
       }
-      throw e;
+      throw error;
     }
   }
 
@@ -277,18 +285,18 @@ export class FsStateBase {
    * (SQLSTATE 25006) into the public `EPERM` `FsError`.
    */
   protected async withWorkspace<T>(
-    fn: (tx: SqlClient) => Promise<T>,
+    fn: (tx: SqlClient) => Promise<T>
   ): Promise<T> {
     try {
       if (this.txClient) {
         return await fn(this.txClient);
       }
       return await this.runInWorkspace(this.client, fn);
-    } catch (e) {
-      if (e instanceof SqlError && e.code === "25006") {
-        throw readOnlyError(e);
+    } catch (error) {
+      if (error instanceof SqlError && error.code === "25006") {
+        throw readOnlyError(error);
       }
-      throw e;
+      throw error;
     }
   }
 
@@ -302,18 +310,18 @@ export class FsStateBase {
    * calls either).
    */
   protected async withReadOnlyWorkspace<T>(
-    fn: (tx: SqlClient) => Promise<T>,
+    fn: (tx: SqlClient) => Promise<T>
   ): Promise<T> {
     try {
       if (this.txClient) {
         return await fn(this.txClient);
       }
       return await fn(this.statementClient());
-    } catch (e) {
-      if (e instanceof SqlError && e.code === "25006") {
-        throw readOnlyError(e);
+    } catch (error) {
+      if (error instanceof SqlError && error.code === "25006") {
+        throw readOnlyError(error);
       }
-      throw e;
+      throw error;
     }
   }
 
@@ -340,11 +348,14 @@ export class FsStateBase {
     const settings: TxSettings = [
       ["app.workspace_id", this.workspaceId],
       ["statement_timeout", String(this.statementTimeoutMs)],
-      ...(this.permissions.write ? [] : ([["transaction_read_only", "on"]] as const)),
+      ...(this.permissions.write
+        ? []
+        : ([["transaction_read_only", "on"]] as const)),
       ...extra,
     ];
     return {
-      query: (text, params = []) => queryWithSettings(wire, settings, text, params),
+      query: (text, params = []) =>
+        queryWithSettings(wire, settings, text, params),
       transaction: guarded.transaction.bind(guarded),
     };
   }
@@ -370,7 +381,7 @@ export class FsStateBase {
     if (this.txClient) {
       return fn(this);
     }
-    const hooks: Array<() => void> = [];
+    const hooks: (() => void)[] = [];
     try {
       const value = await this.runInWorkspace(this.client, async (sqlTx) => {
         const facade = this.createTxFacade(sqlTx, hooks);
@@ -379,13 +390,15 @@ export class FsStateBase {
       // Outer tx committed — apply queued post-commit state mutations on this
       // instance. If the tx threw, we skip these and the instance's state is
       // unchanged.
-      for (const hook of hooks) hook();
-      return value;
-    } catch (e) {
-      if (e instanceof SqlError && e.code === "25006") {
-        throw readOnlyError(e);
+      for (const hook of hooks) {
+        hook();
       }
-      throw e;
+      return value;
+    } catch (error) {
+      if (error instanceof SqlError && error.code === "25006") {
+        throw readOnlyError(error);
+      }
+      throw error;
     }
   }
 
@@ -395,7 +408,7 @@ export class FsStateBase {
    */
   protected createTxFacade(
     sqlTx: SqlClient,
-    postCommitHooks: Array<() => void>,
+    postCommitHooks: (() => void)[]
   ): this {
     const Ctor = this.constructor as new (opts: PgFileSystemOptions) => this;
     const facade = new Ctor({
@@ -406,8 +419,7 @@ export class FsStateBase {
       db: this.rawDb as SqlClient,
       // Use the live label, not the construction-time one, so a facade created
       // after a successful renameVersion() still points at the right version.
-      version:
-        this.requestedVersionId === null ? this.versionLabel : undefined,
+      version: this.requestedVersionId === null ? this.versionLabel : undefined,
       versionId: this.requestedVersionId ?? undefined,
     });
     facade.txClient = sqlTx;
@@ -422,13 +434,19 @@ export class FsStateBase {
 
   protected toInternalPath(userPath: string): string {
     const p = normalizePath(userPath);
-    if (this.rootDir === "/") return p;
+    if (this.rootDir === "/") {
+      return p;
+    }
     return p === "/" ? this.rootDir : normalizePath(this.rootDir + p);
   }
 
   protected toUserPath(internalPath: string): string {
-    if (this.rootDir === "/") return internalPath;
-    if (internalPath === this.rootDir) return "/";
+    if (this.rootDir === "/") {
+      return internalPath;
+    }
+    if (internalPath === this.rootDir) {
+      return "/";
+    }
     return internalPath.slice(this.rootDir.length);
   }
 
@@ -461,7 +479,7 @@ export class FsStateBase {
    */
   protected buildExcludeClause(
     pathExpr: string,
-    nextParamIdx: number,
+    nextParamIdx: number
   ): { sql: string; params: SqlParam[] } {
     return excludeWhereSql(this.excludes, pathExpr, nextParamIdx);
   }
@@ -474,7 +492,7 @@ export class FsStateBase {
    */
   protected buildMountClause(
     pathExpr: string,
-    nextParamIdx: number,
+    nextParamIdx: number
   ): { sql: string; params: SqlParam[] } {
     return mountWhereSql(this.mounts, pathExpr, nextParamIdx);
   }
@@ -487,9 +505,11 @@ export class FsStateBase {
   protected guardExcludedWrite(
     internalPath: string,
     op: string,
-    userPath: string,
+    userPath: string
   ): void {
-    if (this.excludes.empty) return;
+    if (this.excludes.empty) {
+      return;
+    }
     if (isExcluded(this.excludes, internalPath)) {
       throw new FsError("ENOENT", `no such file or directory, ${op}`, userPath);
     }
@@ -503,20 +523,22 @@ export class FsStateBase {
         throw new FsError(
           "EACCES",
           "symlink target outside mount boundary",
-          this.toUserPath(internalPath),
+          this.toUserPath(internalPath)
         );
       }
       return;
     }
-    if (this.rootDir === "/") return;
+    if (this.rootDir === "/") {
+      return;
+    }
     if (
       internalPath !== this.rootDir &&
-      !internalPath.startsWith(this.rootDir + "/")
+      !internalPath.startsWith(`${this.rootDir}/`)
     ) {
       throw new FsError(
         "EACCES",
         "symlink target outside root boundary",
-        this.toUserPath(internalPath),
+        this.toUserPath(internalPath)
       );
     }
   }

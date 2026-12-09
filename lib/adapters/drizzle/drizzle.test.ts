@@ -1,11 +1,19 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import postgresLib from "postgres";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { drizzle } from "drizzle-orm/postgres-js";
-import { createDrizzleClient } from "./adapter.js";
-import { setup } from "../../core/setup.js";
-import { PgFileSystem } from "../../core/filesystem.js";
+import postgresLib from "postgres";
 
 import { TEST_DB_URL } from "../../../tests/test-db.js";
+import { PgFileSystem } from "../../core/filesystem.js";
+import { setup } from "../../core/setup.js";
+import { createDrizzleClient } from "./adapter.js";
 
 const WORKSPACE_ID = "drizzle-adapter-test";
 

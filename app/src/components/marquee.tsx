@@ -25,8 +25,8 @@ export function Marquee() {
   ));
 
   return (
-    <div className="relative overflow-hidden border-y border-border/30 py-3">
-      <div className="flex gap-4 animate-marquee whitespace-nowrap font-mono text-xs">
+    <div className="border-border/30 relative overflow-hidden border-y py-3">
+      <div className="animate-marquee flex gap-4 font-mono text-xs whitespace-nowrap">
         {content}
         {content}
       </div>

@@ -22,6 +22,7 @@
  */
 import { DefenseInDepthBox } from "just-bash";
 import type { Command, CommandContext, ExecResult } from "just-bash";
+
 import type { PgFileSystem } from "../../core/filesystem.js";
 import type { ChunkSearchResult } from "../../core/types.js";
 
@@ -66,8 +67,12 @@ function snippet(hit: ChunkSearchResult): string {
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l.length > 0 && !l.startsWith("#") && l !== "---");
-  if (!line) return "";
-  return line.length > SNIPPET_MAX ? line.slice(0, SNIPPET_MAX - 1) + "…" : line;
+  if (!line) {
+    return "";
+  }
+  return line.length > SNIPPET_MAX
+    ? `${line.slice(0, SNIPPET_MAX - 1)}…`
+    : line;
 }
 
 function formatHit(hit: ChunkSearchResult): string {
@@ -112,7 +117,9 @@ function parseArgs(args: string[]): ParsedArgs | { error: string } {
     }
   }
 
-  if (positional.length === 0) return { error: `semgrep: missing query\n${USAGE}` };
+  if (positional.length === 0) {
+    return { error: `semgrep: missing query\n${USAGE}` };
+  }
   if (positional.length > 2) {
     return { error: `semgrep: too many arguments\n${USAGE}` };
   }
@@ -124,14 +131,16 @@ function parseArgs(args: string[]): ParsedArgs | { error: string } {
  * on the session: `new Bash({ fs, customCommands: [createSemgrepCommand({ fs })] })`.
  */
 export function createSemgrepCommand(
-  options: CreateSemgrepCommandOptions,
+  options: CreateSemgrepCommandOptions
 ): Command {
   const { fs } = options;
   return {
     name: "semgrep",
     async execute(args: string[], ctx: CommandContext): Promise<ExecResult> {
       const parsed = parseArgs(args);
-      if ("error" in parsed) return fail(2, parsed.error + "\n");
+      if ("error" in parsed) {
+        return fail(2, parsed.error + "\n");
+      }
 
       const path = parsed.path
         ? fs.resolvePath(ctx.cwd, parsed.path)
@@ -142,13 +151,15 @@ export function createSemgrepCommand(
         hits = fs.hasEmbedder
           ? await fs.hybridSearch(parsed.query, { path, limit: parsed.k })
           : await fs.textSearch(parsed.query, { path, limit: parsed.k });
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
         return fail(2, `semgrep: ${message}\n`);
       }
 
-      if (hits.length === 0) return fail(1);
-      return ok(hits.map(formatHit).join("\n") + "\n");
+      if (hits.length === 0) {
+        return fail(1);
+      }
+      return ok(`${hits.map(formatHit).join("\n")}\n`);
     },
   };
 }

@@ -18,7 +18,7 @@ export const BASE_TEST_DB_URL =
 export const TEST_WORKERS = Math.max(
   1,
   // 4 by default: about 1.6 GB at peak (workers + the in-memory Postgres).
-  Number(process.env["TEST_WORKERS"] ?? Math.min(os.availableParallelism(), 4)),
+  Number(process.env["TEST_WORKERS"] ?? Math.min(os.availableParallelism(), 4))
 );
 
 /** This worker's suffix (`w1`, `w2`, ...), for names shared across the server: databases, roles. */
@@ -41,4 +41,7 @@ export function workerDatabase(tag: string): string {
 }
 
 /** This worker's database. */
-export const TEST_DB_URL = withDatabase(BASE_TEST_DB_URL, workerDatabase(WORKER_TAG));
+export const TEST_DB_URL = withDatabase(
+  BASE_TEST_DB_URL,
+  workerDatabase(WORKER_TAG)
+);

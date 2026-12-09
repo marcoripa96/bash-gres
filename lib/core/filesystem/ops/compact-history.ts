@@ -25,15 +25,15 @@ interface CountRow {
  * to turn a quadratic closure into a linear one. Unlike `sweepHistory()`,
  * it keeps every version readable by id.
  */
-export const compactHistory = op(async (ctx): Promise<CompactHistoryResult> => {
-  return ctx.withWorkspace(async (tx) => {
+export const compactHistory = op(async (ctx): Promise<CompactHistoryResult> =>
+  ctx.withWorkspace(async (tx) => {
     const versionRootId = await ctx.getVersionRootId(tx);
     await tx.query(
       `SELECT id FROM fs_versions
        WHERE workspace_id = $1 AND version_root_id = $2
        ORDER BY id
        FOR UPDATE`,
-      [ctx.workspaceId, versionRootId],
+      [ctx.workspaceId, versionRootId]
     );
     // Settled: no version in its closure (itself included) is live and
     // unfrozen, so nothing it reads through can still be written by label.
@@ -52,12 +52,16 @@ export const compactHistory = op(async (ctx): Promise<CompactHistoryResult> => {
        FROM fs_versions v
        WHERE v.workspace_id = $1 AND v.version_root_id = $2
        ORDER BY v.id`,
-      [ctx.workspaceId, versionRootId],
+      [ctx.workspaceId, versionRootId]
     );
     const allIds = rows.rows.map((r) => Number(r.id));
     const settled = rows.rows.filter((r) => r.settled).map((r) => Number(r.id));
     if (settled.length === 0) {
-      return { materializedVersions: 0, copiedEntries: 0, removedAncestorRows: 0 };
+      return {
+        materializedVersions: 0,
+        copiedEntries: 0,
+        removedAncestorRows: 0,
+      };
     }
     await ctx.lockVersions(tx, allIds);
 
@@ -86,7 +90,7 @@ export const compactHistory = op(async (ctx): Promise<CompactHistoryResult> => {
          RETURNING 1
        )
        SELECT COUNT(*) AS count FROM del`,
-      [ctx.workspaceId, allIds, settled],
+      [ctx.workspaceId, allIds, settled]
     );
 
     return {
@@ -94,5 +98,5 @@ export const compactHistory = op(async (ctx): Promise<CompactHistoryResult> => {
       copiedEntries,
       removedAncestorRows: Number(trimmed.rows[0]?.count ?? 0),
     };
-  });
-});
+  })
+);

@@ -1,12 +1,13 @@
+import { pathToLtree, normalizePath } from "../../path-encoding.js";
 import type {
   SqlClient,
   VersionDiffEntry,
   VersionDiffOptions,
 } from "../../types.js";
-import { pathToLtree, normalizePath } from "../../path-encoding.js";
-import { op, type FilesystemOpsContext } from "./context.js";
-import { fetchVersionChanges } from "./fetch-version-changes.js";
 import { diffContentMode } from "../internals/entry-shapes.js";
+import { op } from "./context.js";
+import type { FilesystemOpsContext } from "./context.js";
+import { fetchVersionChanges } from "./fetch-version-changes.js";
 
 interface VersionRow {
   parent_version_id: number | string | null;
@@ -24,50 +25,52 @@ interface VersionRow {
  * `before` is the parent's entry; `after` is the version's entry — i.e.
  * "what changed when this version was created".
  */
-export const versionDiff = op(async (
-  ctx,
-  versionId: number,
-  opts?: VersionDiffOptions,
-): Promise<VersionDiffEntry[]> => {
-  if (!Number.isInteger(versionId) || versionId <= 0) {
-    throw new Error("versionDiff: versionId must be a positive integer");
-  }
-  const scopeUser = opts?.path ? normalizePath(opts.path) : "/";
-  ctx.guardRead(scopeUser);
-  const internalScope = ctx.toInternalPath(scopeUser);
+export const versionDiff = op(
+  async (
+    ctx,
+    versionId: number,
+    opts?: VersionDiffOptions
+  ): Promise<VersionDiffEntry[]> => {
+    if (!Number.isInteger(versionId) || versionId <= 0) {
+      throw new Error("versionDiff: versionId must be a positive integer");
+    }
+    const scopeUser = opts?.path ? normalizePath(opts.path) : "/";
+    ctx.guardRead(scopeUser);
+    const internalScope = ctx.toInternalPath(scopeUser);
 
-  return ctx.withReadOnlyWorkspace(async (tx) => {
-    const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
-    const parentVersionId = await resolveParentVersionId(ctx, tx, versionId);
-    const { entries } = await fetchVersionChanges(
-      ctx,
-      tx,
-      versionId,
-      parentVersionId,
-      scopeLtree,
-      null,
-      false,
-      diffContentMode(opts),
-    );
-    return entries;
-  });
-});
+    return ctx.withReadOnlyWorkspace(async (tx) => {
+      const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
+      const parentVersionId = await resolveParentVersionId(ctx, tx, versionId);
+      const { entries } = await fetchVersionChanges(
+        ctx,
+        tx,
+        versionId,
+        parentVersionId,
+        scopeLtree,
+        null,
+        false,
+        diffContentMode(opts)
+      );
+      return entries;
+    });
+  }
+);
 
 export async function resolveParentVersionId<TFs>(
   ctx: FilesystemOpsContext<TFs>,
   tx: SqlClient,
-  versionId: number,
+  versionId: number
 ): Promise<number | null> {
   const versionRootId = await ctx.getVersionRootId(tx);
   const r = await tx.query<VersionRow>(
     `SELECT parent_version_id FROM fs_versions
       WHERE workspace_id = $1 AND version_root_id = $2 AND id = $3
       LIMIT 1`,
-    [ctx.workspaceId, versionRootId, versionId],
+    [ctx.workspaceId, versionRootId, versionId]
   );
   if (r.rows.length === 0) {
     throw new Error(
-      `versionDiff: version id ${versionId} not found in this version root`,
+      `versionDiff: version id ${versionId} not found in this version root`
     );
   }
   const parent = r.rows[0]!.parent_version_id;

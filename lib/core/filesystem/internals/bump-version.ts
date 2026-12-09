@@ -15,12 +15,12 @@ import type { SqlClient } from "../../types.js";
 export async function bumpLastWriteAt(
   tx: SqlClient,
   workspaceId: string,
-  versionId: number,
+  versionId: number
 ): Promise<void> {
   await tx.query(
     `UPDATE fs_versions SET last_write_at = now()
      WHERE workspace_id = $1 AND id = $2`,
-    [workspaceId, versionId],
+    [workspaceId, versionId]
   );
 }
 
@@ -89,7 +89,10 @@ export interface BumpedRow {
  * write (a lazy CASE branch), so a refusal caused by a dropped version can
  * report that instead of the path error.
  */
-export function versionExistsColumn(wsParam: string, versionParam: string): string {
+export function versionExistsColumn(
+  wsParam: string,
+  versionParam: string
+): string {
   return `CASE WHEN validation.status = 'ok' THEN true
                      ELSE EXISTS (
                        SELECT 1 FROM fs_versions

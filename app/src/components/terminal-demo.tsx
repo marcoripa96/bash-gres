@@ -7,11 +7,11 @@ interface DisplayLine {
   text: string;
 }
 
-const SCRIPT: Array<
+const SCRIPT: (
   | { kind: "cmd"; text: string }
   | { kind: "output"; text: string }
   | { kind: "pause"; ms: number }
-> = [
+)[] = [
   { kind: "cmd", text: "mkdir -p /project/docs" },
   { kind: "pause", ms: 300 },
   {
@@ -33,7 +33,10 @@ const SCRIPT: Array<
   { kind: "pause", ms: 500 },
   { kind: "cmd", text: 'grep "filesystem" /project -r' },
   { kind: "pause", ms: 150 },
-  { kind: "output", text: "/project/docs/readme.md:PostgreSQL-backed filesystem" },
+  {
+    kind: "output",
+    text: "/project/docs/readme.md:PostgreSQL-backed filesystem",
+  },
   { kind: "pause", ms: 2500 },
 ];
 
@@ -55,13 +58,17 @@ export function TerminalDemo() {
         setTyping("");
 
         for (const step of SCRIPT) {
-          if (cancelled) return;
+          if (cancelled) {
+            return;
+          }
 
           if (step.kind === "pause") {
             await sleep(step.ms);
           } else if (step.kind === "cmd") {
             for (let i = 0; i <= step.text.length; i++) {
-              if (cancelled) return;
+              if (cancelled) {
+                return;
+              }
               setTyping(step.text.slice(0, i));
               await sleep(22 + Math.random() * 38);
             }
@@ -69,10 +76,7 @@ export function TerminalDemo() {
             setTyping("");
             setLines((prev) => [...prev, { type: "cmd", text: step.text }]);
           } else {
-            setLines((prev) => [
-              ...prev,
-              { type: "output", text: step.text },
-            ]);
+            setLines((prev) => [...prev, { type: "output", text: step.text }]);
           }
         }
       }
@@ -91,10 +95,10 @@ export function TerminalDemo() {
   }, []);
 
   return (
-    <div className="border border-border/50 rounded-lg overflow-hidden font-mono text-[13px] leading-relaxed">
-      <div className="p-4 h-[320px] overflow-hidden">
+    <div className="border-border/50 overflow-hidden rounded-lg border font-mono text-[13px] leading-relaxed">
+      <div className="h-[320px] overflow-hidden p-4">
         {lines.map((line, i) => (
-          <div key={i} className="whitespace-pre-wrap break-all">
+          <div key={i} className="break-all whitespace-pre-wrap">
             {line.type === "cmd" ? (
               <>
                 <span className="text-muted-foreground">$ </span>

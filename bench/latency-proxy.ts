@@ -17,7 +17,7 @@ const targetPort = Number(targetPortArg);
 const delayMs = Number(delayArg);
 if (!targetHost || !listenPort || !targetPort || !(delayMs >= 0)) {
   console.error(
-    "usage: latency-proxy <listenPort> <targetHost> <targetPort> <oneWayMs>",
+    "usage: latency-proxy <listenPort> <targetHost> <targetPort> <oneWayMs>"
   );
   process.exit(2);
 }

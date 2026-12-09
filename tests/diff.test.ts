@@ -1,9 +1,17 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
-import type { SqlClient } from "./helpers.js";
 import type { VersionDiffEntry } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
+import type { SqlClient } from "./helpers.js";
 
 const WS = "diff-test";
 
@@ -148,7 +156,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
 
   describe("sibling versions (no ancestor relationship)", () => {
     it("diffs two siblings forked from the same parent", async () => {
-      const root = new PgFileSystem({ db: client, workspaceId: WS, version: "root" });
+      const root = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "root",
+      });
       await root.init();
       await root.writeFile("/shared.txt", "from-root");
 
@@ -240,7 +252,10 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
 
       // Generate enough divergence to span multiple batches.
       for (let i = 0; i < 25; i++) {
-        await b.writeFile(`/file-${String(i).padStart(2, "0")}.txt`, `content-${i}`);
+        await b.writeFile(
+          `/file-${String(i).padStart(2, "0")}.txt`,
+          `content-${i}`
+        );
       }
 
       const flat = await a.diff("b");

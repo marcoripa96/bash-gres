@@ -6,7 +6,10 @@ import { SqlError } from "../../types.js";
  * makes the label unique within a workspace even if two swaps land in the
  * same UTC second.
  */
-export function generatePrevLabel(newLabel: string, displacedId: number): string {
+export function generatePrevLabel(
+  newLabel: string,
+  displacedId: number
+): string {
   const now = new Date();
   const ts =
     now.getUTCFullYear().toString() +
@@ -24,7 +27,7 @@ export function generatePrevLabel(newLabel: string, displacedId: number): string
  */
 export function mapVersionLabelUniqueViolation(
   e: unknown,
-  label: string,
+  label: string
 ): unknown {
   if (
     e instanceof SqlError &&
@@ -36,7 +39,7 @@ export function mapVersionLabelUniqueViolation(
       e.message.includes("unique_workspace_version_root_label"))
   ) {
     return new Error(
-      `renameVersion: label '${label}' is already used by another version.`,
+      `renameVersion: label '${label}' is already used by another version.`
     );
   }
   return e;

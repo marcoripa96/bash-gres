@@ -1,7 +1,15 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 async function sleep(ms: number): Promise<void> {
@@ -87,7 +95,10 @@ describe.each(TEST_ADAPTERS)("getLastModified [%s]", (_name, factory) => {
     await fs.writeFile("/a.txt", "hello");
     const before = (await fs.getLastModified())!;
     await sleep(20);
-    const same = new PgFileSystem({ db: client, workspaceId: "lastmod-workspace" });
+    const same = new PgFileSystem({
+      db: client,
+      workspaceId: "lastmod-workspace",
+    });
     await same.init();
     const after = (await fs.getLastModified())!;
     expect(after.getTime()).toBe(before.getTime());
@@ -120,7 +131,9 @@ describe.each(TEST_ADAPTERS)("getLastModified [%s]", (_name, factory) => {
     const branch = await fs.fork("feature");
     // Newly forked branch reports its own creation time, not main's.
     const branchInitial = (await branch.getLastModified())!;
-    expect(branchInitial.getTime()).toBeGreaterThanOrEqual(mainBefore.getTime());
+    expect(branchInitial.getTime()).toBeGreaterThanOrEqual(
+      mainBefore.getTime()
+    );
 
     await sleep(20);
     await branch.writeFile("/b.txt", "world");

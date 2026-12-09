@@ -1,5 +1,6 @@
 import type { SqlClient } from "../../types.js";
-import { op, type FilesystemOpsContext } from "./context.js";
+import { op } from "./context.js";
+import type { FilesystemOpsContext } from "./context.js";
 import {
   copyInheritedEntries,
   cutClosureOutside,
@@ -27,7 +28,7 @@ export const materialize = op(async (ctx): Promise<void> => {
 export async function materializeVersion<TFs>(
   ctx: FilesystemOpsContext<TFs>,
   tx: SqlClient,
-  versionId: number,
+  versionId: number
 ): Promise<void> {
   const subtreeIds = await lockSubtree(ctx, tx, versionId);
   await copyInheritedEntries(ctx, tx, [versionId], { bumpLastWrite: false });

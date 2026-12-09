@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   pgPolicy,
@@ -14,8 +15,8 @@ import {
   primaryKey,
   vector,
 } from "drizzle-orm/pg-core";
-import { sql } from "drizzle-orm";
 import type { PgPolicy } from "drizzle-orm/pg-core";
+
 import { GREP_TRGM_INDEX } from "../../core/grep.js";
 
 export const ltreeType = customType<{ data: string }>({
@@ -66,7 +67,9 @@ function pgTableFor(options: SchemaOptions): typeof pgTable.withRLS {
 /** The policy `setup()` creates on every table: a handle reads and writes
  *  only the rows of the workspace its transaction set in `app.workspace_id`. */
 function workspacePolicies(options: SchemaOptions): PgPolicy[] {
-  if (options.enableRLS === false) return [];
+  if (options.enableRLS === false) {
+    return [];
+  }
   const own = sql`workspace_id = current_setting('app.workspace_id', true)`;
   return [
     pgPolicy("workspace_isolation", { for: "all", using: own, withCheck: own }),
@@ -76,7 +79,10 @@ function workspacePolicies(options: SchemaOptions): PgPolicy[] {
 /** `setup()` declares `workspace_id ... CHECK (length(workspace_id) > 0)`
  *  inline; Postgres names it `<table>_workspace_id_check`. */
 function workspaceIdCheck(tableName: string) {
-  return check(`${tableName}_workspace_id_check`, sql`length(workspace_id) > 0`);
+  return check(
+    `${tableName}_workspace_id_check`,
+    sql`length(workspace_id) > 0`
+  );
 }
 
 // Every table mirrors its `setup()` DDL (lib/core/setup.ts): same columns,
@@ -100,20 +106,20 @@ function buildVersionRoots(options: SchemaOptions) {
       workspaceIdCheck("fs_version_roots"),
       unique("unique_workspace_version_root_path").on(
         table.workspaceId,
-        table.path,
+        table.path
       ),
       index("idx_fs_version_roots_path_gist").using(
         "gist",
-        sql`${table.path} gist_ltree_ops(siglen=124)`,
+        sql`${table.path} gist_ltree_ops(siglen=124)`
       ),
       ...workspacePolicies(options),
-    ],
+    ]
   );
 }
 
 function buildVersions(
   options: SchemaOptions,
-  versionRoots: ReturnType<typeof buildVersionRoots>,
+  versionRoots: ReturnType<typeof buildVersionRoots>
 ) {
   return pgTableFor(options)(
     "fs_versions",
@@ -147,14 +153,16 @@ function buildVersions(
       }).onDelete("restrict"),
       uniqueIndex("unique_workspace_version_root_label")
         .on(table.workspaceId, table.versionRootId, table.label)
-        .where(sql`${table.versionRootId} IS NOT NULL AND ${table.deletedAt} IS NULL`),
+        .where(
+          sql`${table.versionRootId} IS NOT NULL AND ${table.deletedAt} IS NULL`
+        ),
       index("idx_fs_versions_parent").on(
         table.workspaceId,
         table.versionRootId,
-        table.parentVersionId,
+        table.parentVersionId
       ),
       ...workspacePolicies(options),
-    ],
+    ]
   );
 }
 
@@ -176,14 +184,14 @@ function buildAncestors(options: SchemaOptions) {
         table.workspaceId,
         table.descendantId,
         table.depth,
-        table.ancestorId,
+        table.ancestorId
       ),
       index("idx_version_ancestors_reverse").on(
         table.workspaceId,
-        table.ancestorId,
+        table.ancestorId
       ),
       ...workspacePolicies(options),
-    ],
+    ]
   );
 }
 
@@ -205,10 +213,10 @@ function buildVersionMerges(options: SchemaOptions) {
       workspaceIdCheck("fs_version_merges"),
       index("idx_fs_version_merges_source").on(
         table.workspaceId,
-        table.sourceId,
+        table.sourceId
       ),
       ...workspacePolicies(options),
-    ],
+    ]
   );
 }
 
@@ -233,12 +241,12 @@ function buildBlobs(options: SchemaOptions) {
             index(GREP_TRGM_INDEX).using(
               "gin",
               table.workspaceId,
-              table.content.op("gin_trgm_ops"),
+              table.content.op("gin_trgm_ops")
             ),
           ]
         : []),
       ...workspacePolicies(options),
-    ],
+    ]
   );
 }
 
@@ -247,7 +255,7 @@ function buildBlobs(options: SchemaOptions) {
 // Chunk rows die with their blob (ON DELETE CASCADE).
 function buildBlobChunks(
   options: SchemaOptions,
-  blobs: ReturnType<typeof buildBlobs>,
+  blobs: ReturnType<typeof buildBlobs>
 ) {
   const { enableFullTextSearch = true } = options;
   return pgTableFor(options)(
@@ -287,7 +295,7 @@ function buildBlobChunks(
           ]
         : []),
       ...workspacePolicies(options),
-    ],
+    ]
   );
 }
 
@@ -296,7 +304,7 @@ function buildBlobChunks(
 // lib/core/setup.ts for the semantics).
 function buildChunkEmbeddings(
   options: SchemaOptions,
-  embeddingDimensions: number,
+  embeddingDimensions: number
 ) {
   return pgTableFor(options)(
     "fs_chunk_embeddings",
@@ -317,7 +325,7 @@ function buildChunkEmbeddings(
         .using("hnsw", table.embedding.op("vector_cosine_ops"))
         .with({ m: 16, ef_construction: 64 }),
       ...workspacePolicies(options),
-    ],
+    ]
   );
 }
 
@@ -345,42 +353,42 @@ function buildEntries(options: SchemaOptions) {
       workspaceIdCheck("fs_entries"),
       check(
         "fs_entries_node_type_check",
-        sql`node_type IN ('file', 'directory', 'symlink', 'tombstone')`,
+        sql`node_type IN ('file', 'directory', 'symlink', 'tombstone')`
       ),
       check(
         "fs_entries_symlink_target_check",
-        sql`symlink_target IS NULL OR length(symlink_target) <= 4096`,
+        sql`symlink_target IS NULL OR length(symlink_target) <= 4096`
       ),
       check("fs_entries_mode_check", sql`mode >= 0 AND mode <= 4095`),
       index("idx_fs_entries_path_version").on(
         table.workspaceId,
         table.path,
-        table.versionId,
+        table.versionId
       ),
       index("idx_fs_entries_path_gist").using(
         "gist",
-        sql`${table.path} gist_ltree_ops(siglen=124)`,
+        sql`${table.path} gist_ltree_ops(siglen=124)`
       ),
       index("idx_fs_entries_blob_hash")
         .on(table.workspaceId, table.blobHash)
         .where(sql`${table.blobHash} IS NOT NULL`),
       ...workspacePolicies(options),
-    ],
+    ]
   );
 }
 
 export function createSchema(
-  options: SchemaOptions & { enableVectorSearch: true },
+  options: SchemaOptions & { enableVectorSearch: true }
 ): BashGresSchemaWithVector;
 export function createSchema(options?: SchemaOptions): BashGresSchema;
 export function createSchema(
-  options: SchemaOptions = {},
+  options: SchemaOptions = {}
 ): BashGresSchema | BashGresSchemaWithVector {
   const { enableVectorSearch = false, embeddingDimensions } = options;
 
   if (enableVectorSearch && !embeddingDimensions) {
     throw new Error(
-      "embeddingDimensions is required when enableVectorSearch is true",
+      "embeddingDimensions is required when enableVectorSearch is true"
     );
   }
 

@@ -1,15 +1,16 @@
-import type { FileReadRow } from "../internals/rows.js";
-import { FsError } from "../../types.js";
 import { isDevNull } from "../../path-encoding.js";
+import { FsError } from "../../types.js";
 import {
-  type BatchReadRow,
   checkReadRow,
   fetchReadRows,
   rowBytes,
   rowText,
   symlinkLoopError,
 } from "../internals/read-rows.js";
-import { op, type FilesystemOpsContext } from "./context.js";
+import type { BatchReadRow } from "../internals/read-rows.js";
+import type { FileReadRow } from "../internals/rows.js";
+import { op } from "./context.js";
+import type { FilesystemOpsContext } from "./context.js";
 
 /** Most distinct paths one statement looks up. */
 const MAX_PATHS = 1000;
@@ -61,7 +62,7 @@ export const readFiles = op((ctx, paths: string[]): Promise<string[]> =>
     maxReadSize: ctx.maxReadSize,
     decode: rowText,
     empty: () => "",
-  }),
+  })
 );
 
 /**
@@ -74,13 +75,13 @@ export const readFilesBuffer = op(
       maxReadSize: undefined,
       decode: rowBytes,
       empty: () => new Uint8Array(0),
-    }),
+    })
 );
 
 async function readBatch<TFs, T>(
   ctx: FilesystemOpsContext<TFs>,
   paths: string[],
-  kind: ReadKind<T>,
+  kind: ReadKind<T>
 ): Promise<T[]> {
   const slots = paths.map((userPath): Slot<T> => {
     const slot: Slot<T> = {
@@ -89,10 +90,13 @@ async function readBatch<TFs, T>(
       hopsLeft: ctx.maxSymlinkDepth,
     };
     try {
-      if (isDevNull(userPath)) slot.content = kind.empty();
-      else slot.internal = ctx.guardRead(userPath);
-    } catch (e) {
-      slot.error = e;
+      if (isDevNull(userPath)) {
+        slot.content = kind.empty();
+      } else {
+        slot.internal = ctx.guardRead(userPath);
+      }
+    } catch (error) {
+      slot.error = error;
     }
     return slot;
   });
@@ -102,21 +106,25 @@ async function readBatch<TFs, T>(
       // Only the paths ahead of the first known failure still matter: one of
       // them may fail too, and then its error is the one to throw.
       const failedAt = slots.findIndex((slot) => slot.error !== undefined);
-      const open = (failedAt < 0 ? slots : slots.slice(0, failedAt)).filter(
-        (slot) => slot.content === undefined,
+      const open = (failedAt === -1 ? slots : slots.slice(0, failedAt)).filter(
+        (slot) => slot.content === undefined
       );
       if (open.length === 0) {
-        if (failedAt >= 0) throw slots[failedAt]!.error;
+        if (failedAt !== -1) {
+          throw slots[failedAt]!.error;
+        }
         return slots.map((slot) => slot.content!);
       }
 
-      const hidden = open.filter((slot) => ctx.isHiddenFromReads(slot.internal));
+      const hidden = open.filter((slot) =>
+        ctx.isHiddenFromReads(slot.internal)
+      );
       if (hidden.length > 0) {
         for (const slot of hidden) {
           slot.error = new FsError(
             "ENOENT",
             "no such file or directory",
-            slot.userPath,
+            slot.userPath
           );
         }
         continue;
@@ -124,14 +132,22 @@ async function readBatch<TFs, T>(
 
       const wanted = new Set<string>();
       for (const slot of open) {
-        if (wanted.size === MAX_PATHS) break;
+        if (wanted.size === MAX_PATHS) {
+          break;
+        }
         wanted.add(slot.internal);
       }
       const versionId = await ctx.getCurrentVersionId(tx);
-      const rows = await fetchReadRows(tx, ctx.workspaceId, versionId, [...wanted], {
-        maxShipSize: kind.maxReadSize,
-        maxBytes: MAX_CONTENT_BYTES,
-      });
+      const rows = await fetchReadRows(
+        tx,
+        ctx.workspaceId,
+        versionId,
+        [...wanted],
+        {
+          maxShipSize: kind.maxReadSize,
+          maxBytes: MAX_CONTENT_BYTES,
+        }
+      );
       for (const slot of open) {
         if (wanted.has(slot.internal)) {
           advance(ctx, slot, rows.get(slot.internal) ?? null, kind);
@@ -150,7 +166,7 @@ function advance<TFs, T>(
   ctx: FilesystemOpsContext<TFs>,
   slot: Slot<T>,
   row: BatchReadRow | null,
-  kind: ReadKind<T>,
+  kind: ReadKind<T>
 ): void {
   try {
     const step = checkReadRow(row, slot.userPath, kind.maxReadSize);
@@ -160,10 +176,12 @@ function advance<TFs, T>(
       }
       return;
     }
-    if (slot.hopsLeft <= 0) throw symlinkLoopError(slot.userPath);
+    if (slot.hopsLeft <= 0) {
+      throw symlinkLoopError(slot.userPath);
+    }
     slot.internal = ctx.resolveLinkTargetPath(slot.internal, step.follow);
     slot.hopsLeft--;
-  } catch (e) {
-    slot.error = e;
+  } catch (error) {
+    slot.error = error;
   }
 }

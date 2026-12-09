@@ -1,10 +1,10 @@
-import type { MergeResult } from "../../types.js";
 import { pathToLtree, normalizePath } from "../../path-encoding.js";
+import type { MergeResult } from "../../types.js";
 import {
   entryShapeEqual,
-  type InternalEntryShape,
   sortByInternalPath,
 } from "../internals/entry-shapes.js";
+import type { InternalEntryShape } from "../internals/entry-shapes.js";
 import { op } from "./context.js";
 import { expandParentDirectories } from "./expand-parent-directories.js";
 import { validateBatchNodeCount } from "./validate-batch-node-count.js";
@@ -24,17 +24,14 @@ import { validateBatchNodeCount } from "./validate-batch-node-count.js";
  * those ancestors are copied from the source view (theirs preferred, then
  * ours) and reported in `applied`.
  */
-export const cherryPick = op(async (
-  ctx,
-  source: string,
-  paths: string[],
-): Promise<MergeResult> => {
+export const cherryPick = op(
+  async (ctx, source: string, paths: string[]): Promise<MergeResult> => {
     if (!source || source.length === 0) {
       throw new Error("cherryPick: source must be a non-empty version label");
     }
     if (source === ctx.versionLabel) {
       throw new Error(
-        `cherryPick: source must differ from current version '${ctx.versionLabel}'`,
+        `cherryPick: source must differ from current version '${ctx.versionLabel}'`
       );
     }
     if (!paths || paths.length === 0) {
@@ -58,24 +55,28 @@ export const cherryPick = op(async (
       // Candidate paths = union(ours, theirs) restricted to filter. Filter `f`
       // matches `c` iff `c === f` or `c` is a strict descendant of `f`.
       const candidatePaths = new Set<string>();
-      for (const p of oursMap.keys()) candidatePaths.add(p);
-      for (const p of theirsMap.keys()) candidatePaths.add(p);
+      for (const p of oursMap.keys()) {
+        candidatePaths.add(p);
+      }
+      for (const p of theirsMap.keys()) {
+        candidatePaths.add(p);
+      }
 
       const candidates = [...candidatePaths]
         .filter((c) =>
-          pathFilters.some((f) =>
-            c === f ||
-            (f === "/" ? c.startsWith("/") : c.startsWith(f + "/")),
-          ),
+          pathFilters.some(
+            (f) =>
+              c === f || (f === "/" ? c.startsWith("/") : c.startsWith(`${f}/`))
+          )
         )
         .sort();
 
       const applied: string[] = [];
       const skipped: string[] = [];
-      const writes: Array<{
+      const writes: {
         internalPath: string;
         shape: InternalEntryShape | null;
-      }> = [];
+      }[] = [];
       const writePathSet = new Set<string>();
 
       for (const internalPath of candidates) {
@@ -100,7 +101,7 @@ export const cherryPick = op(async (
         applied,
         oursMap,
         [theirsMap, oursMap],
-        "cherryPick",
+        "cherryPick"
       );
 
       await validateBatchNodeCount(ctx, tx, ourId, writes, oursMap);
@@ -118,4 +119,5 @@ export const cherryPick = op(async (
 
       return { applied, conflicts: [], skipped, resolved: [] };
     });
-  });
+  }
+);

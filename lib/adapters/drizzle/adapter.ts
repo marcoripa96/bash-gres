@@ -1,5 +1,13 @@
 import { sql, StringChunk } from "drizzle-orm";
 import type { SQL, SQLChunk, SQLWrapper } from "drizzle-orm";
+
+import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
+import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
+import { setup as coreSetup } from "../../core/setup.js";
+import {
+  settingsLiteralSql,
+  settingsStatement,
+} from "../../core/tx-settings.js";
 import type {
   SqlClient,
   QueryResult,
@@ -8,15 +16,15 @@ import type {
   SetupOptions,
   DropWorkspaceOptions,
   DropWorkspaceResult,
+  TxSettings,
 } from "../../core/types.js";
 import { SqlError } from "../../core/types.js";
-import type { TxSettings } from "../../core/types.js";
-import { settingsLiteralSql, settingsStatement } from "../../core/tx-settings.js";
-import { isTopLevelSql, postgresJsQueryWithSettings, warmPostgresJs } from "../postgres/index.js";
+import {
+  isTopLevelSql,
+  postgresJsQueryWithSettings,
+  warmPostgresJs,
+} from "../postgres/index.js";
 import type { PostgresJsLike } from "../postgres/index.js";
-import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
-import { setup as coreSetup } from "../../core/setup.js";
-import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
 
 /**
  * Structural interface for any Drizzle PG database or transaction: the two
@@ -31,29 +39,25 @@ export interface DrizzleDb {
 // -- SQL builder --------------------------------------------------------------
 
 function pgArrayLiteral(arr: unknown[]): string {
-  return (
-    "{" +
-    arr
-      .map((v) => {
-        if (v === null || v === undefined) return "NULL";
-        const s = String(v);
-        if (
-          s === "" ||
-          s.includes(",") ||
-          s.includes('"') ||
-          s.includes("\\") ||
-          s.includes("{") ||
-          s.includes("}") ||
-          s.includes(" ") ||
-          s.toUpperCase() === "NULL"
-        ) {
-          return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
-        }
-        return s;
-      })
-      .join(",") +
-    "}"
-  );
+  return `{${arr
+    .map((v) => {
+      if (v === null || v === undefined) return "NULL";
+      const s = String(v);
+      if (
+        s === "" ||
+        s.includes(",") ||
+        s.includes('"') ||
+        s.includes("\\") ||
+        s.includes("{") ||
+        s.includes("}") ||
+        s.includes(" ") ||
+        s.toUpperCase() === "NULL"
+      ) {
+        return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+      }
+      return s;
+    })
+    .join(",")}}`;
 }
 
 /** A query text split at its `$n` placeholders: `strings[i]` precedes
@@ -73,19 +77,23 @@ const PARSED_TEXTS_MAX = 1000;
 
 function parseText(text: string): ParsedText {
   const cached = parsedTexts.get(text);
-  if (cached) return cached;
+  if (cached) {
+    return cached;
+  }
   const strings: StringChunk[] = [];
   const slots: number[] = [];
   const placeholder = /\$(\d+)/g;
   let last = 0;
   for (let m = placeholder.exec(text); m !== null; m = placeholder.exec(text)) {
     strings.push(new StringChunk(text.slice(last, m.index)));
-    slots.push(parseInt(m[1], 10));
+    slots.push(Number.parseInt(m[1], 10));
     last = m.index + m[0].length;
   }
   strings.push(new StringChunk(text.slice(last)));
   const parsed = { strings, slots };
-  if (parsedTexts.size >= PARSED_TEXTS_MAX) parsedTexts.clear();
+  if (parsedTexts.size >= PARSED_TEXTS_MAX) {
+    parsedTexts.clear();
+  }
   parsedTexts.set(text, parsed);
   return parsed;
 }
@@ -95,8 +103,12 @@ function toDriverValue(value: SqlParam): unknown {
   // Bun 1.4.5) encodes a JS array as `a,b` without braces for types it does
   // not know, so the core's `$n::ltree[]` / `$n::lquery[]` casts fail with
   // 22P02 "malformed array literal"; the literal works on every driver.
-  if (Array.isArray(value)) return pgArrayLiteral(value);
-  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) {
+    return pgArrayLiteral(value);
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
   return value;
 }
 
@@ -106,7 +118,9 @@ function toDriverValue(value: SqlParam): unknown {
  * single pass and hands every value to the driver as one parameter.
  */
 function buildQuery(text: string, params: SqlParam[]): SQL {
-  if (params.length === 0) return sql.raw(text);
+  if (params.length === 0) {
+    return sql.raw(text);
+  }
   const { strings, slots } = parseText(text);
   const chunks: SQLChunk[] = [strings[0]];
   for (let i = 0; i < slots.length; i++) {
@@ -115,7 +129,7 @@ function buildQuery(text: string, params: SqlParam[]): SQL {
       idx >= 0 && idx < params.length
         ? sql.param(toDriverValue(params[idx]))
         : new StringChunk(`$${slots[i]}`),
-      strings[i + 1],
+      strings[i + 1]
     );
   }
   return sql.fromList(chunks);
@@ -157,9 +171,7 @@ interface PgErrorShape extends Error {
 }
 
 function isPgError(e: unknown): e is PgErrorShape {
-  return (
-    e instanceof Error && "code" in e && typeof e.code === "string"
-  );
+  return e instanceof Error && "code" in e && typeof e.code === "string";
 }
 
 /**
@@ -174,7 +186,9 @@ function isPgError(e: unknown): e is PgErrorShape {
  * regardless of which adapter the caller chose.
  */
 function findPgError(e: unknown): PgErrorShape | undefined {
-  if (isPgError(e)) return e;
+  if (isPgError(e)) {
+    return e;
+  }
   const cause = (e as { cause?: unknown } | null)?.cause;
   return isPgError(cause) ? cause : undefined;
 }
@@ -196,10 +210,12 @@ function wrapError(e: unknown): Error {
       sqlStateOf(pg),
       pg.detail,
       pg.constraint,
-      pg,
+      pg
     );
   }
-  if (e instanceof Error) return e;
+  if (e instanceof Error) {
+    return e;
+  }
   return new Error(String(e));
 }
 
@@ -217,7 +233,10 @@ interface BunSqlLike {
 
 function isBunSql(raw: unknown): raw is BunSqlLike {
   const bun = (globalThis as { Bun?: { SQL?: unknown } }).Bun;
-  return typeof bun?.SQL === "function" && raw instanceof (bun.SQL as new () => object);
+  return (
+    typeof bun?.SQL === "function" &&
+    raw instanceof (bun.SQL as new () => object)
+  );
 }
 
 function isPostgresJs(raw: unknown): raw is PostgresJsLike {
@@ -237,7 +256,7 @@ async function bunQueryWithSettings(
   sql: BunSqlLike,
   settings: TxSettings,
   text: string,
-  values: unknown[],
+  values: unknown[]
 ): Promise<unknown> {
   const r = await sql.reserve();
   const run = (q: BunQuery): Promise<unknown> => Promise.resolve(q.execute());
@@ -247,14 +266,18 @@ async function bunQueryWithSettings(
       ? [run(r.unsafe(`BEGIN; ${settingsLiteralSql(settings)}`))]
       : [run(r`BEGIN`), run(r.unsafe(s.text, s.params))];
   const query = run(r.unsafe(text, values));
-  const commit = run(sql.options?.prepare === false ? r.unsafe("COMMIT") : r`COMMIT`);
+  const commit = run(
+    sql.options?.prepare === false ? r.unsafe("COMMIT") : r`COMMIT`
+  );
   void commit.then(
     () => r.release(),
-    () => r.release(),
+    () => r.release()
   );
   const settled = await Promise.allSettled([...head, query]);
-  for (const one of settled) if (one.status === "rejected") throw one.reason;
-  return (settled[settled.length - 1] as PromiseFulfilledResult<unknown>).value;
+  for (const one of settled) {
+    if (one.status === "rejected") throw one.reason;
+  }
+  return (settled.at(-1) as PromiseFulfilledResult<unknown>).value;
 }
 
 // -- Public -------------------------------------------------------------------
@@ -275,32 +298,44 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
   // The driver under a top-level Drizzle db (a transaction has no `$client`,
   // and must not get one: its reads belong on its own connection).
   const raw: unknown = (db as { $client?: unknown }).$client;
-  const driver = isBunSql(raw) ? "bun" : isPostgresJs(raw) ? "postgres-js" : null;
+  const driver = isBunSql(raw)
+    ? "bun"
+    : isPostgresJs(raw)
+      ? "postgres-js"
+      : null;
   // postgres.js under Drizzle: same one-time warm-up as createPostgresClient.
-  const ready = driver === "postgres-js" ? warmPostgresJs(raw) : Promise.resolve();
+  const ready =
+    driver === "postgres-js" ? warmPostgresJs(raw) : Promise.resolve();
   return {
     async queryWithSettings<T = Record<string, unknown>>(
       settings: TxSettings,
       text: string,
-      params: SqlParam[] = [],
+      params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       try {
         const values = params.map(toDriverValue);
         if (driver === "bun") {
           return normalizeResult<T>(
-            await bunQueryWithSettings(raw as BunSqlLike, settings, text, values),
+            await bunQueryWithSettings(
+              raw as BunSqlLike,
+              settings,
+              text,
+              values
+            )
           );
         }
         if (driver === "postgres-js") {
-          const sql = raw as PostgresJsLike & { options?: { prepare?: boolean } };
+          const sql = raw as PostgresJsLike & {
+            options?: { prepare?: boolean };
+          };
           const result = await postgresJsQueryWithSettings(
             sql,
             settings,
             text,
             values as SqlParam[],
-            sql.options?.prepare !== false && values.length <= 32,
+            sql.options?.prepare !== false && values.length <= 32
           );
-          return { rows: Array.from(result) as T[], rowCount: result.count };
+          return { rows: [...result] as T[], rowCount: result.count };
         }
         // Any other driver: one Drizzle transaction, both statements started
         // before either is awaited (pipelined where the driver does that).
@@ -309,25 +344,27 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
           const set = Promise.resolve(tx.execute(buildQuery(s.text, s.params)));
           const query = Promise.resolve(tx.execute(buildQuery(text, params)));
           const settled = await Promise.allSettled([set, query]);
-          for (const one of settled) if (one.status === "rejected") throw one.reason;
+          for (const one of settled) {
+            if (one.status === "rejected") throw one.reason;
+          }
           return (settled[1] as PromiseFulfilledResult<unknown>).value;
         });
         return normalizeResult<T>(result);
-      } catch (e: unknown) {
-        throw wrapError(e);
+      } catch (error: unknown) {
+        throw wrapError(error);
       }
     },
 
     async query<T = Record<string, unknown>>(
       text: string,
-      params: SqlParam[] = [],
+      params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       try {
         const query = buildQuery(text, params);
         const result: unknown = await db.execute(query);
         return normalizeResult<T>(result);
-      } catch (e: unknown) {
-        throw wrapError(e);
+      } catch (error: unknown) {
+        throw wrapError(error);
       }
     },
 
@@ -376,7 +413,7 @@ export function setup(db: DrizzleDb, options?: SetupOptions): Promise<void> {
 export function dropWorkspace(
   db: DrizzleDb,
   workspaceId: string,
-  options?: DropWorkspaceOptions,
+  options?: DropWorkspaceOptions
 ): Promise<DropWorkspaceResult> {
   return coreDropWorkspace(createDrizzleClient(db), workspaceId, options);
 }

@@ -1,10 +1,10 @@
-import type { MergeResult } from "../../types.js";
 import { pathToLtree, normalizePath } from "../../path-encoding.js";
+import type { MergeResult } from "../../types.js";
 import {
   entryShapeEqual,
-  type InternalEntryShape,
   sortByInternalPath,
 } from "../internals/entry-shapes.js";
+import type { InternalEntryShape } from "../internals/entry-shapes.js";
 import { op } from "./context.js";
 import { expandParentDirectories } from "./expand-parent-directories.js";
 import { validateBatchNodeCount } from "./validate-batch-node-count.js";
@@ -22,17 +22,18 @@ import { validateBatchNodeCount } from "./validate-batch-node-count.js";
  * bring back a deleted subtree, so the scope is treated as a fetch boundary
  * and parent expansion materializes parents from target as needed.
  */
-export const revert = op(async (
-  ctx,
-  target: string,
-  opts?: { paths?: string[]; pathScope?: string },
-): Promise<MergeResult> => {
+export const revert = op(
+  async (
+    ctx,
+    target: string,
+    opts?: { paths?: string[]; pathScope?: string }
+  ): Promise<MergeResult> => {
     if (!target || target.length === 0) {
       throw new Error("revert: target must be a non-empty version label");
     }
     if (target === ctx.versionLabel) {
       throw new Error(
-        `revert: target must differ from current version '${ctx.versionLabel}'`,
+        `revert: target must differ from current version '${ctx.versionLabel}'`
       );
     }
 
@@ -57,16 +58,20 @@ export const revert = op(async (
       const theirsMap = await ctx.fetchVisibleEntryMap(tx, theirId, scopeLtree);
 
       const candidatePaths = new Set<string>();
-      for (const p of oursMap.keys()) candidatePaths.add(p);
-      for (const p of theirsMap.keys()) candidatePaths.add(p);
+      for (const p of oursMap.keys()) {
+        candidatePaths.add(p);
+      }
+      for (const p of theirsMap.keys()) {
+        candidatePaths.add(p);
+      }
 
       let candidates: string[];
       if (pathFilters.length > 0) {
         candidates = [...candidatePaths].filter((c) =>
-          pathFilters.some((f) =>
-            c === f ||
-            (f === "/" ? c.startsWith("/") : c.startsWith(f + "/")),
-          ),
+          pathFilters.some(
+            (f) =>
+              c === f || (f === "/" ? c.startsWith("/") : c.startsWith(`${f}/`))
+          )
         );
       } else {
         candidates = [...candidatePaths];
@@ -75,10 +80,10 @@ export const revert = op(async (
 
       const applied: string[] = [];
       const skipped: string[] = [];
-      const writes: Array<{
+      const writes: {
         internalPath: string;
         shape: InternalEntryShape | null;
-      }> = [];
+      }[] = [];
       const writePathSet = new Set<string>();
 
       for (const internalPath of candidates) {
@@ -102,7 +107,7 @@ export const revert = op(async (
         applied,
         oursMap,
         [theirsMap, oursMap],
-        "revert",
+        "revert"
       );
 
       await validateBatchNodeCount(ctx, tx, ourId, writes, oursMap);
@@ -120,4 +125,5 @@ export const revert = op(async (
 
       return { applied, conflicts: [], skipped, resolved: [] };
     });
-  });
+  }
+);

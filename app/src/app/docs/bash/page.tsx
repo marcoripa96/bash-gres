@@ -4,24 +4,24 @@ export default function BashPage() {
   return (
     <div className="space-y-10">
       <header>
-        <h1 className="text-3xl md:text-4xl tracking-tighter font-semibold">
+        <h1 className="text-3xl font-semibold tracking-tighter md:text-4xl">
           Bash
         </h1>
-        <p className="mt-3 text-muted-foreground leading-relaxed">
-          <code className="font-mono text-foreground/80">PgFileSystem</code>{" "}
+        <p className="text-muted-foreground mt-3 leading-relaxed">
+          <code className="text-foreground/80 font-mono">PgFileSystem</code>{" "}
           implements the{" "}
           <a
             href="https://github.com/nichochar/just-bash"
-            className="text-foreground/70 underline underline-offset-2 hover:text-foreground transition-colors"
+            className="text-foreground/70 hover:text-foreground underline underline-offset-2 transition-colors"
             target="_blank"
             rel="noopener noreferrer"
           >
             just-bash
           </a>{" "}
-          <code className="font-mono text-foreground/80">IFileSystem</code>{" "}
-          interface. Pass it directly to get a complete bash environment:
-          60+ commands, pipes, redirects, variables, loops, all persisted
-          in PostgreSQL.
+          <code className="text-foreground/80 font-mono">IFileSystem</code>{" "}
+          interface. Pass it directly to get a complete bash environment: 60+
+          commands, pipes, redirects, variables, loops, all persisted in
+          PostgreSQL.
         </p>
       </header>
 
@@ -38,9 +38,7 @@ const bash = new Bash({ fs })`}
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          Basic Commands
-        </h2>
+        <h2 className="text-xl font-semibold tracking-tight">Basic Commands</h2>
         <CodeBlock
           code={`await bash.exec("mkdir -p /project/src")
 await bash.exec('echo "hello world" > /project/src/index.ts')
@@ -54,21 +52,20 @@ const result = await bash.exec("cat /project/src/index.ts")
         <h2 className="text-xl font-semibold tracking-tight">
           semgrep: Semantic Grep
         </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          The <code className="font-mono text-foreground/80">semgrep</code>{" "}
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          The <code className="text-foreground/80 font-mono">semgrep</code>{" "}
           custom command puts{" "}
           <a
             href="/docs/search"
-            className="text-foreground/70 underline underline-offset-2 hover:text-foreground transition-colors"
+            className="text-foreground/70 hover:text-foreground underline underline-offset-2 transition-colors"
           >
             chunk search
           </a>{" "}
           inside the session. It dispatches on the handle: hybrid search when
           the filesystem has an{" "}
-          <code className="font-mono text-foreground/80">embed</code>{" "}
-          option,
-          BM25-only otherwise. Output is grep-style — one hit per line, exit
-          1 when nothing matches — and the line ranges hydrate with the
+          <code className="text-foreground/80 font-mono">embed</code> option,
+          BM25-only otherwise. Output is grep-style — one hit per line, exit 1
+          when nothing matches — and the line ranges hydrate with the
           session&apos;s own tools.
         </p>
         <CodeBlock
@@ -81,23 +78,23 @@ await bash.exec('semgrep -k 3 "delivery options" /docs')
 
 await bash.exec("sed -n 12,34p /docs/shipping.md") // hydrate the hit`}
         />
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <p className="text-muted-foreground text-sm leading-relaxed">
           Usage:{" "}
-          <code className="font-mono text-foreground/80">
+          <code className="text-foreground/80 font-mono">
             semgrep [-k N] &quot;query&quot; [path]
           </code>{" "}
-          — <code className="font-mono text-foreground/80">-k</code>{" "}
-          caps the hits (default 5), the optional path scopes the search and resolves
+          — <code className="text-foreground/80 font-mono">-k</code> caps the
+          hits (default 5), the optional path scopes the search and resolves
           against the session&apos;s working directory.
         </p>
       </section>
 
-      <p className="text-sm text-muted-foreground leading-relaxed">
+      <p className="text-muted-foreground text-sm leading-relaxed">
         For the full list of commands, pipes, redirects, variables, and more,
         see the{" "}
         <a
           href="https://github.com/vercel-labs/just-bash"
-          className="text-foreground/70 underline underline-offset-2 hover:text-foreground transition-colors"
+          className="text-foreground/70 hover:text-foreground underline underline-offset-2 transition-colors"
           target="_blank"
           rel="noopener noreferrer"
         >

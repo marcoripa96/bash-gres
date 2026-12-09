@@ -3,7 +3,8 @@ import {
   generatePrevLabel,
   mapVersionLabelUniqueViolation,
 } from "../internals/version-labels.js";
-import { op, type FilesystemOpsContext } from "./context.js";
+import { op } from "./context.js";
+import type { FilesystemOpsContext } from "./context.js";
 
 /**
  * Rename the current version's label. With `swap: true`, atomically move an
@@ -22,34 +23,36 @@ import { op, type FilesystemOpsContext } from "./context.js";
  * label is updated only if the outer transaction commits successfully; a
  * rollback leaves it at the prior label.
  */
-export const renameVersion = op(async (
-  ctx,
-  newLabel: string,
-  opts?: { swap?: boolean },
-): Promise<RenameVersionResult> => {
-  if (!newLabel || newLabel.length === 0) {
-    throw new Error("renameVersion: newLabel must be a non-empty string");
+export const renameVersion = op(
+  async (
+    ctx,
+    newLabel: string,
+    opts?: { swap?: boolean }
+  ): Promise<RenameVersionResult> => {
+    if (!newLabel || newLabel.length === 0) {
+      throw new Error("renameVersion: newLabel must be a non-empty string");
+    }
+    if (newLabel === ctx.versionLabel) {
+      return { label: newLabel };
+    }
+    const swap = opts?.swap ?? false;
+    const result = await ctx.withWorkspace((tx) =>
+      renameVersionInTransaction(ctx, tx, newLabel, swap)
+    );
+    // Update the active label on this instance. For top-level calls the SQL
+    // has already committed; for tx-bound facades it has not, but the facade
+    // is single-shot and is discarded when the outer transaction resolves.
+    // The `cachedVersionId` is left intact: the version ID didn't move.
+    ctx.setVersionLabelAfterRename(result.label);
+    return result;
   }
-  if (newLabel === ctx.versionLabel) {
-    return { label: newLabel };
-  }
-  const swap = opts?.swap ?? false;
-  const result = await ctx.withWorkspace((tx) =>
-    renameVersionInTransaction(ctx, tx, newLabel, swap),
-  );
-  // Update the active label on this instance. For top-level calls the SQL
-  // has already committed; for tx-bound facades it has not, but the facade
-  // is single-shot and is discarded when the outer transaction resolves.
-  // The `cachedVersionId` is left intact: the version ID didn't move.
-  ctx.setVersionLabelAfterRename(result.label);
-  return result;
-});
+);
 
 export async function renameVersionInTransaction<TFs>(
   ctx: FilesystemOpsContext<TFs>,
   tx: SqlClient,
   newLabel: string,
-  swap: boolean,
+  swap: boolean
 ): Promise<RenameVersionResult> {
   const versionRootId = await ctx.getVersionRootId(tx);
   const currentId = await ctx.getCurrentVersionId(tx);
@@ -61,7 +64,7 @@ export async function renameVersionInTransaction<TFs>(
      WHERE workspace_id = $1 AND version_root_id = $2 AND label = $3
        AND deleted_at IS NULL
      FOR UPDATE`,
-    [ctx.workspaceId, versionRootId, newLabel],
+    [ctx.workspaceId, versionRootId, newLabel]
   );
 
   if (targetRows.rows.length === 0) {
@@ -70,10 +73,10 @@ export async function renameVersionInTransaction<TFs>(
       await tx.query(
         `UPDATE fs_versions SET label = $3
          WHERE workspace_id = $1 AND id = $2`,
-        [ctx.workspaceId, currentId, newLabel],
+        [ctx.workspaceId, currentId, newLabel]
       );
-    } catch (e) {
-      throw mapVersionLabelUniqueViolation(e, newLabel);
+    } catch (error) {
+      throw mapVersionLabelUniqueViolation(error, newLabel);
     }
     return { label: newLabel };
   }
@@ -87,7 +90,7 @@ export async function renameVersionInTransaction<TFs>(
 
   if (!swap) {
     throw new Error(
-      `renameVersion: label '${newLabel}' is already used by another version. Pass { swap: true } to displace it.`,
+      `renameVersion: label '${newLabel}' is already used by another version. Pass { swap: true } to displace it.`
     );
   }
 
@@ -98,19 +101,19 @@ export async function renameVersionInTransaction<TFs>(
     await tx.query(
       `UPDATE fs_versions SET label = $3
        WHERE workspace_id = $1 AND id = $2`,
-      [ctx.workspaceId, targetId, displacedLabel],
+      [ctx.workspaceId, targetId, displacedLabel]
     );
-  } catch (e) {
-    throw mapVersionLabelUniqueViolation(e, displacedLabel);
+  } catch (error) {
+    throw mapVersionLabelUniqueViolation(error, displacedLabel);
   }
   try {
     await tx.query(
       `UPDATE fs_versions SET label = $3
        WHERE workspace_id = $1 AND id = $2`,
-      [ctx.workspaceId, currentId, newLabel],
+      [ctx.workspaceId, currentId, newLabel]
     );
-  } catch (e) {
-    throw mapVersionLabelUniqueViolation(e, newLabel);
+  } catch (error) {
+    throw mapVersionLabelUniqueViolation(error, newLabel);
   }
   return { label: newLabel, displacedLabel };
 }

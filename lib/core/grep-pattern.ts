@@ -81,7 +81,11 @@ function requiredAlnumRun(source: string): number {
   };
   const quantifierAt = (j: number) => {
     const q = source[j];
-    return q === "*" || q === "?" || q === "{" ? "optional" : q === "+" ? "plus" : null;
+    return q === "*" || q === "?" || q === "{"
+      ? "optional"
+      : q === "+"
+        ? "plus"
+        : null;
   };
   while (i < source.length) {
     const c = source[i]!;
@@ -101,8 +105,11 @@ function requiredAlnumRun(source: string): number {
         const body = inner.startsWith("?:") ? inner.slice(2) : inner;
         best = Math.max(best, requiredAlnumRun(body));
       }
-      if (source[i] === "{") i = source.indexOf("}", i) + 1;
-      else if (quantifierAt(i)) i++;
+      if (source[i] === "{") {
+        i = source.indexOf("}", i) + 1;
+      } else if (quantifierAt(i)) {
+        i++;
+      }
       continue;
     }
     let atomLiteral = false;
@@ -116,13 +123,18 @@ function requiredAlnumRun(source: string): number {
     const q = quantifierAt(i + width);
     if (atomLiteral && q !== "optional") {
       run++;
-      if (q === "plus") endRun();
+      if (q === "plus") {
+        endRun();
+      }
     } else {
       endRun();
     }
     i += width;
-    if (q === "optional" && source[i] === "{") i = source.indexOf("}", i) + 1;
-    else if (q) i++;
+    if (q === "optional" && source[i] === "{") {
+      i = source.indexOf("}", i) + 1;
+    } else if (q) {
+      i++;
+    }
   }
   endRun();
   alternatives.push(best);
@@ -133,11 +145,16 @@ function requiredAlnumRun(source: string): number {
 function matchingClose(source: string, open: number): number {
   if (source[open] === "[") {
     let i = open + 1;
-    if (source[i] === "^") i++;
-    if (source[i] === "\\") i += 2;
+    if (source[i] === "^") {
+      i++;
+    }
+    if (source[i] === "\\") {
+      i += 2;
+    }
     while (i < source.length && source[i] !== "]") {
-      if (source[i] === "\\") i++;
-      else if (source[i] === "[" && /[:=.]/.test(source[i + 1] ?? "")) {
+      if (source[i] === "\\") {
+        i++;
+      } else if (source[i] === "[" && /[:=.]/.test(source[i + 1] ?? "")) {
         i = source.indexOf(`${source[i + 1]}]`, i + 2) + 1;
       }
       i++;
@@ -147,10 +164,15 @@ function matchingClose(source: string, open: number): number {
   let depth = 0;
   for (let i = open; i < source.length; i++) {
     const c = source[i];
-    if (c === "\\") i++;
-    else if (c === "[") i = matchingClose(source, i);
-    else if (c === "(") depth++;
-    else if (c === ")" && --depth === 0) return i;
+    if (c === "\\") {
+      i++;
+    } else if (c === "[") {
+      i = matchingClose(source, i);
+    } else if (c === "(") {
+      depth++;
+    } else if (c === ")" && --depth === 0) {
+      return i;
+    }
   }
   return source.length;
 }
@@ -176,7 +198,9 @@ function literalChar(c: string): string {
 
 function escapeLiteral(text: string): string {
   let out = "";
-  for (const c of text) out += literalChar(c);
+  for (const c of text) {
+    out += literalChar(c);
+  }
   return out;
 }
 
@@ -203,7 +227,7 @@ const WORD_ESCAPES: Record<string, string> = {
  */
 function convertBracket(
   pattern: string,
-  start: number,
+  start: number
 ): { text: string; end: number } {
   let i = start + 1;
   let out = "[";
@@ -219,12 +243,13 @@ function convertBracket(
   while (i < pattern.length) {
     const c = pattern[i]!;
     if (c === "]") {
-      const text = out + "]";
+      const text = `${out}]`;
       // A bracket that can match a newline (see WORD_ESCAPES): a
       // newline-excluding lookahead in front. Negated ones never do.
       const mayHoldNewline =
         !text.startsWith("[^") &&
-        (/\[:(space|cntrl):\]/.test(text) || [...text].some((ch) => ch <= "\n"));
+        (/\[:(space|cntrl):\]/.test(text) ||
+          [...text].some((ch) => ch <= "\n"));
       return { text: mayHoldNewline ? `(?:(?!\\n)${text})` : text, end: i + 1 };
     }
     if (c === "[" && /[:=.]/.test(pattern[i + 1] ?? "")) {
@@ -271,7 +296,9 @@ function convertPosix(pattern: string, extended: boolean): string {
   };
   /** Apply a quantifier; false when there is nothing to apply it to. */
   const quantify = (q: string): boolean => {
-    if (atomStart === -1) return false;
+    if (atomStart === -1) {
+      return false;
+    }
     if (last === "quantified" || last === "anchor") {
       out = `${out.slice(0, atomStart)}(?:${out.slice(atomStart)})`;
     }
@@ -281,7 +308,9 @@ function convertPosix(pattern: string, extended: boolean): string {
   };
   /** A leading quantifier: GNU ERE ignores it; in a BRE it is a literal. */
   const leading = (c: string) => {
-    if (!extended) atom(literalChar(c));
+    if (!extended) {
+      atom(literalChar(c));
+    }
   };
 
   const atBreEnd = (i: number): boolean =>
@@ -302,9 +331,11 @@ function convertPosix(pattern: string, extended: boolean): string {
       throw new GrepPatternError("Invalid content of \\{\\}");
     }
     if (!m) {
-      if (extended) return null;
+      if (extended) {
+        return null;
+      }
       throw new GrepPatternError(
-        close === -1 ? "Unmatched \\{" : "Invalid content of \\{\\}",
+        close === -1 ? "Unmatched \\{" : "Invalid content of \\{\\}"
       );
     }
     const min = m[1] === "" ? "0" : m[1]!;
@@ -329,7 +360,9 @@ function convertPosix(pattern: string, extended: boolean): string {
 
     if (c === "\\") {
       const n = pattern[i + 1];
-      if (n === undefined) throw new GrepPatternError("Trailing backslash");
+      if (n === undefined) {
+        throw new GrepPatternError("Trailing backslash");
+      }
       i += 2;
       if (!extended && n === "(") {
         groups.push(out.length);
@@ -337,7 +370,9 @@ function convertPosix(pattern: string, extended: boolean): string {
         boundary();
       } else if (!extended && n === ")") {
         const start = groups.pop();
-        if (start === undefined) throw new GrepPatternError("Unmatched ) or \\)");
+        if (start === undefined) {
+          throw new GrepPatternError("Unmatched ) or \\)");
+        }
         out += ")";
         atomStart = start;
         last = "atom";
@@ -345,7 +380,9 @@ function convertPosix(pattern: string, extended: boolean): string {
         out += "|";
         boundary();
       } else if (!extended && (n === "+" || n === "?")) {
-        if (!quantify(n)) leading(n);
+        if (!quantify(n)) {
+          leading(n);
+        }
       } else if (!extended && n === "{") {
         if (atomStart === -1) {
           atom("\\{");
@@ -401,12 +438,12 @@ function convertPosix(pattern: string, extended: boolean): string {
       }
       if (c === "{") {
         const bound = readBound(i);
-        if (!bound) {
-          atom("\\{");
-          i++;
-        } else {
+        if (bound) {
           quantify(bound.text);
           i = bound.end;
+        } else {
+          atom("\\{");
+          i++;
         }
         continue;
       }
@@ -422,7 +459,9 @@ function convertPosix(pattern: string, extended: boolean): string {
       }
     } else {
       if (c === "*") {
-        if (!quantify("*")) atom("\\*");
+        if (!quantify("*")) {
+          atom("\\*");
+        }
         i++;
         continue;
       }
@@ -437,8 +476,11 @@ function convertPosix(pattern: string, extended: boolean): string {
         continue;
       }
       if (c === "$") {
-        if (atBreEnd(i + 1)) atom("$", "anchor");
-        else atom("\\$");
+        if (atBreEnd(i + 1)) {
+          atom("$", "anchor");
+        } else {
+          atom("\\$");
+        }
         i++;
         continue;
       }
@@ -449,10 +491,11 @@ function convertPosix(pattern: string, extended: boolean): string {
     i++;
   }
 
-  if (groups.length > 0) throw new GrepPatternError("Unmatched ( or \\(");
+  if (groups.length > 0) {
+    throw new GrepPatternError("Unmatched ( or \\(");
+  }
   return out;
 }
-
 
 /** True when an ERE/BRE source has no operator at all: plain text. */
 function isPlainText(pattern: string, extended: boolean): boolean {
@@ -467,14 +510,16 @@ function isPlainText(pattern: string, extended: boolean): boolean {
  */
 export function compileGrepPattern(
   patterns: string | readonly string[],
-  options: GrepPatternOptions = {},
+  options: GrepPatternOptions = {}
 ): CompiledGrepPattern {
   const list = typeof patterns === "string" ? [patterns] : [...patterns];
-  if (list.length === 0) throw new GrepPatternError("no pattern given");
+  if (list.length === 0) {
+    throw new GrepPatternError("no pattern given");
+  }
   for (const p of list) {
     if (p.includes("\n")) {
       throw new GrepPatternError(
-        "pattern contains a newline: pass each line as its own pattern",
+        "pattern contains a newline: pass each line as its own pattern"
       );
     }
   }
@@ -492,13 +537,13 @@ export function compileGrepPattern(
   }
 
   const alternatives = list.map((p) =>
-    syntax === "fixed" ? escapeLiteral(p) : convertPosix(p, extended),
+    syntax === "fixed" ? escapeLiteral(p) : convertPosix(p, extended)
   );
   // Judged before the -w / -x wrapper, which adds no required text.
   const indexable = list.every((p, k) =>
     syntax === "fixed"
       ? longestAlnumRun(p) >= 3
-      : requiredAlnumRun(alternatives[k]!) >= 3,
+      : requiredAlnumRun(alternatives[k]!) >= 3
   );
   let source =
     alternatives.length === 1

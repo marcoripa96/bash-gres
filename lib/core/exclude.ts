@@ -1,5 +1,5 @@
-import type { SqlParam } from "./types.js";
 import { encodeLabel, normalizePath, pathToLtree } from "./path-encoding.js";
+import type { SqlParam } from "./types.js";
 
 /**
  * Pre-compiled exclude patterns, ready to be inlined into SQL WHERE clauses
@@ -70,9 +70,11 @@ export function emptyExcludes(): CompiledExcludes {
 export function compileExcludes(
   patterns: string[] | undefined,
   rootDirInternal: string,
-  workspaceId: string,
+  workspaceId: string
 ): CompiledExcludes {
-  if (!patterns || patterns.length === 0) return EMPTY;
+  if (!patterns || patterns.length === 0) {
+    return EMPTY;
+  }
 
   const lqueries: string[] = [];
   const prefixes: string[] = [];
@@ -81,21 +83,27 @@ export function compileExcludes(
 
   for (const raw of patterns) {
     const pat = raw.replace(/\s+$/, "");
-    if (pat === "" || pat.startsWith("#")) continue;
+    if (pat === "" || pat.startsWith("#")) {
+      continue;
+    }
 
     const compiled = compilePattern(pat, rootDirInternal, workspaceId);
-    if (!compiled) continue;
-    if (compiled.lquery) lqueries.push(compiled.lquery);
-    if (compiled.prefix) prefixes.push(compiled.prefix);
-    if (compiled.regex) regexes.push(compiled.regex);
+    if (!compiled) {
+      continue;
+    }
+    if (compiled.lquery) {
+      lqueries.push(compiled.lquery);
+    }
+    if (compiled.prefix) {
+      prefixes.push(compiled.prefix);
+    }
+    if (compiled.regex) {
+      regexes.push(compiled.regex);
+    }
     rawPatterns.push({ test: compiled.jsTest });
   }
 
-  if (
-    lqueries.length === 0 &&
-    prefixes.length === 0 &&
-    regexes.length === 0
-  ) {
+  if (lqueries.length === 0 && prefixes.length === 0 && regexes.length === 0) {
     return EMPTY;
   }
 
@@ -119,17 +127,25 @@ interface PatternParts {
 function compilePattern(
   raw: string,
   rootDirInternal: string,
-  workspaceId: string,
+  workspaceId: string
 ): PatternParts | null {
   let pattern = raw;
-  if (pattern.endsWith("/")) pattern = pattern.slice(0, -1);
-  if (pattern === "") return null;
+  if (pattern.endsWith("/")) {
+    pattern = pattern.slice(0, -1);
+  }
+  if (pattern === "") {
+    return null;
+  }
 
   const anchored = pattern.startsWith("/");
-  if (anchored) pattern = pattern.slice(1);
+  if (anchored) {
+    pattern = pattern.slice(1);
+  }
 
   const segments = pattern.split("/").filter((s) => s !== "");
-  if (segments.length === 0) return null;
+  if (segments.length === 0) {
+    return null;
+  }
 
   const hasGlob = segments.some(hasGlobChars);
   const hasDoubleStar = segments.some((s) => s === "**");
@@ -220,15 +236,22 @@ function buildSegmentRegex(segments: string[]): string {
     const prev = i > 0 ? segments[i - 1] : null;
     const next = i < segments.length - 1 ? segments[i + 1] : null;
     if (seg === "**") {
-      if (prev === null && next !== null) body += "(?:[^.]+\\.)*";
-      else if (prev !== null && next === null) body += "(?:\\.[^.]+)*";
-      else if (prev !== null && next !== null) body += "(?:\\.[^.]+)*\\.";
-      else body += "(?:[^.]+\\.?)*";
+      if (prev === null && next !== null) {
+        body += "(?:[^.]+\\.)*";
+      } else if (prev !== null && next === null) {
+        body += "(?:\\.[^.]+)*";
+      } else if (prev !== null && next !== null) {
+        body += "(?:\\.[^.]+)*\\.";
+      } else {
+        body += "(?:[^.]+\\.?)*";
+      }
     } else {
       const r = hasGlobChars(seg)
         ? compileGlobToEncodedRegex(seg)
         : escapeRegex(encodeLabel(seg));
-      if (i > 0 && prev !== "**") body += "\\.";
+      if (i > 0 && prev !== "**") {
+        body += "\\.";
+      }
       body += r;
     }
   }
@@ -236,7 +259,7 @@ function buildSegmentRegex(segments: string[]): string {
 }
 
 function hasGlobChars(s: string): boolean {
-  return /[*?\[]/.test(s);
+  return /[*?[]/.test(s);
 }
 
 /**
@@ -275,11 +298,7 @@ function compileGlobToEncodedRegex(seg: string): string {
         if (j + 2 < members.length && members[j + 1] === "-") {
           const a = members[j]!;
           const b = members[j + 2]!;
-          for (
-            let cp = a.codePointAt(0)!;
-            cp <= b.codePointAt(0)!;
-            cp++
-          ) {
+          for (let cp = a.codePointAt(0)!; cp <= b.codePointAt(0)!; cp++) {
             alts.push(escapeRegex(encodeLabel(String.fromCodePoint(cp))));
           }
           j += 3;
@@ -299,7 +318,7 @@ function compileGlobToEncodedRegex(seg: string): string {
 }
 
 function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return s.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 // -- JS-side predicates -----------------------------------------------------
@@ -312,11 +331,11 @@ function makeLabelMatchTest(label: string): (internalPath: string) => boolean {
 }
 
 function makePrefixTest(prefix: string): (internalPath: string) => boolean {
-  return (p) => p === prefix || p.startsWith(prefix + "/");
+  return (p) => p === prefix || p.startsWith(`${prefix}/`);
 }
 
 function makeAnySegmentGlobTest(
-  glob: string,
+  glob: string
 ): (internalPath: string) => boolean {
   const re = new RegExp(`^${segmentGlobToJsRegex(glob)}$`);
   return (p) => {
@@ -328,7 +347,7 @@ function makeAnySegmentGlobTest(
 function makeFullPathTest(
   segments: string[],
   anchored: boolean,
-  rootDirInternal: string,
+  rootDirInternal: string
 ): (internalPath: string) => boolean {
   let body = "";
   for (let i = 0; i < segments.length; i++) {
@@ -336,15 +355,22 @@ function makeFullPathTest(
     const prev = i > 0 ? segments[i - 1] : null;
     const next = i < segments.length - 1 ? segments[i + 1] : null;
     if (seg === "**") {
-      if (prev === null && next !== null) body += "(?:[^/]+/)*";
-      else if (prev !== null && next === null) body += "(?:/[^/]+)*";
-      else if (prev !== null && next !== null) body += "(?:/[^/]+)*/";
-      else body += "(?:[^/]+/?)*";
+      if (prev === null && next !== null) {
+        body += "(?:[^/]+/)*";
+      } else if (prev !== null && next === null) {
+        body += "(?:/[^/]+)*";
+      } else if (prev !== null && next !== null) {
+        body += "(?:/[^/]+)*/";
+      } else {
+        body += "(?:[^/]+/?)*";
+      }
     } else {
       const r = hasGlobChars(seg)
         ? segmentGlobToJsRegex(seg)
         : escapeRegex(seg);
-      if (i > 0 && prev !== "**") body += "/";
+      if (i > 0 && prev !== "**") {
+        body += "/";
+      }
       body += r;
     }
   }
@@ -405,9 +431,11 @@ function segmentGlobToJsRegex(seg: string): string {
 export function excludeWhereSql(
   c: CompiledExcludes,
   pathExpr: string,
-  nextParamIdx: number,
+  nextParamIdx: number
 ): { sql: string; params: SqlParam[] } {
-  if (c.empty) return { sql: "TRUE", params: [] };
+  if (c.empty) {
+    return { sql: "TRUE", params: [] };
+  }
   const params: SqlParam[] = [];
   const disjuncts: string[] = [];
   let idx = nextParamIdx;
@@ -439,10 +467,14 @@ export function excludeWhereSql(
  * and symlink target resolution where we cannot defer to SQL.
  */
 export function isExcluded(c: CompiledExcludes, internalPath: string): boolean {
-  if (c.empty) return false;
+  if (c.empty) {
+    return false;
+  }
   const norm = normalizePath(internalPath);
   for (const p of c.rawPatterns) {
-    if (p.test(norm)) return true;
+    if (p.test(norm)) {
+      return true;
+    }
   }
   return false;
 }

@@ -75,10 +75,7 @@ export {
 } from "./types.js";
 export { GrepPatternError } from "./grep-pattern.js";
 export { contentHash } from "./filesystem/internals/hashes.js";
-export {
-  createUnifiedDiff,
-  type UnifiedDiffOptions,
-} from "./text-diff.js";
+export { createUnifiedDiff, type UnifiedDiffOptions } from "./text-diff.js";
 export {
   mergeText,
   textMergeResolver,

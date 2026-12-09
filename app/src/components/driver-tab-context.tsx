@@ -2,10 +2,10 @@
 
 import { createContext, useContext, useState, useCallback } from "react";
 
-type DriverTabContextValue = {
+interface DriverTabContextValue {
   activeLabel: string;
   setActiveLabel: (label: string) => void;
-};
+}
 
 const DriverTabContext = createContext<DriverTabContextValue | null>(null);
 

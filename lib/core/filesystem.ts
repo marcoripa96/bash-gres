@@ -1,3 +1,11 @@
+import { compileGrepPattern, GrepPatternError } from "./grep-pattern.js";
+import {
+  grepQuery,
+  GREP_PARALLEL_SETTINGS,
+  GREP_PROBE_FUNCTION,
+  type GrepLineRow,
+  type GrepMode,
+} from "./grep.js";
 import type {
   SqlClient,
   FsStat,
@@ -21,16 +29,9 @@ import type {
   GrepMatch,
   GrepCount,
   GrepFilesOptions,
+  SqlParam,
 } from "./types.js";
 import { FsError, SqlError } from "./types.js";
-import { compileGrepPattern, GrepPatternError } from "./grep-pattern.js";
-import {
-  grepQuery,
-  GREP_PARALLEL_SETTINGS,
-  GREP_PROBE_FUNCTION,
-  type GrepLineRow,
-  type GrepMode,
-} from "./grep.js";
 
 const GREP_DEFAULT_LIMIT = 1000;
 const GREP_MAX_LIMIT = 100_000;
@@ -48,14 +49,14 @@ const grepAccessCache = new WeakMap<
 
 function grepAccess(
   key: SqlClient,
-  tx: SqlClient,
+  tx: SqlClient
 ): Promise<{ probeFunction: boolean; rls: boolean }> {
   let access = grepAccessCache.get(key);
   if (!access) {
     access = tx
       .query<{ fn: boolean; rls: boolean }>(
         `SELECT to_regprocedure('${GREP_PROBE_FUNCTION}(text,text,integer)') IS NOT NULL AS fn,
-                row_security_active('fs_blobs') AS rls`,
+                row_security_active('fs_blobs') AS rls`
       )
       .then((r) => ({ probeFunction: r.rows[0]!.fn, rls: r.rows[0]!.rls }));
     grepAccessCache.set(key, access);
@@ -75,29 +76,18 @@ function clampGrepCount(value: number | undefined, fallback: number): number {
   return Math.min(Math.max(1, Math.floor(value)), GREP_MAX_LIMIT);
 }
 import { chunkMarkdown } from "./chunking.js";
-import {
-  pathToLtree,
-  ltreeToPath,
-  ltreeFileName,
-  isDevNull,
-  normalizePath,
-  parentPath,
-  fileName,
-} from "./path-encoding.js";
-import {
-  chunkTextSearch,
-  chunkSemanticSearch,
-  chunkHybridSearch,
-  validateEmbedding,
-  visibleEntriesSql,
-  type ChunkSearchOpts,
-} from "./search.js";
 import { FsWriteOpsBase } from "./filesystem/base/write-ops.js";
 import {
   VERSION_LOCKED_CTE,
   type BumpedRow,
 } from "./filesystem/internals/bump-version.js";
 import { Coalescer } from "./filesystem/internals/coalescer.js";
+import {
+  encodeBasenameForLtree,
+  globToRegex,
+  globLiteralPrefix,
+  analyzeGlobPattern,
+} from "./filesystem/internals/glob.js";
 import {
   checkReadRow,
   fetchReadRows,
@@ -120,12 +110,22 @@ import {
   type FilesystemOpsApi,
 } from "./filesystem/ops/index.js";
 import {
-  encodeBasenameForLtree,
-  globToRegex,
-  globLiteralPrefix,
-  analyzeGlobPattern,
-} from "./filesystem/internals/glob.js";
-import type { SqlParam } from "./types.js";
+  pathToLtree,
+  ltreeToPath,
+  ltreeFileName,
+  isDevNull,
+  normalizePath,
+  parentPath,
+  fileName,
+} from "./path-encoding.js";
+import {
+  chunkTextSearch,
+  chunkSemanticSearch,
+  chunkHybridSearch,
+  validateEmbedding,
+  visibleEntriesSql,
+  type ChunkSearchOpts,
+} from "./search.js";
 
 /**
  * just-bash discards `2>/dev/null` itself but sends `> /dev/null`,
@@ -142,7 +142,7 @@ const DEV_NULL_STAT: Readonly<FsStat> = {
   isFile: false,
   isDirectory: false,
   isSymbolicLink: false,
-  mode: 0o20666, // S_IFCHR | rw-rw-rw-
+  mode: 0o2_0666, // S_IFCHR | rw-rw-rw-
   size: 0,
   mtime: new Date(0),
 };
@@ -229,9 +229,14 @@ export class PgFileSystem extends FsWriteOpsBase {
         self.overwriteFile(tx, versionId, internalPath, blob, mode),
       writeNewFile: (tx, versionId, internalPath, content) =>
         self.internalWriteFile(tx, versionId, internalPath, content),
-      createVersionedFilesystem: (internalPath, version, versionRootId, versionId) => {
+      createVersionedFilesystem: (
+        internalPath,
+        version,
+        versionRootId,
+        versionId
+      ) => {
         const Ctor = self.constructor as new (
-          opts: PgFileSystemOptions,
+          opts: PgFileSystemOptions
         ) => this;
         const scoped = new Ctor({
           ...self.baseOptions,
@@ -262,7 +267,7 @@ export class PgFileSystem extends FsWriteOpsBase {
       },
       createForkedFilesystem: (newVersion) => {
         const Ctor = self.constructor as new (
-          opts: PgFileSystemOptions,
+          opts: PgFileSystemOptions
         ) => this;
         const child = new Ctor({
           ...self.baseOptions,
@@ -289,7 +294,9 @@ export class PgFileSystem extends FsWriteOpsBase {
   }
 
   async init(): Promise<void> {
-    if (await this.isAlreadyInitialized()) return;
+    if (await this.isAlreadyInitialized()) {
+      return;
+    }
     // Resolve again rather than trust ids cached before the workspace may
     // have been dropped: init() on a dropped workspace recreates it.
     this.forgetCachedVersion();
@@ -309,7 +316,7 @@ export class PgFileSystem extends FsWriteOpsBase {
            RETURNING 1
          )
          SELECT 1 FROM ins`,
-        [this.workspaceId, versionId, rootLtree, 0o755],
+        [this.workspaceId, versionId, rootLtree, 0o755]
       );
       if (this.cachedNodeCount !== null && rootInsert.rows.length > 0) {
         this.cachedNodeCount++;
@@ -358,11 +365,13 @@ export class PgFileSystem extends FsWriteOpsBase {
               AND e.path = $2::ltree
             WHERE r.workspace_id = $1 AND r.path = $2::ltree
             LIMIT 1`,
-          [this.workspaceId, rootLtree, this.versionLabel],
-        ),
+          [this.workspaceId, rootLtree, this.versionLabel]
+        )
       );
       const row = r.rows[0];
-      if (!row) return false;
+      if (!row) {
+        return false;
+      }
       this.cachedVersionRootId = Number(row.root_id);
       this.cachedVersionId = Number(row.version_id);
       return true;
@@ -370,7 +379,6 @@ export class PgFileSystem extends FsWriteOpsBase {
       return false;
     }
   }
-
 
   async dispose(): Promise<void> {
     await this.withWorkspace(async (tx) => {
@@ -384,9 +392,11 @@ export class PgFileSystem extends FsWriteOpsBase {
 
   async readFile(
     path: string,
-    _options?: { encoding?: string | null } | string,
+    _options?: { encoding?: string | null } | string
   ): Promise<string> {
-    if (isDevNull(path)) return "";
+    if (isDevNull(path)) {
+      return "";
+    }
     const internal = this.guardRead(path);
     if (this.isHiddenFromReads(internal)) {
       throw new FsError("ENOENT", "no such file or directory", path);
@@ -411,7 +421,7 @@ export class PgFileSystem extends FsWriteOpsBase {
     tx: SqlClient,
     internal: string,
     userPath: string,
-    maxDepth: number = this.maxSymlinkDepth,
+    maxDepth: number = this.maxSymlinkDepth
   ): Promise<string> {
     if (this.isHiddenFromReads(internal)) {
       throw new FsError("ENOENT", "no such file or directory", userPath);
@@ -429,16 +439,20 @@ export class PgFileSystem extends FsWriteOpsBase {
     internal: string,
     userPath: string,
     maxDepth: number,
-    tx?: SqlClient,
+    tx?: SqlClient
   ): Promise<string> {
     const step = checkReadRow(row, userPath, this.maxReadSize);
-    if ("file" in step) return rowText(step.file);
-    if (maxDepth <= 0) throw symlinkLoopError(userPath);
+    if ("file" in step) {
+      return rowText(step.file);
+    }
+    if (maxDepth <= 0) {
+      throw symlinkLoopError(userPath);
+    }
     const target = this.resolveLinkTargetPath(internal, step.follow);
     return tx
       ? this.internalReadFile(tx, target, userPath, maxDepth - 1)
       : this.withReadOnlyWorkspace((t) =>
-          this.internalReadFile(t, target, userPath, maxDepth - 1),
+          this.internalReadFile(t, target, userPath, maxDepth - 1)
         );
   }
 
@@ -449,7 +463,7 @@ export class PgFileSystem extends FsWriteOpsBase {
    */
   private async fetchReadRows(
     tx: SqlClient,
-    internals: string[],
+    internals: string[]
   ): Promise<Map<string, FileReadRow>> {
     const versionId = await this.getCurrentVersionId(tx);
     return fetchReadRows(tx, this.workspaceId, versionId, internals, {
@@ -460,7 +474,7 @@ export class PgFileSystem extends FsWriteOpsBase {
 
   private async fetchReadRow(
     tx: SqlClient,
-    internal: string,
+    internal: string
   ): Promise<FileReadRow | null> {
     const versionId = await this.getCurrentVersionId(tx);
     const lt = pathToLtree(internal, this.workspaceId);
@@ -493,19 +507,19 @@ export class PgFileSystem extends FsWriteOpsBase {
        FROM picked
        LEFT JOIN fs_blobs b
          ON b.workspace_id = $1 AND b.hash = picked.blob_hash`,
-      [this.workspaceId, lt, versionId],
+      [this.workspaceId, lt, versionId]
     );
     return r.rows[0] ?? null;
   }
 
   async readFileRange(
     path: string,
-    options?: ReadFileRangeOptions,
+    options?: ReadFileRangeOptions
   ): Promise<string> {
     const internal = this.guardRead(path);
-    return this.withReadOnlyWorkspace(async (tx) => {
-      return this.internalReadFileRange(tx, internal, path, options);
-    });
+    return this.withReadOnlyWorkspace(async (tx) =>
+      this.internalReadFileRange(tx, internal, path, options)
+    );
   }
 
   private async internalReadFileRange(
@@ -513,7 +527,7 @@ export class PgFileSystem extends FsWriteOpsBase {
     internal: string,
     userPath: string,
     options?: ReadFileRangeOptions,
-    maxDepth: number = this.maxSymlinkDepth,
+    maxDepth: number = this.maxSymlinkDepth
   ): Promise<string> {
     if (this.isHiddenFromReads(internal)) {
       throw new FsError("ENOENT", "no such file or directory", userPath);
@@ -525,12 +539,16 @@ export class PgFileSystem extends FsWriteOpsBase {
     const sqlLimit = options?.limit;
     const hasLimit = sqlLimit !== undefined;
     // $1 workspace_id, $2 path, $3 versionId, $4 offset, [$5 limit]
-    const textExpr = hasLimit ? `substr(b.content, $4, $5)` : `substr(b.content, $4)`;
+    const textExpr = hasLimit
+      ? `substr(b.content, $4, $5)`
+      : `substr(b.content, $4)`;
     const binaryExpr = hasLimit
       ? `substring(b.binary_data FROM $4 FOR $5)`
       : `substring(b.binary_data FROM $4)`;
     const params: SqlParam[] = [this.workspaceId, lt, versionId, sqlOffset];
-    if (hasLimit) params.push(sqlLimit);
+    if (hasLimit) {
+      params.push(sqlLimit);
+    }
     // Same fused path-anchored CTE as readFile, but the blob join projects a
     // computed slice instead of the whole content.
     const r = await tx.query<{
@@ -562,7 +580,7 @@ export class PgFileSystem extends FsWriteOpsBase {
        FROM picked
        LEFT JOIN fs_blobs b
          ON b.workspace_id = $1 AND b.hash = picked.blob_hash`,
-      params,
+      params
     );
 
     const row = r.rows[0];
@@ -571,52 +589,64 @@ export class PgFileSystem extends FsWriteOpsBase {
     }
     if (row.node_type === "symlink" && row.symlink_target) {
       if (maxDepth <= 0) {
-        throw new FsError("ELOOP", "too many levels of symbolic links", userPath);
+        throw new FsError(
+          "ELOOP",
+          "too many levels of symbolic links",
+          userPath
+        );
       }
       return this.internalReadFileRange(
         tx,
         this.resolveLinkTargetPath(internal, row.symlink_target),
         userPath,
         options,
-        maxDepth - 1,
+        maxDepth - 1
       );
     }
     if (row.node_type === "directory") {
       throw new FsError(
         "EISDIR",
         "illegal operation on a directory, read",
-        userPath,
+        userPath
       );
     }
 
-    if (!row.blob_hash) return "";
-    if (row.chunk_text !== null) return row.chunk_text;
-    if (row.chunk_binary !== null) return new TextDecoder().decode(row.chunk_binary);
+    if (!row.blob_hash) {
+      return "";
+    }
+    if (row.chunk_text !== null) {
+      return row.chunk_text;
+    }
+    if (row.chunk_binary !== null) {
+      return new TextDecoder().decode(row.chunk_binary);
+    }
     return "";
   }
 
   async readFileLines(
     path: string,
-    options?: ReadFileLinesOptions,
+    options?: ReadFileLinesOptions
   ): Promise<ReadFileLinesResult> {
     const internal = this.guardRead(path);
     const start = options?.offset ?? 1;
-    if (start < 1)
+    if (start < 1) {
       throw new FsError(
         "EINVAL",
         `readFileLines: offset must be >= 1 (got ${start})`,
-        path,
+        path
       );
+    }
     const limit = options?.limit;
-    if (limit !== undefined && limit < 1)
+    if (limit !== undefined && limit < 1) {
       throw new FsError(
         "EINVAL",
         `readFileLines: limit must be >= 1 (got ${limit})`,
-        path,
+        path
       );
-    return this.withReadOnlyWorkspace(async (tx) => {
-      return this.internalReadFileLines(tx, internal, path, start, limit);
-    });
+    }
+    return this.withReadOnlyWorkspace(async (tx) =>
+      this.internalReadFileLines(tx, internal, path, start, limit)
+    );
   }
 
   private async internalReadFileLines(
@@ -625,7 +655,7 @@ export class PgFileSystem extends FsWriteOpsBase {
     userPath: string,
     start: number,
     limit: number | undefined,
-    maxDepth: number = this.maxSymlinkDepth,
+    maxDepth: number = this.maxSymlinkDepth
   ): Promise<ReadFileLinesResult> {
     if (this.isHiddenFromReads(internal)) {
       throw new FsError("ENOENT", "no such file or directory", userPath);
@@ -633,11 +663,13 @@ export class PgFileSystem extends FsWriteOpsBase {
 
     const versionId = await this.getCurrentVersionId(tx);
     const lt = pathToLtree(internal, this.workspaceId);
-    const end = limit !== undefined ? start + limit - 1 : null;
+    const end = limit === undefined ? null : start + limit - 1;
     // $1 workspace_id, $2 path, $3 versionId, $4 start, [$5 end]
-    const sliceExpr = end !== null ? "lines[$4:$5]" : "lines[$4:]";
+    const sliceExpr = end === null ? "lines[$4:]" : "lines[$4:$5]";
     const params: SqlParam[] = [this.workspaceId, lt, versionId, start];
-    if (end !== null) params.push(end);
+    if (end !== null) {
+      params.push(end);
+    }
 
     const r = await tx.query<{
       node_type: string;
@@ -691,7 +723,7 @@ export class PgFileSystem extends FsWriteOpsBase {
               is_binary
        FROM picked
        LEFT JOIN parts ON true`,
-      params,
+      params
     );
 
     const row = r.rows[0];
@@ -700,7 +732,11 @@ export class PgFileSystem extends FsWriteOpsBase {
     }
     if (row.node_type === "symlink" && row.symlink_target) {
       if (maxDepth <= 0) {
-        throw new FsError("ELOOP", "too many levels of symbolic links", userPath);
+        throw new FsError(
+          "ELOOP",
+          "too many levels of symbolic links",
+          userPath
+        );
       }
       return this.internalReadFileLines(
         tx,
@@ -708,22 +744,24 @@ export class PgFileSystem extends FsWriteOpsBase {
         userPath,
         start,
         limit,
-        maxDepth - 1,
+        maxDepth - 1
       );
     }
     if (row.node_type === "directory") {
       throw new FsError(
         "EISDIR",
         "illegal operation on a directory, read",
-        userPath,
+        userPath
       );
     }
-    if (!row.blob_hash) return { content: "", total: 0 };
+    if (!row.blob_hash) {
+      return { content: "", total: 0 };
+    }
     if (row.is_binary) {
       throw new FsError(
         "EINVAL",
         "readFileLines is text-only; use readFileRange for binary files",
-        userPath,
+        userPath
       );
     }
     return { content: row.chunk ?? "", total: row.total ?? 0 };
@@ -738,16 +776,16 @@ export class PgFileSystem extends FsWriteOpsBase {
    */
   async readFileChunks(path: string): Promise<BlobChunk[]> {
     const internal = this.guardRead(path);
-    return this.withReadOnlyWorkspace(async (tx) => {
-      return this.internalReadFileChunks(tx, internal, path);
-    });
+    return this.withReadOnlyWorkspace(async (tx) =>
+      this.internalReadFileChunks(tx, internal, path)
+    );
   }
 
   private async internalReadFileChunks(
     tx: SqlClient,
     internal: string,
     userPath: string,
-    maxDepth: number = this.maxSymlinkDepth,
+    maxDepth: number = this.maxSymlinkDepth
   ): Promise<BlobChunk[]> {
     if (this.isHiddenFromReads(internal)) {
       throw new FsError("ENOENT", "no such file or directory", userPath);
@@ -761,24 +799,26 @@ export class PgFileSystem extends FsWriteOpsBase {
         throw new FsError(
           "ELOOP",
           "too many levels of symbolic links",
-          userPath,
+          userPath
         );
       }
       return this.internalReadFileChunks(
         tx,
         this.resolveLinkTargetPath(internal, entry.symlink_target),
         userPath,
-        maxDepth - 1,
+        maxDepth - 1
       );
     }
     if (entry.node_type === "directory") {
       throw new FsError(
         "EISDIR",
         "illegal operation on a directory, read",
-        userPath,
+        userPath
       );
     }
-    if (!entry.blob_hash) return [];
+    if (!entry.blob_hash) {
+      return [];
+    }
     let rows = chunks;
     if (rows === null) {
       try {
@@ -787,11 +827,11 @@ export class PgFileSystem extends FsWriteOpsBase {
            FROM fs_blob_chunks
            WHERE workspace_id = $1 AND blob_hash = $2
            ORDER BY chunk_index`,
-          [this.workspaceId, entry.blob_hash],
+          [this.workspaceId, entry.blob_hash]
         );
         rows = r.rows;
-      } catch (e) {
-        this.rethrowMissingChunkTable(e);
+      } catch (error) {
+        this.rethrowMissingChunkTable(error);
       }
     }
     return rows.map((row) => ({
@@ -812,7 +852,7 @@ export class PgFileSystem extends FsWriteOpsBase {
    */
   private async fetchEntryWithChunks(
     tx: SqlClient,
-    internal: string,
+    internal: string
   ): Promise<{
     entry: Pick<EntryRow, "node_type" | "symlink_target" | "blob_hash"> | null;
     chunks: ChunkRow[] | null;
@@ -848,17 +888,17 @@ export class PgFileSystem extends FsWriteOpsBase {
           AND c.blob_hash = p.blob_hash
           AND p.node_type = 'file'
          ORDER BY c.chunk_index`,
-        [this.workspaceId, pathToLtree(internal, this.workspaceId), versionId],
+        [this.workspaceId, pathToLtree(internal, this.workspaceId), versionId]
       );
-    } catch (e) {
+    } catch (error) {
       if (
-        e instanceof SqlError &&
-        e.code === "42P01" &&
-        /fs_blob_chunks/.test(e.message)
+        error instanceof SqlError &&
+        error.code === "42P01" &&
+        /fs_blob_chunks/.test(error.message)
       ) {
         return { entry: await this.resolveEntry(tx, internal), chunks: null };
       }
-      throw e;
+      throw error;
     }
     const first = r.rows[0];
     if (!first || first.node_type === "tombstone") {
@@ -866,7 +906,9 @@ export class PgFileSystem extends FsWriteOpsBase {
     }
     const chunks: ChunkRow[] = [];
     for (const row of r.rows) {
-      if (row.chunk_index === null) continue;
+      if (row.chunk_index === null) {
+        continue;
+      }
       chunks.push({
         chunk_index: row.chunk_index,
         start_line: row.start_line!,
@@ -890,7 +932,7 @@ export class PgFileSystem extends FsWriteOpsBase {
   async backfillChunks(): Promise<BackfillChunksResult> {
     if (!this.chunking) {
       throw new Error(
-        "backfillChunks requires the `chunking` option to be enabled",
+        "backfillChunks requires the `chunking` option to be enabled"
       );
     }
     if (!this.permissions.write) {
@@ -898,7 +940,10 @@ export class PgFileSystem extends FsWriteOpsBase {
     }
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
-      const scopeLtree = pathToLtree(this.toInternalPath("/"), this.workspaceId);
+      const scopeLtree = pathToLtree(
+        this.toInternalPath("/"),
+        this.workspaceId
+      );
       const vis = visibleEntriesSql(this.excludes, this.mounts, 4);
       let r;
       try {
@@ -919,10 +964,10 @@ export class PgFileSystem extends FsWriteOpsBase {
                SELECT 1 FROM fs_blob_chunks c
                WHERE c.workspace_id = $1 AND c.blob_hash = b.hash
              )`,
-          [this.workspaceId, versionId, scopeLtree, ...vis.params],
+          [this.workspaceId, versionId, scopeLtree, ...vis.params]
         );
-      } catch (e) {
-        this.rethrowMissingChunkTable(e);
+      } catch (error) {
+        this.rethrowMissingChunkTable(error);
       }
       let chunks = 0;
       for (const row of r.rows) {
@@ -951,7 +996,7 @@ export class PgFileSystem extends FsWriteOpsBase {
     const embedBatch = this.embed;
     if (!embedBatch) {
       throw new Error(
-        "indexChunkEmbeddings requires the `embed` option (batch embedder)",
+        "indexChunkEmbeddings requires the `embed` option (batch embedder)"
       );
     }
     if (!this.permissions.write) {
@@ -963,9 +1008,17 @@ export class PgFileSystem extends FsWriteOpsBase {
     // use ON CONFLICT DO NOTHING, so concurrent passes are safe.
     const { total, misses } = await this.withReadOnlyWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
-      const scopeLtree = pathToLtree(this.toInternalPath("/"), this.workspaceId);
+      const scopeLtree = pathToLtree(
+        this.toInternalPath("/"),
+        this.workspaceId
+      );
       const vis = visibleEntriesSql(this.excludes, this.mounts, 4);
-      const visParams = [this.workspaceId, versionId, scopeLtree, ...vis.params];
+      const visParams = [
+        this.workspaceId,
+        versionId,
+        scopeLtree,
+        ...vis.params,
+      ];
       try {
         const totalRow = await tx.query<{ count: number | string }>(
           `WITH visible AS (
@@ -978,7 +1031,7 @@ export class PgFileSystem extends FsWriteOpsBase {
                SELECT 1 FROM visible v
                WHERE v.node_type = 'file' AND v.blob_hash = c.blob_hash
              )`,
-          visParams,
+          visParams
         );
         const missRows = await tx.query<{
           content_hash: Uint8Array;
@@ -999,14 +1052,14 @@ export class PgFileSystem extends FsWriteOpsBase {
                WHERE emb.workspace_id = $1 AND emb.content_hash = c.content_hash
              )
            ORDER BY c.content_hash`,
-          visParams,
+          visParams
         );
         return {
           total: Number(totalRow.rows[0]?.count ?? 0),
           misses: missRows.rows,
         };
-      } catch (e) {
-        this.rethrowMissingEmbeddingTable(e);
+      } catch (error) {
+        this.rethrowMissingEmbeddingTable(error);
       }
     });
 
@@ -1017,7 +1070,7 @@ export class PgFileSystem extends FsWriteOpsBase {
       const vectors = await embedBatch(batch.map((m) => m.content));
       if (!Array.isArray(vectors) || vectors.length !== batch.length) {
         throw new Error(
-          `embed returned ${Array.isArray(vectors) ? vectors.length : "no"} vectors for ${batch.length} texts`,
+          `embed returned ${Array.isArray(vectors) ? vectors.length : "no"} vectors for ${batch.length} texts`
         );
       }
       for (const vector of vectors) {
@@ -1035,10 +1088,10 @@ export class PgFileSystem extends FsWriteOpsBase {
             `INSERT INTO fs_chunk_embeddings (workspace_id, content_hash, embedding)
              VALUES ${tuples.join(", ")}
              ON CONFLICT (workspace_id, content_hash) DO NOTHING`,
-            params,
+            params
           );
-        } catch (e) {
-          this.rethrowMissingEmbeddingTable(e);
+        } catch (error) {
+          this.rethrowMissingEmbeddingTable(error);
         }
       });
       embedded += batch.length;
@@ -1059,25 +1112,27 @@ export class PgFileSystem extends FsWriteOpsBase {
       throw new Error(
         "the fs_chunk_embeddings table does not exist in this database — " +
           "re-run setup() (idempotent) with enableVectorSearch: true and " +
-          "embeddingDimensions to migrate it in",
+          "embeddingDimensions to migrate it in"
       );
     }
     throw e;
   }
 
   async readFileBuffer(path: string): Promise<Uint8Array> {
-    if (isDevNull(path)) return new Uint8Array(0);
+    if (isDevNull(path)) {
+      return new Uint8Array(0);
+    }
     const internal = this.guardRead(path);
-    return this.withReadOnlyWorkspace(async (tx) => {
-      return this.internalReadFileBuffer(tx, internal, path);
-    });
+    return this.withReadOnlyWorkspace(async (tx) =>
+      this.internalReadFileBuffer(tx, internal, path)
+    );
   }
 
   private async internalReadFileBuffer(
     tx: SqlClient,
     internal: string,
     userPath: string,
-    maxDepth: number = this.maxSymlinkDepth,
+    maxDepth: number = this.maxSymlinkDepth
   ): Promise<Uint8Array> {
     if (this.isHiddenFromReads(internal)) {
       throw new FsError("ENOENT", "no such file or directory", userPath);
@@ -1085,29 +1140,37 @@ export class PgFileSystem extends FsWriteOpsBase {
 
     const row = await this.fetchReadRow(tx, internal);
     const step = checkReadRow(row, userPath, undefined);
-    if ("file" in step) return rowBytes(step.file);
-    if (maxDepth <= 0) throw symlinkLoopError(userPath);
+    if ("file" in step) {
+      return rowBytes(step.file);
+    }
+    if (maxDepth <= 0) {
+      throw symlinkLoopError(userPath);
+    }
     return this.internalReadFileBuffer(
       tx,
       this.resolveLinkTargetPath(internal, step.follow),
       userPath,
-      maxDepth - 1,
+      maxDepth - 1
     );
   }
 
   async writeFile(
     path: string,
     content: string | Uint8Array,
-    _options?: { encoding?: string } | string,
+    _options?: { encoding?: string } | string
   ): Promise<void> {
-    if (isDevNull(path)) return;
+    if (isDevNull(path)) {
+      return;
+    }
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "open", path);
 
     const fastOutcome = await this.tryFastWriteFile(internal, content);
     let parentKnownMissing = false;
     if (fastOutcome) {
-      if (fastOutcome.status === "ok") return;
+      if (fastOutcome.status === "ok") {
+        return;
+      }
       if (fastOutcome.status === "enoent" && parentPath(internal) !== "/") {
         // Missing-parent recovery needs multiple statements, so keep it on the
         // existing transactional path.
@@ -1120,11 +1183,11 @@ export class PgFileSystem extends FsWriteOpsBase {
         throw new FsError(
           "EISDIR",
           "illegal operation on a directory, open",
-          path,
+          path
         );
       } else {
         throw new Error(
-          `writeFile: unexpected fast-path status '${fastOutcome.status}'`,
+          `writeFile: unexpected fast-path status '${fastOutcome.status}'`
         );
       }
     }
@@ -1141,7 +1204,7 @@ export class PgFileSystem extends FsWriteOpsBase {
         versionId,
         internal,
         content,
-        parentKnownMissing,
+        parentKnownMissing
       );
     });
   }
@@ -1149,9 +1212,11 @@ export class PgFileSystem extends FsWriteOpsBase {
   async appendFile(
     path: string,
     content: string | Uint8Array,
-    _options?: { encoding?: string } | string,
+    _options?: { encoding?: string } | string
   ): Promise<void> {
-    if (isDevNull(path)) return;
+    if (isDevNull(path)) {
+      return;
+    }
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "open", path);
     return this.withWorkspace(async (tx) => {
@@ -1168,12 +1233,13 @@ export class PgFileSystem extends FsWriteOpsBase {
         await this.internalWriteFile(tx, versionId, internal, content);
         return;
       }
-      if (existing.node_type === "directory")
+      if (existing.node_type === "directory") {
         throw new FsError(
           "EISDIR",
           "illegal operation on a directory, append",
-          path,
+          path
         );
+      }
 
       const appendSize =
         typeof content === "string"
@@ -1184,7 +1250,7 @@ export class PgFileSystem extends FsWriteOpsBase {
         throw new Error(
           `File too large: ${
             Number(existing.size_bytes) + appendSize
-          } bytes exceeds maximum of ${this.maxFileSize} bytes`,
+          } bytes exceeds maximum of ${this.maxFileSize} bytes`
         );
       }
 
@@ -1194,15 +1260,18 @@ export class PgFileSystem extends FsWriteOpsBase {
       const existingText = blob?.content ?? null;
       const existingBytes =
         blob?.binary_data ??
-        (existingText !== null ? new TextEncoder().encode(existingText) : null);
+        (existingText === null ? null : new TextEncoder().encode(existingText));
 
-      if (existingBytes !== null && (typeof content !== "string" || existingText === null)) {
+      if (
+        existingBytes !== null &&
+        (typeof content !== "string" || existingText === null)
+      ) {
         const appendBytes =
           typeof content === "string"
             ? new TextEncoder().encode(content)
             : content;
         const merged = new Uint8Array(
-          existingBytes.byteLength + appendBytes.byteLength,
+          existingBytes.byteLength + appendBytes.byteLength
         );
         merged.set(new Uint8Array(existingBytes), 0);
         merged.set(new Uint8Array(appendBytes), existingBytes.byteLength);
@@ -1220,19 +1289,23 @@ export class PgFileSystem extends FsWriteOpsBase {
   // concurrent calls share one query (see FsVisibilityBase.lookupEntry).
 
   async exists(path: string): Promise<boolean> {
-    if (isDevNull(path)) return true;
+    if (isDevNull(path)) {
+      return true;
+    }
     const internal = this.guardRead(path);
     return (await this.lookupEntry(internal)) !== null;
   }
 
   async stat(path: string): Promise<FsStat> {
-    if (isDevNull(path)) return { ...DEV_NULL_STAT };
+    if (isDevNull(path)) {
+      return { ...DEV_NULL_STAT };
+    }
     const internal = this.guardRead(path);
     const first = await this.lookupEntry(internal);
     const node = await this.followSymlinkFrom(
       internal,
       first,
-      this.maxSymlinkDepth,
+      this.maxSymlinkDepth
     );
     return {
       ...this.statFromEntry(node),
@@ -1241,11 +1314,14 @@ export class PgFileSystem extends FsWriteOpsBase {
   }
 
   async lstat(path: string): Promise<FsStat> {
-    if (isDevNull(path)) return { ...DEV_NULL_STAT };
+    if (isDevNull(path)) {
+      return { ...DEV_NULL_STAT };
+    }
     const internal = this.guardRead(path);
     const node = await this.lookupEntry(internal);
-    if (!node)
+    if (!node) {
       throw new FsError("ENOENT", "no such file or directory, lstat", path);
+    }
     return this.statFromEntry(node);
   }
 
@@ -1260,22 +1336,24 @@ export class PgFileSystem extends FsWriteOpsBase {
   private async internalRealpath(
     tx: SqlClient,
     path: string,
-    maxDepth: number = this.maxSymlinkDepth,
+    maxDepth: number = this.maxSymlinkDepth
   ): Promise<string> {
     const node = await this.resolveEntry(tx, path);
-    if (!node)
+    if (!node) {
       throw new FsError("ENOENT", "no such file or directory, realpath", path);
+    }
     if (node.node_type === "symlink" && node.symlink_target) {
-      if (maxDepth <= 0)
+      if (maxDepth <= 0) {
         throw new FsError(
           "ELOOP",
           "too many levels of symbolic links, realpath",
-          path,
+          path
         );
+      }
       return this.internalRealpath(
         tx,
         this.resolveLinkTargetPath(path, node.symlink_target),
-        maxDepth - 1,
+        maxDepth - 1
       );
     }
     return ltreeToPath(node.path);
@@ -1348,7 +1426,7 @@ export class PgFileSystem extends FsWriteOpsBase {
         throw new FsError(
           "EINVAL",
           "deleteVersionRoot requires recursive, rm",
-          path,
+          path
         );
       }
       if (
@@ -1358,7 +1436,7 @@ export class PgFileSystem extends FsWriteOpsBase {
         throw new FsError(
           "EINVAL",
           "cannot delete active version root, rm",
-          path,
+          path
         );
       }
 
@@ -1369,11 +1447,15 @@ export class PgFileSystem extends FsWriteOpsBase {
           const removed = await removeVersionRoot(
             this[filesystemOpsContext](),
             tx,
-            internal,
+            internal
           );
-          if (removed || options?.force) return;
+          if (removed || options?.force) {
+            return;
+          }
         }
-        if (options?.force) return;
+        if (options?.force) {
+          return;
+        }
         throw new FsError("ENOENT", "no such file or directory, rm", path);
       }
       if (node.node_type === "directory") {
@@ -1382,19 +1464,19 @@ export class PgFileSystem extends FsWriteOpsBase {
             tx,
             versionId,
             internal,
-            true,
+            true
           );
           if (deleteVersionRoot) {
             const removed = await removeVersionRoot(
               this[filesystemOpsContext](),
               tx,
-              internal,
+              internal
             );
             if (!removed) {
               throw new FsError(
                 "ENOTVERSIONED",
                 "not a versioned directory, rm",
-                path,
+                path
               );
             }
           }
@@ -1415,7 +1497,11 @@ export class PgFileSystem extends FsWriteOpsBase {
     if (isDevNull(dest)) {
       // Like cp(1): the source must exist and can't be a directory.
       if ((await this.stat(src)).isDirectory) {
-        throw new FsError("EISDIR", "illegal operation on a directory, cp", src);
+        throw new FsError(
+          "EISDIR",
+          "illegal operation on a directory, cp",
+          src
+        );
       }
       return;
     }
@@ -1438,23 +1524,26 @@ export class PgFileSystem extends FsWriteOpsBase {
       const srcPath = srcInternal;
       const destPath = destInternal;
 
-      if (destPath.startsWith(srcPath + "/") || destPath === srcPath) {
+      if (destPath.startsWith(`${srcPath}/`) || destPath === srcPath) {
         throw new FsError(
           "EINVAL",
           "cannot move to a subdirectory of itself, mv",
-          src,
+          src
         );
       }
 
       const srcEntry = await this.resolveEntry(tx, srcPath);
-      if (!srcEntry)
+      if (!srcEntry) {
         throw new FsError("ENOENT", "no such file or directory, mv", src);
+      }
 
       const destParent = await this.resolveEntry(tx, parentPath(destPath));
-      if (!destParent)
+      if (!destParent) {
         throw new FsError("ENOENT", "no such file or directory, mv", dest);
-      if (destParent.node_type !== "directory")
+      }
+      if (destParent.node_type !== "directory") {
         throw new FsError("ENOTDIR", "not a directory, mv", dest);
+      }
 
       const destEntry = await this.resolveEntry(tx, destPath);
       if (destEntry) {
@@ -1465,7 +1554,7 @@ export class PgFileSystem extends FsWriteOpsBase {
           throw new FsError(
             "EISDIR",
             "cannot overwrite directory with non-directory, mv",
-            dest,
+            dest
           );
         }
         if (
@@ -1475,7 +1564,7 @@ export class PgFileSystem extends FsWriteOpsBase {
           throw new FsError(
             "ENOTDIR",
             "cannot overwrite non-directory with directory, mv",
-            dest,
+            dest
           );
         }
         if (destEntry.node_type === "directory") {
@@ -1494,13 +1583,13 @@ export class PgFileSystem extends FsWriteOpsBase {
           versionId,
           srcPath,
           destPath,
-          true,
+          true
         );
         await this.writeTombstonesForVisibleSubtree(
           tx,
           versionId,
           srcPath,
-          true,
+          true
         );
       } else {
         // single-file or symlink: insert at dest with same blob_hash/symlink_target
@@ -1512,7 +1601,7 @@ export class PgFileSystem extends FsWriteOpsBase {
           srcEntry.blob_hash,
           Number(srcEntry.size_bytes),
           srcEntry.mode,
-          srcEntry.symlink_target,
+          srcEntry.symlink_target
         );
         await this.writeTombstone(tx, versionId, srcPath);
       }
@@ -1522,7 +1611,7 @@ export class PgFileSystem extends FsWriteOpsBase {
   async chmod(path: string, mode: number): Promise<void> {
     if (!Number.isInteger(mode) || mode < 0 || mode > 0o7777) {
       throw new Error(
-        `Invalid mode: ${mode} (must be integer between 0 and 4095/0o7777)`,
+        `Invalid mode: ${mode} (must be integer between 0 and 4095/0o7777)`
       );
     }
     const internal = this.guardWrite(path);
@@ -1538,7 +1627,7 @@ export class PgFileSystem extends FsWriteOpsBase {
         node.blob_hash,
         Number(node.size_bytes),
         mode,
-        node.symlink_target,
+        node.symlink_target
       );
     });
   }
@@ -1583,7 +1672,7 @@ export class PgFileSystem extends FsWriteOpsBase {
           node.mode,
           Number(node.size_bytes),
           mtime,
-        ],
+        ]
       );
       this.assertBumped(r.rows);
     });
@@ -1600,21 +1689,23 @@ export class PgFileSystem extends FsWriteOpsBase {
     }
     if (target.length > 4096) {
       throw new Error(
-        "Symlink target exceeds maximum length of 4096 characters",
+        "Symlink target exceeds maximum length of 4096 characters"
       );
     }
 
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
       const parent = await this.resolveEntry(tx, parentPath(internal));
-      if (!parent)
+      if (!parent) {
         throw new FsError(
           "ENOENT",
           "no such file or directory, symlink",
-          linkPath,
+          linkPath
         );
-      if (parent.node_type !== "directory")
+      }
+      if (parent.node_type !== "directory") {
         throw new FsError("ENOTDIR", "not a directory, symlink", linkPath);
+      }
 
       const resolvedTarget = this.resolveLinkTargetPath(internal, target);
       this.validatePathDepth(resolvedTarget);
@@ -1629,7 +1720,7 @@ export class PgFileSystem extends FsWriteOpsBase {
         null,
         sizeBytes,
         0o777,
-        target,
+        target
       );
     });
   }
@@ -1641,32 +1732,37 @@ export class PgFileSystem extends FsWriteOpsBase {
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
       const srcEntry = await this.resolveEntry(tx, srcInternal);
-      if (!srcEntry)
+      if (!srcEntry) {
         throw new FsError(
           "ENOENT",
           "no such file or directory, link",
-          existingPath,
+          existingPath
         );
-      if (srcEntry.node_type === "directory")
+      }
+      if (srcEntry.node_type === "directory") {
         throw new FsError(
           "EPERM",
           "operation not permitted, link",
-          existingPath,
+          existingPath
         );
+      }
 
       const parent = await this.resolveEntry(tx, parentPath(destInternal));
-      if (!parent)
+      if (!parent) {
         throw new FsError("ENOENT", "no such file or directory, link", newPath);
-      if (parent.node_type !== "directory")
+      }
+      if (parent.node_type !== "directory") {
         throw new FsError("ENOTDIR", "not a directory, link", newPath);
+      }
 
       const existing = await this.resolveEntry(tx, destInternal);
-      if (existing?.node_type === "directory")
+      if (existing?.node_type === "directory") {
         throw new FsError(
           "EISDIR",
           "illegal operation on a directory, link",
-          newPath,
+          newPath
         );
+      }
       if (!existing) {
         await this.validateNodeCount(tx);
       }
@@ -1680,7 +1776,7 @@ export class PgFileSystem extends FsWriteOpsBase {
         srcEntry.blob_hash,
         Number(srcEntry.size_bytes),
         srcEntry.mode,
-        srcEntry.symlink_target,
+        srcEntry.symlink_target
       );
     });
   }
@@ -1689,17 +1785,19 @@ export class PgFileSystem extends FsWriteOpsBase {
     const internal = this.guardRead(path);
     return this.withReadOnlyWorkspace(async (tx) => {
       const node = await this.resolveEntry(tx, internal);
-      if (!node)
+      if (!node) {
         throw new FsError(
           "ENOENT",
           "no such file or directory, readlink",
-          path,
+          path
         );
-      if (node.node_type !== "symlink")
+      }
+      if (node.node_type !== "symlink") {
         throw new FsError("EINVAL", "invalid argument, readlink", path);
+      }
       if (node.symlink_target === null) {
         throw new Error(
-          `Corrupt symlink node at '${path}': symlink_target is null`,
+          `Corrupt symlink node at '${path}': symlink_target is null`
         );
       }
       return node.symlink_target;
@@ -1709,9 +1807,13 @@ export class PgFileSystem extends FsWriteOpsBase {
   // -- Public API: Utility ----------------------------------------------------
 
   resolvePath(base: string, path: string): string {
-    if (path.startsWith("/")) return normalizePath(path);
-    if (base === "/") return normalizePath("/" + path);
-    return normalizePath(base + "/" + path);
+    if (path.startsWith("/")) {
+      return normalizePath(path);
+    }
+    if (base === "/") {
+      return normalizePath("/" + path);
+    }
+    return normalizePath(`${base}/${path}`);
   }
 
   getAllPaths(): string[] {
@@ -1742,10 +1844,10 @@ export class PgFileSystem extends FsWriteOpsBase {
    */
   async textSearch(
     query: string,
-    opts?: SearchOptions,
+    opts?: SearchOptions
   ): Promise<ChunkSearchResult[]> {
     return this.runChunkSearch(opts, (tx, versionId, searchOpts) =>
-      chunkTextSearch(tx, this.workspaceId, versionId, query, searchOpts),
+      chunkTextSearch(tx, this.workspaceId, versionId, query, searchOpts)
     );
   }
 
@@ -1758,11 +1860,17 @@ export class PgFileSystem extends FsWriteOpsBase {
    */
   async semanticSearch(
     query: string,
-    opts?: SearchOptions,
+    opts?: SearchOptions
   ): Promise<ChunkSearchResult[]> {
     const embedding = await this.embedOne(query);
     return this.runChunkSearch(opts, (tx, versionId, searchOpts) =>
-      chunkSemanticSearch(tx, this.workspaceId, versionId, embedding, searchOpts),
+      chunkSemanticSearch(
+        tx,
+        this.workspaceId,
+        versionId,
+        embedding,
+        searchOpts
+      )
     );
   }
 
@@ -1774,11 +1882,18 @@ export class PgFileSystem extends FsWriteOpsBase {
    */
   async hybridSearch(
     query: string,
-    opts?: SearchOptions,
+    opts?: SearchOptions
   ): Promise<ChunkSearchResult[]> {
     const embedding = await this.embedOne(query);
     return this.runChunkSearch(opts, (tx, versionId, searchOpts) =>
-      chunkHybridSearch(tx, this.workspaceId, versionId, query, embedding, searchOpts),
+      chunkHybridSearch(
+        tx,
+        this.workspaceId,
+        versionId,
+        query,
+        embedding,
+        searchOpts
+      )
     );
   }
 
@@ -1788,8 +1903,8 @@ export class PgFileSystem extends FsWriteOpsBase {
     run: (
       tx: SqlClient,
       versionId: number,
-      searchOpts: ChunkSearchOpts,
-    ) => Promise<ChunkSearchResult[]>,
+      searchOpts: ChunkSearchOpts
+    ) => Promise<ChunkSearchResult[]>
   ): Promise<ChunkSearchResult[]> {
     const scopePath = opts?.path ? normalizePath(opts.path) : "/";
     this.guardRead(scopePath);
@@ -1804,15 +1919,15 @@ export class PgFileSystem extends FsWriteOpsBase {
           excludes: this.excludes,
           mounts: this.mounts,
         });
-      } catch (e) {
+      } catch (error) {
         if (
-          e instanceof SqlError &&
-          e.code === "42P01" &&
-          /fs_chunk_embeddings/.test(e.message)
+          error instanceof SqlError &&
+          error.code === "42P01" &&
+          /fs_chunk_embeddings/.test(error.message)
         ) {
-          this.rethrowMissingEmbeddingTable(e);
+          this.rethrowMissingEmbeddingTable(error);
         }
-        this.rethrowMissingChunkTable(e);
+        this.rethrowMissingChunkTable(error);
       }
       return results.map((r) => ({ ...r, path: this.toUserPath(r.path) }));
     });
@@ -1835,15 +1950,20 @@ export class PgFileSystem extends FsWriteOpsBase {
    */
   async grep(
     pattern: string | readonly string[],
-    opts?: GrepLinesOptions,
+    opts?: GrepLinesOptions
   ): Promise<GrepMatch[]> {
-    const rows = (await this.runGrep(pattern, opts, {
-      kind: "lines",
-      before: clampGrepContext(opts?.before),
-      after: clampGrepContext(opts?.after),
-      onlyMatching: opts?.onlyMatching ?? false,
-      byteOffsets: opts?.byteOffsets ?? false,
-    }, clampGrepCount(opts?.limit, GREP_DEFAULT_LIMIT))) as GrepLineRow[];
+    const rows = (await this.runGrep(
+      pattern,
+      opts,
+      {
+        kind: "lines",
+        before: clampGrepContext(opts?.before),
+        after: clampGrepContext(opts?.after),
+        onlyMatching: opts?.onlyMatching ?? false,
+        byteOffsets: opts?.byteOffsets ?? false,
+      },
+      clampGrepCount(opts?.limit, GREP_DEFAULT_LIMIT)
+    )) as GrepLineRow[];
     return rows.map((r) => {
       const match: GrepMatch = {
         path: r.path,
@@ -1851,10 +1971,14 @@ export class PgFileSystem extends FsWriteOpsBase {
         text: r.text,
         context: r.context,
       };
-      if (r.byteOffset !== null) match.byteOffset = r.byteOffset;
+      if (r.byteOffset !== null) {
+        match.byteOffset = r.byteOffset;
+      }
       if (r.parts !== null) {
         match.parts = r.parts.map((p) =>
-          p.byteOffset === null ? { text: p.text } : { text: p.text, byteOffset: p.byteOffset },
+          p.byteOffset === null
+            ? { text: p.text }
+            : { text: p.text, byteOffset: p.byteOffset }
         );
       }
       return match;
@@ -1864,9 +1988,14 @@ export class PgFileSystem extends FsWriteOpsBase {
   /** Selected lines per file (`grep -c`), every text file in scope listed. */
   async grepCount(
     pattern: string | readonly string[],
-    opts?: GrepOptions,
+    opts?: GrepOptions
   ): Promise<GrepCount[]> {
-    return (await this.runGrep(pattern, opts, { kind: "count" }, 0)) as GrepCount[];
+    return (await this.runGrep(
+      pattern,
+      opts,
+      { kind: "count" },
+      0
+    )) as GrepCount[];
   }
 
   /**
@@ -1875,13 +2004,13 @@ export class PgFileSystem extends FsWriteOpsBase {
    */
   async grepFiles(
     pattern: string | readonly string[],
-    opts?: GrepFilesOptions,
+    opts?: GrepFilesOptions
   ): Promise<string[]> {
     return (await this.runGrep(
       pattern,
       opts,
       { kind: "files", withMatch: opts?.withMatch ?? true },
-      0,
+      0
     )) as string[];
   }
 
@@ -1889,7 +2018,7 @@ export class PgFileSystem extends FsWriteOpsBase {
     pattern: string | readonly string[],
     opts: GrepOptions | undefined,
     mode: GrepMode,
-    limit: number,
+    limit: number
   ): Promise<GrepLineRow[] | GrepCount[] | string[]> {
     const compiled = compileGrepPattern(pattern, {
       syntax: opts?.syntax ?? "extended",
@@ -1901,11 +2030,22 @@ export class PgFileSystem extends FsWriteOpsBase {
         ? null
         : Math.max(0, Math.floor(opts.maxPerFile));
     const raw = opts?.path ?? "/";
-    const userPaths = [...new Set((typeof raw === "string" ? [raw] : [...raw]).map(normalizePath))];
-    if (userPaths.length === 0) return [];
-    for (const p of userPaths) this.guardRead(p);
+    const userPaths = [
+      ...new Set(
+        (typeof raw === "string" ? [raw] : [...raw]).map(normalizePath)
+      ),
+    ];
+    if (userPaths.length === 0) {
+      return [];
+    }
+    for (const p of userPaths) {
+      this.guardRead(p);
+    }
     const internal = userPaths.map((p) => this.toInternalPath(p));
-    const run = async (tx: SqlClient, retried: boolean): Promise<GrepLineRow[] | GrepCount[] | string[]> => {
+    const run = async (
+      tx: SqlClient,
+      retried: boolean
+    ): Promise<GrepLineRow[] | GrepCount[] | string[]> => {
       const versionId = await this.getCurrentVersionId(tx);
       const access = await grepAccess(this.client, tx);
       let rows;
@@ -1924,21 +2064,21 @@ export class PgFileSystem extends FsWriteOpsBase {
           // checks row_security_active itself and scans).
           probe: access.rls && access.probeFunction ? "function" : "inline",
         });
-      } catch (e) {
-        if (e instanceof SqlError && e.code === "2201B") {
-          throw new GrepPatternError(e.message);
+      } catch (error) {
+        if (error instanceof SqlError && error.code === "2201B") {
+          throw new GrepPatternError(error.message);
         }
         // The probe function is gone since it was looked up: look again.
-        if (e instanceof SqlError && e.code === "42883" && !retried) {
+        if (error instanceof SqlError && error.code === "42883" && !retried) {
           grepAccessCache.delete(this.client);
           return run(tx, true);
         }
-        throw e;
+        throw error;
       }
       if (mode.kind === "files") {
         return (rows as string[]).map((p) => this.toUserPath(p));
       }
-      return (rows as Array<GrepLineRow | GrepCount>).map((r) => ({
+      return (rows as (GrepLineRow | GrepCount)[]).map((r) => ({
         ...r,
         path: this.toUserPath(r.path),
       })) as GrepLineRow[] | GrepCount[];
@@ -1959,7 +2099,7 @@ export class PgFileSystem extends FsWriteOpsBase {
     const literalPrefix = globLiteralPrefix(pattern);
     const queryScope = literalPrefix
       ? normalizePath(
-          userCwd === "/" ? `/${literalPrefix}` : `${userCwd}/${literalPrefix}`,
+          userCwd === "/" ? `/${literalPrefix}` : `${userCwd}/${literalPrefix}`
         )
       : userCwd;
     const internalScope = this.toInternalPath(queryScope);
@@ -1974,22 +2114,18 @@ export class PgFileSystem extends FsWriteOpsBase {
         `a.descendant_id = $2`,
         queryPlan.exact ? `e.path = $3::ltree` : `e.path <@ $3::ltree`,
       ];
-      const params: SqlParam[] = [
-        this.workspaceId,
-        versionId,
-        scopeLtree,
-      ];
+      const params: SqlParam[] = [this.workspaceId, versionId, scopeLtree];
 
       if (!queryPlan.exact && queryPlan.fixedDepth !== null) {
         where.push(
-          `nlevel(e.path) = nlevel($3::ltree) + ${queryPlan.fixedDepth}`,
+          `nlevel(e.path) = nlevel($3::ltree) + ${queryPlan.fixedDepth}`
         );
       }
 
       if (queryPlan.basename !== null) {
         // basename match: the encoded last label
         where.push(
-          `subltree(e.path, nlevel(e.path) - 1, nlevel(e.path)) = $${params.length + 1}::ltree`,
+          `subltree(e.path, nlevel(e.path) - 1, nlevel(e.path)) = $${params.length + 1}::ltree`
         );
         params.push(encodeBasenameForLtree(queryPlan.basename));
       }

@@ -1,12 +1,23 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { Bash } from "just-bash";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
-import { setup } from "../lib/core/setup.js";
+
+import {
+  createSemgrepCommand,
+  trustedIo,
+} from "../lib/adapters/just-bash/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
-import { createSemgrepCommand } from "../lib/adapters/just-bash/index.js";
-import { trustedIo } from "../lib/adapters/just-bash/index.js";
+import { setup } from "../lib/core/setup.js";
 import { SqlError } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "semgrep-workspace";
@@ -89,7 +100,7 @@ describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
     await resetWorkspace(client, WS);
     await client.query(
       "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
-      [WS],
+      [WS]
     );
   });
 
@@ -97,11 +108,19 @@ describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
     await fs.init();
     await fs.writeFile("/content/about.md", ABOUT);
     await fs.writeFile("/content/pricing.md", PRICING);
-    await fs.writeFile("/docs/notes.md", "# Notes\n\nShipping labels live here.");
+    await fs.writeFile(
+      "/docs/notes.md",
+      "# Notes\n\nShipping labels live here."
+    );
   }
 
   it("BM25-only without an embedder: grep-style, addressable output", async () => {
-    const fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS, chunking: true });
+    const fs = new PgFileSystem({
+      runIo: trustedIo,
+      db: client,
+      workspaceId: WS,
+      chunking: true,
+    });
     await seed(fs);
     const bash = makeBash(fs);
 
@@ -111,7 +130,9 @@ describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
 
     const lines = result.stdout.trimEnd().split("\n");
     expect(lines.length).toBeGreaterThanOrEqual(2);
-    for (const line of lines) expect(line).toMatch(HIT_LINE);
+    for (const line of lines) {
+      expect(line).toMatch(HIT_LINE);
+    }
 
     // The dedicated section wins, breadcrumb + first body line as preview —
     // and the line range hydrates with the session's own tooling.
@@ -122,7 +143,8 @@ describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
   });
 
   it("hybrid with an embedder: a synonym-only query still surfaces the section", async () => {
-    const fs = new PgFileSystem({ runIo: trustedIo, 
+    const fs = new PgFileSystem({
+      runIo: trustedIo,
       db: client,
       workspaceId: WS,
       chunking: true,
@@ -133,7 +155,12 @@ describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
     await fs.indexChunkEmbeddings();
 
     // No token overlap: BM25-only exits 1 empty-handed…
-    const textOnly = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS, chunking: true });
+    const textOnly = new PgFileSystem({
+      runIo: trustedIo,
+      db: client,
+      workspaceId: WS,
+      chunking: true,
+    });
     await textOnly.init();
     const noVector = await makeBash(textOnly).exec('semgrep "delivery"');
     expect(noVector.exitCode).toBe(1);
@@ -150,7 +177,12 @@ describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
   });
 
   it("-k caps the hits, in both '-k N' and '-kN' forms", async () => {
-    const fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS, chunking: true });
+    const fs = new PgFileSystem({
+      runIo: trustedIo,
+      db: client,
+      workspaceId: WS,
+      chunking: true,
+    });
     await seed(fs);
     const bash = makeBash(fs);
 
@@ -163,7 +195,12 @@ describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
   });
 
   it("path argument scopes the search, resolved against the session cwd", async () => {
-    const fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS, chunking: true });
+    const fs = new PgFileSystem({
+      runIo: trustedIo,
+      db: client,
+      workspaceId: WS,
+      chunking: true,
+    });
     await seed(fs);
     const bash = makeBash(fs);
 
@@ -180,7 +217,12 @@ describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
   });
 
   it("no hits: exit 1 and silent, like grep", async () => {
-    const fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS, chunking: true });
+    const fs = new PgFileSystem({
+      runIo: trustedIo,
+      db: client,
+      workspaceId: WS,
+      chunking: true,
+    });
     await seed(fs);
 
     const result = await makeBash(fs).exec('semgrep "zeppelin"');
@@ -190,7 +232,12 @@ describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
   });
 
   it("usage errors: exit 2 with the usage line on stderr", async () => {
-    const fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS, chunking: true });
+    const fs = new PgFileSystem({
+      runIo: trustedIo,
+      db: client,
+      workspaceId: WS,
+      chunking: true,
+    });
     await seed(fs);
     const bash = makeBash(fs);
 
@@ -214,9 +261,15 @@ describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
   });
 
   it("missing chunk table: exit 2 with the migration story", async () => {
-    const seeded = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS, chunking: true });
+    const seeded = new PgFileSystem({
+      runIo: trustedIo,
+      db: client,
+      workspaceId: WS,
+      chunking: true,
+    });
     await seed(seeded); // real init + content via the real client
-    const fs = new PgFileSystem({ runIo: trustedIo, 
+    const fs = new PgFileSystem({
+      runIo: trustedIo,
       db: missingChunkTableClient(client),
       workspaceId: WS,
     });

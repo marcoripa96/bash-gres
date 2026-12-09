@@ -1,8 +1,8 @@
-import type { VersionDiffEntry, VersionDiffOptions } from "../../types.js";
 import { pathToLtree, normalizePath } from "../../path-encoding.js";
+import type { VersionDiffEntry, VersionDiffOptions } from "../../types.js";
+import { diffContentMode } from "../internals/entry-shapes.js";
 import { op } from "./context.js";
 import { fetchDiff } from "./fetch-diff.js";
-import { diffContentMode } from "../internals/entry-shapes.js";
 
 /**
  * Compare this version's visible tree to `other`'s visible tree at the same
@@ -17,11 +17,12 @@ import { diffContentMode } from "../internals/entry-shapes.js";
  * and its descendants. Tombstones in either version present as `null` for
  * that side.
  */
-export const diff = op(async (
-  ctx,
-  other: string,
-  opts?: VersionDiffOptions,
-): Promise<VersionDiffEntry[]> => {
+export const diff = op(
+  async (
+    ctx,
+    other: string,
+    opts?: VersionDiffOptions
+  ): Promise<VersionDiffEntry[]> => {
     if (other.length === 0) {
       throw new Error("diff: other must be a non-empty version label");
     }
@@ -40,8 +41,9 @@ export const diff = op(async (
         theirId,
         scopeLtree,
         null,
-        diffContentMode(opts),
+        diffContentMode(opts)
       );
       return entries;
     });
-  });
+  }
+);

@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeAll, afterEach } from "bun:test";
+
 import postgres from "postgres";
-import { createPostgresClient, PgFileSystem } from "./index.js";
-import { setup } from "../../core/setup.js";
 
 import { TEST_DB_URL } from "../../../tests/test-db.js";
+import { setup } from "../../core/setup.js";
+import { createPostgresClient, PgFileSystem } from "./index.js";
 
 const WORKSPACE_ID = "postgres-adapter-prepare-test";
 
@@ -16,7 +17,7 @@ async function preparedStatements(sql: postgres.Sql): Promise<string[]> {
   // No params: runs over the simple protocol, so it isn't prepared itself.
   // postgres.js prepares its own array-type lookup on connect; skip it.
   const rows = await sql.unsafe<{ statement: string }[]>(
-    "SELECT statement FROM pg_prepared_statements",
+    "SELECT statement FROM pg_prepared_statements"
   );
   return rows
     .map((r) => r.statement)
@@ -95,7 +96,7 @@ describe("postgres.js adapter: prepare option", () => {
     const list = params.map((_, i) => `($${i + 1}::int)`).join(", ");
     const r = await client.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM (VALUES ${list}) AS v(x)`,
-      params,
+      params
     );
     expect(r.rows[0]!.n).toBe(33);
     expect(await preparedStatements(sql)).toEqual([]);
@@ -119,7 +120,7 @@ describe("postgres.js adapter: prepare option", () => {
     const before = await preparedStatements(sql);
     await child.readdirWithFileTypes("/");
     expect((await preparedStatements(sql)).length).toBeGreaterThan(
-      before.length,
+      before.length
     );
     await fs.deleteVersion("prepare-child");
   });

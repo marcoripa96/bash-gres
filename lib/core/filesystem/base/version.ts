@@ -1,10 +1,10 @@
+import { pathToLtree } from "../../path-encoding.js";
 import type { SqlClient, SqlParam } from "../../types.js";
 import { FsError } from "../../types.js";
-import { pathToLtree } from "../../path-encoding.js";
+import type { BumpedRow } from "../internals/bump-version.js";
 import { DEFAULT_VERSION, TOMBSTONE } from "../internals/constants.js";
 import type { VersionRootRow } from "../internals/rows.js";
 import { FsStateBase } from "./state.js";
-import type { BumpedRow } from "../internals/bump-version.js";
 
 /**
  * What `getVersionRootId` returns on a writable handle when the `/` root
@@ -15,19 +15,21 @@ const MISSING_VERSION_ROOT_ID = 0;
 /** A call on a version that does not exist (never created, or dropped). */
 function missingVersionError(label: string, workspaceId: string): Error {
   return new Error(
-    `Version '${label}' does not exist in workspace '${workspaceId}'. Call init() or fork() first.`,
+    `Version '${label}' does not exist in workspace '${workspaceId}'. Call init() or fork() first.`
   );
 }
 
 export class FsVersionBase extends FsStateBase {
   protected async getVersionRootId(tx: SqlClient): Promise<number> {
-    if (this.cachedVersionRootId !== null) return this.cachedVersionRootId;
+    if (this.cachedVersionRootId !== null) {
+      return this.cachedVersionRootId;
+    }
     const rootLtree = pathToLtree(this.versionRootPath, this.workspaceId);
     const r = await tx.query<{ id: number }>(
       `SELECT id FROM fs_version_roots
        WHERE workspace_id = $1 AND path = $2::ltree
        LIMIT 1`,
-      [this.workspaceId, rootLtree],
+      [this.workspaceId, rootLtree]
     );
     if (r.rows.length > 0) {
       this.cachedVersionRootId = Number(r.rows[0]!.id);
@@ -38,7 +40,7 @@ export class FsVersionBase extends FsStateBase {
       throw new FsError(
         "ENOTVERSIONED",
         "not a versioned directory",
-        this.toUserPath(this.versionRootPath),
+        this.toUserPath(this.versionRootPath)
       );
     }
 
@@ -48,7 +50,9 @@ export class FsVersionBase extends FsStateBase {
     // creates it; until then lookups run against an id no row has, and find
     // nothing. A read-only handle tries the insert as before, which its READ
     // ONLY transaction refuses (EPERM).
-    if (this.permissions.write) return MISSING_VERSION_ROOT_ID;
+    if (this.permissions.write) {
+      return MISSING_VERSION_ROOT_ID;
+    }
     this.cachedVersionRootId = await this.createVersionRootRecord(tx, "/");
     return this.cachedVersionRootId;
   }
@@ -56,7 +60,9 @@ export class FsVersionBase extends FsStateBase {
   /** `getVersionRootId`, creating the `/` root record when it is missing. */
   private async ensureVersionRootId(tx: SqlClient): Promise<number> {
     const id = await this.getVersionRootId(tx);
-    if (id !== MISSING_VERSION_ROOT_ID) return id;
+    if (id !== MISSING_VERSION_ROOT_ID) {
+      return id;
+    }
     this.cachedVersionRootId = await this.createVersionRootRecord(tx, "/");
     return this.cachedVersionRootId;
   }
@@ -71,7 +77,9 @@ export class FsVersionBase extends FsStateBase {
    */
   protected forgetVersionError(): Error {
     for (const fs of [this, this.originInstance]) {
-      if (!fs) continue;
+      if (!fs) {
+        continue;
+      }
       fs.forgetCachedVersion();
       fs.cachedNodeCount = null;
     }
@@ -86,37 +94,43 @@ export class FsVersionBase extends FsStateBase {
 
   /** Throw `forgetVersionError()` when a write statement's bump hit no row. */
   protected assertBumped(rows: BumpedRow[]): void {
-    if (Number(rows[0]?.bumped ?? 0) === 0) throw this.forgetVersionError();
+    if (Number(rows[0]?.bumped ?? 0) === 0) {
+      throw this.forgetVersionError();
+    }
   }
 
   protected async createVersionRootRecord(
     tx: SqlClient,
-    internalPath: string,
+    internalPath: string
   ): Promise<number> {
     const rootLtree = pathToLtree(internalPath, this.workspaceId);
     const existing = await tx.query<{ id: number }>(
       `SELECT id FROM fs_version_roots
        WHERE workspace_id = $1 AND path = $2::ltree
        LIMIT 1`,
-      [this.workspaceId, rootLtree],
+      [this.workspaceId, rootLtree]
     );
-    if (existing.rows.length > 0) return Number(existing.rows[0]!.id);
+    if (existing.rows.length > 0) {
+      return Number(existing.rows[0]!.id);
+    }
 
     const created = await tx.query<{ id: number }>(
       `INSERT INTO fs_version_roots (workspace_id, path)
        VALUES ($1, $2::ltree)
        ON CONFLICT (workspace_id, path) DO UPDATE SET path = EXCLUDED.path
        RETURNING id`,
-      [this.workspaceId, rootLtree],
+      [this.workspaceId, rootLtree]
     );
     return Number(created.rows[0]!.id);
   }
 
   protected async assertCanCreateVersionRoot(
     tx: SqlClient,
-    internalPath: string,
+    internalPath: string
   ): Promise<void> {
-    if (internalPath === "/") return;
+    if (internalPath === "/") {
+      return;
+    }
     const rootLtree = pathToLtree("/", this.workspaceId);
     const targetLtree = pathToLtree(internalPath, this.workspaceId);
     const r = await tx.query<VersionRootRow>(
@@ -127,20 +141,20 @@ export class FsVersionBase extends FsStateBase {
          AND path != $3::ltree
          AND (path @> $3::ltree OR path <@ $3::ltree)
        LIMIT 1`,
-      [this.workspaceId, rootLtree, targetLtree],
+      [this.workspaceId, rootLtree, targetLtree]
     );
     if (r.rows.length > 0) {
       throw new FsError(
         "EINVAL",
         "nested versioned directories are not supported",
-        this.toUserPath(internalPath),
+        this.toUserPath(internalPath)
       );
     }
   }
 
   protected async ensureVersionRootInitialized(
     tx: SqlClient,
-    internalPath: string,
+    internalPath: string
   ): Promise<void> {
     await this.assertCanCreateVersionRoot(tx, internalPath);
     const versionRootId = await this.createVersionRootRecord(tx, internalPath);
@@ -150,21 +164,23 @@ export class FsVersionBase extends FsStateBase {
         WHERE workspace_id = $1 AND version_root_id = $2 AND label = $3
           AND deleted_at IS NULL
         LIMIT 1`,
-      [this.workspaceId, versionRootId, DEFAULT_VERSION],
+      [this.workspaceId, versionRootId, DEFAULT_VERSION]
     );
-    if (existingVersion.rows.length > 0) return;
+    if (existingVersion.rows.length > 0) {
+      return;
+    }
 
     const created = await tx.query<{ id: number }>(
       `INSERT INTO fs_versions (workspace_id, version_root_id, label, parent_version_id)
        VALUES ($1, $2, $3, NULL)
        RETURNING id`,
-      [this.workspaceId, versionRootId, DEFAULT_VERSION],
+      [this.workspaceId, versionRootId, DEFAULT_VERSION]
     );
     const versionId = Number(created.rows[0]!.id);
     await tx.query(
       `INSERT INTO version_ancestors (workspace_id, descendant_id, ancestor_id, depth)
        VALUES ($1, $2, $2, 0)`,
-      [this.workspaceId, versionId],
+      [this.workspaceId, versionId]
     );
 
     const sourceVersionId = await this.getCurrentVersionId(tx);
@@ -192,14 +208,16 @@ export class FsVersionBase extends FsStateBase {
        ) src
        WHERE src.node_type <> 'tombstone'
        ON CONFLICT (workspace_id, version_id, path) DO NOTHING`,
-      [this.workspaceId, versionId, sourceVersionId, mountLtree],
+      [this.workspaceId, versionId, sourceVersionId, mountLtree]
     );
   }
 
   // -- Version resolution -----------------------------------------------------
 
   protected async getCurrentVersionId(tx: SqlClient): Promise<number> {
-    if (this.cachedVersionId !== null) return this.cachedVersionId;
+    if (this.cachedVersionId !== null) {
+      return this.cachedVersionId;
+    }
     if (this.requestedVersionId !== null) {
       const rootLtree = pathToLtree(this.versionRootPath, this.workspaceId);
       const requested = await tx.query<{
@@ -216,12 +234,12 @@ export class FsVersionBase extends FsStateBase {
             AND v.id = $2
             AND r.path = $3::ltree
           LIMIT 1`,
-        [this.workspaceId, this.requestedVersionId, rootLtree],
+        [this.workspaceId, this.requestedVersionId, rootLtree]
       );
       const row = requested.rows[0];
       if (!row) {
         throw new Error(
-          `Version id '${this.requestedVersionId}' does not exist in version root '${this.versionRootPath}' of workspace '${this.workspaceId}'.`,
+          `Version id '${this.requestedVersionId}' does not exist in version root '${this.versionRootPath}' of workspace '${this.workspaceId}'.`
         );
       }
       this.cachedVersionId = Number(row.id);
@@ -260,7 +278,7 @@ export class FsVersionBase extends FsStateBase {
           this.workspaceId,
           pathToLtree(this.versionRootPath, this.workspaceId),
           this.versionLabel,
-        ],
+        ]
       );
       const row = r.rows[0];
       if (row) {
@@ -274,13 +292,15 @@ export class FsVersionBase extends FsStateBase {
         WHERE workspace_id = $1 AND version_root_id = $2 AND label = $3
           AND deleted_at IS NULL
         LIMIT 1`,
-      [this.workspaceId, versionRootId, this.versionLabel],
+      [this.workspaceId, versionRootId, this.versionLabel]
     );
     return r.rows.length > 0 ? Number(r.rows[0]!.id) : null;
   }
 
   protected async ensureVersion(tx: SqlClient): Promise<number> {
-    if (this.cachedVersionId !== null) return this.cachedVersionId;
+    if (this.cachedVersionId !== null) {
+      return this.cachedVersionId;
+    }
     if (this.requestedVersionId !== null) {
       return this.getCurrentVersionId(tx);
     }
@@ -294,14 +314,14 @@ export class FsVersionBase extends FsStateBase {
       `INSERT INTO fs_versions (workspace_id, version_root_id, label, parent_version_id)
        VALUES ($1, $2, $3, NULL)
        RETURNING id`,
-      [this.workspaceId, versionRootId, this.versionLabel],
+      [this.workspaceId, versionRootId, this.versionLabel]
     );
     const id = Number(created.rows[0]!.id);
     await tx.query(
       `INSERT INTO version_ancestors (workspace_id, descendant_id, ancestor_id, depth)
        VALUES ($1, $2, $2, 0)
        ON CONFLICT DO NOTHING`,
-      [this.workspaceId, id],
+      [this.workspaceId, id]
     );
     this.cachedVersionId = id;
     this.cachedNodeCount = 0;
@@ -311,7 +331,7 @@ export class FsVersionBase extends FsStateBase {
   /** Resolve a label to a version ID in this workspace, or null if missing. */
   protected async getVersionIdByLabel(
     tx: SqlClient,
-    label: string,
+    label: string
   ): Promise<number | null> {
     const versionRootId = await this.getVersionRootId(tx);
     const r = await tx.query<{ id: number }>(
@@ -319,19 +339,19 @@ export class FsVersionBase extends FsStateBase {
         WHERE workspace_id = $1 AND version_root_id = $2 AND label = $3
           AND deleted_at IS NULL
         LIMIT 1`,
-      [this.workspaceId, versionRootId, label],
+      [this.workspaceId, versionRootId, label]
     );
     return r.rows.length > 0 ? Number(r.rows[0]!.id) : null;
   }
 
   protected async requireVersionIdByLabel(
     tx: SqlClient,
-    label: string,
+    label: string
   ): Promise<number> {
     const id = await this.getVersionIdByLabel(tx, label);
     if (id === null) {
       throw new Error(
-        `Version '${label}' does not exist in workspace '${this.workspaceId}'.`,
+        `Version '${label}' does not exist in workspace '${this.workspaceId}'.`
       );
     }
     return id;
@@ -344,9 +364,11 @@ export class FsVersionBase extends FsStateBase {
    */
   protected async lockVersions(
     tx: SqlClient,
-    versionIds: number[],
+    versionIds: number[]
   ): Promise<void> {
-    if (versionIds.length === 0) return;
+    if (versionIds.length === 0) {
+      return;
+    }
     const sorted = [...new Set(versionIds)].sort((a, b) => a - b);
     for (const id of sorted) {
       await tx.query(`SELECT pg_advisory_xact_lock(hashtext($1), $2::int)`, [
@@ -370,7 +392,7 @@ export class FsVersionBase extends FsStateBase {
   protected async findLCA(
     tx: SqlClient,
     idA: number,
-    idB: number,
+    idB: number
   ): Promise<number | null> {
     const r = await tx.query<{ id: number }>(
       `WITH RECURSIVE up(side, id) AS (
@@ -406,7 +428,7 @@ export class FsVersionBase extends FsStateBase {
        WHERE id NOT IN (SELECT id FROM dominated)
        ORDER BY id DESC
        LIMIT 1`,
-      [this.workspaceId, idA, idB],
+      [this.workspaceId, idA, idB]
     );
     return r.rows.length > 0 ? Number(r.rows[0]!.id) : null;
   }
@@ -418,13 +440,13 @@ export class FsVersionBase extends FsStateBase {
    */
   protected async globalVisibleCount(
     tx: SqlClient,
-    versionId: number,
+    versionId: number
   ): Promise<number> {
     const baseParams: SqlParam[] = [this.workspaceId, versionId, TOMBSTONE];
     const exc = this.buildExcludeClause("e.path", baseParams.length + 1);
     const mnt = this.buildMountClause(
       "e.path",
-      baseParams.length + 1 + exc.params.length,
+      baseParams.length + 1 + exc.params.length
     );
     const r = await tx.query<{ count: number }>(
       `SELECT COUNT(*)::int AS count FROM (
@@ -437,7 +459,7 @@ export class FsVersionBase extends FsStateBase {
             AND ${mnt.sql}
           ORDER BY e.path, a.depth ASC
         ) v WHERE node_type != $3`,
-      [...baseParams, ...exc.params, ...mnt.params],
+      [...baseParams, ...exc.params, ...mnt.params]
     );
     return Number(r.rows[0]?.count ?? 0);
   }

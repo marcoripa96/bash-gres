@@ -4,9 +4,21 @@ import { DriverTabProvider } from "@/components/driver-tab-context";
 import { highlight } from "@/lib/highlight";
 
 const INSTALL_TABS = [
-  { label: "postgres.js", code: `npm install bash-gres postgres just-bash`, lang: "bash" },
-  { label: "node-postgres", code: `npm install bash-gres pg just-bash`, lang: "bash" },
-  { label: "Drizzle ORM", code: `npm install bash-gres drizzle-orm just-bash`, lang: "bash" },
+  {
+    label: "postgres.js",
+    code: `npm install bash-gres postgres just-bash`,
+    lang: "bash",
+  },
+  {
+    label: "node-postgres",
+    code: `npm install bash-gres pg just-bash`,
+    lang: "bash",
+  },
+  {
+    label: "Drizzle ORM",
+    code: `npm install bash-gres drizzle-orm just-bash`,
+    lang: "bash",
+  },
 ];
 
 const QUICKSTART_TABS = [
@@ -87,63 +99,63 @@ export default async function DocsOverview() {
   return (
     <div className="space-y-10">
       <header>
-        <h1 className="text-3xl md:text-4xl tracking-tighter font-semibold">
+        <h1 className="text-3xl font-semibold tracking-tighter md:text-4xl">
           Getting Started
         </h1>
-        <p className="mt-3 text-muted-foreground leading-relaxed">
+        <p className="text-muted-foreground mt-3 leading-relaxed">
           BashGres is a PostgreSQL-backed virtual filesystem for AI agents. It
           implements the{" "}
           <a
             href="https://github.com/nichochar/just-bash"
-            className="text-foreground/70 underline underline-offset-2 hover:text-foreground transition-colors"
+            className="text-foreground/70 hover:text-foreground underline underline-offset-2 transition-colors"
             target="_blank"
             rel="noopener noreferrer"
           >
             just-bash
           </a>{" "}
-          <code className="font-mono text-foreground/80">IFileSystem</code>{" "}
+          <code className="text-foreground/80 font-mono">IFileSystem</code>{" "}
           interface, so you can pass it directly to{" "}
-          <code className="font-mono text-foreground/80">new Bash({"{ fs }"})</code>{" "}
+          <code className="text-foreground/80 font-mono">
+            new Bash({"{ fs }"})
+          </code>{" "}
           and get a complete bash environment backed by PostgreSQL.
         </p>
       </header>
 
       <DriverTabProvider defaultLabel="postgres.js">
-      <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">Install</h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          Install BashGres with your preferred PostgreSQL driver and{" "}
-          <code className="font-mono text-foreground/80">just-bash</code>:
-        </p>
-        <CodeTabs tabs={installTabs} />
-      </section>
+        <section className="space-y-4">
+          <h2 className="text-xl font-semibold tracking-tight">Install</h2>
+          <p className="text-muted-foreground text-sm leading-relaxed">
+            Install BashGres with your preferred PostgreSQL driver and{" "}
+            <code className="text-foreground/80 font-mono">just-bash</code>:
+          </p>
+          <CodeTabs tabs={installTabs} />
+        </section>
 
-      <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">Quick Start</h2>
-        <CodeTabs tabs={quickstartTabs} />
-      </section>
+        <section className="space-y-4">
+          <h2 className="text-xl font-semibold tracking-tight">Quick Start</h2>
+          <CodeTabs tabs={quickstartTabs} />
+        </section>
       </DriverTabProvider>
 
       <section className="space-y-4">
         <h2 className="text-xl font-semibold tracking-tight">Requirements</h2>
-        <ul className="text-sm text-muted-foreground leading-relaxed space-y-1 list-disc list-inside">
+        <ul className="text-muted-foreground list-inside list-disc space-y-1 text-sm leading-relaxed">
           <li>
             PostgreSQL 15+ with the{" "}
-            <code className="font-mono text-foreground/80">ltree</code>{" "}
+            <code className="text-foreground/80 font-mono">ltree</code>{" "}
             extension
           </li>
-          <li>
-            Node.js 18+
-          </li>
+          <li>Node.js 18+</li>
           <li>
             Optional:{" "}
-            <code className="font-mono text-foreground/80">pg_textsearch</code>{" "}
+            <code className="text-foreground/80 font-mono">pg_textsearch</code>{" "}
             for BM25 full-text search
           </li>
           <li>
             Optional:{" "}
-            <code className="font-mono text-foreground/80">pgvector</code>{" "}
-            for semantic/hybrid search
+            <code className="text-foreground/80 font-mono">pgvector</code> for
+            semantic/hybrid search
           </li>
         </ul>
       </section>

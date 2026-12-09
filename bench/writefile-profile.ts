@@ -5,7 +5,9 @@
  *   node dist-bench/bench/writefile-profile.js
  */
 import { hrtime } from "node:process";
+
 import postgresLib from "postgres";
+
 import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { setup } from "../lib/core/setup.js";
@@ -24,12 +26,15 @@ function instrument(inner: SqlClient, samples: Sample[]): SqlClient {
   return {
     async query<T = Record<string, unknown>>(
       text: string,
-      params: SqlParam[] = [],
+      params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       const t0 = hrtime.bigint();
       const r = await inner.query<T>(text, params);
       const ms = Number(hrtime.bigint() - t0) / 1_000_000;
-      samples.push({ text: text.replace(/\s+/g, " ").trim().slice(0, 80), ms });
+      samples.push({
+        text: text.replaceAll(/\s+/g, " ").trim().slice(0, 80),
+        ms,
+      });
       return r;
     },
     async transaction<U>(fn: (client: SqlClient) => Promise<U>): Promise<U> {
@@ -55,9 +60,13 @@ async function main() {
 
   const ws = "bench-writefile-profile";
   await base.query("DELETE FROM fs_entries WHERE workspace_id = $1", [ws]);
-  await base.query("DELETE FROM version_ancestors WHERE workspace_id = $1", [ws]);
+  await base.query("DELETE FROM version_ancestors WHERE workspace_id = $1", [
+    ws,
+  ]);
   await base.query("DELETE FROM fs_versions WHERE workspace_id = $1", [ws]);
-  await base.query("DELETE FROM fs_version_roots WHERE workspace_id = $1", [ws]);
+  await base.query("DELETE FROM fs_version_roots WHERE workspace_id = $1", [
+    ws,
+  ]);
   await base.query("DELETE FROM fs_blobs WHERE workspace_id = $1", [ws]);
 
   const samples: Sample[] = [];
@@ -101,7 +110,7 @@ async function main() {
     warmCounts.push(samples.filter((s) => !s.text.startsWith("<<")).length);
   }
   console.log(
-    `mean=${avg(warmTimings).toFixed(2)} ms, median=${median(warmTimings).toFixed(2)} ms, queries/write=${warmCounts[0]}`,
+    `mean=${avg(warmTimings).toFixed(2)} ms, median=${median(warmTimings).toFixed(2)} ms, queries/write=${warmCounts[0]}`
   );
 
   console.log("\n=== nested writeFile with missing parents ===");
@@ -120,7 +129,9 @@ function printSamples(samples: Sample[]) {
     console.log(`  ${s.ms.toFixed(2).padStart(7)} ms  ${s.text}`);
   }
   const real = samples.filter((s) => !s.text.startsWith("<<"));
-  console.log(`  ${real.length} queries, sum=${sum(real.map((s) => s.ms)).toFixed(2)} ms`);
+  console.log(
+    `  ${real.length} queries, sum=${sum(real.map((s) => s.ms)).toFixed(2)} ms`
+  );
 }
 
 function sum(xs: number[]): number {
@@ -134,7 +145,7 @@ function median(xs: number[]): number {
   return s[Math.floor(s.length / 2)]!;
 }
 
-main().catch((e) => {
-  console.error(e);
+main().catch((error) => {
+  console.error(error);
   process.exit(1);
 });

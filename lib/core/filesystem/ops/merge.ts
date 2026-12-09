@@ -1,3 +1,4 @@
+import { pathToLtree, normalizePath, parentPath } from "../../path-encoding.js";
 import type {
   ConflictEntry,
   MergeOptions,
@@ -9,18 +10,20 @@ import type {
   SqlClient,
 } from "../../types.js";
 import { FsError } from "../../types.js";
-import { bytesKey, prepareBlob, type PreparedBlob } from "../internals/hashes.js";
-import { pathToLtree, normalizePath, parentPath } from "../../path-encoding.js";
+import { nodeLimitError } from "../internals/constants.js";
 import {
   blobText,
   entryShapeEqual,
   toMergeSide,
   toPublicEntryShape,
-  type BlobColumns,
-  type InternalEntryShape,
   sortByInternalPath,
 } from "../internals/entry-shapes.js";
-import { nodeLimitError } from "../internals/constants.js";
+import type {
+  BlobColumns,
+  InternalEntryShape,
+} from "../internals/entry-shapes.js";
+import { bytesKey, prepareBlob } from "../internals/hashes.js";
+import type { PreparedBlob } from "../internals/hashes.js";
 import { op } from "./context.js";
 import { checkResolution } from "./resolution.js";
 
@@ -91,17 +94,14 @@ import { checkResolution } from "./resolution.js";
  * those ancestors are copied from the source view (theirs preferred, then
  * ours, then base) and reported in `applied`.
  */
-export const merge = op(async (
-  ctx,
-  source: string,
-  opts?: MergeOptions,
-): Promise<MergeResult> => {
+export const merge = op(
+  async (ctx, source: string, opts?: MergeOptions): Promise<MergeResult> => {
     if (!source || source.length === 0) {
       throw new Error("merge: source must be a non-empty version label");
     }
     if (source === ctx.versionLabel) {
       throw new Error(
-        `merge: source must differ from current version '${ctx.versionLabel}'`,
+        `merge: source must differ from current version '${ctx.versionLabel}'`
       );
     }
     const strategy: MergeStrategy = opts?.strategy ?? "fail";
@@ -134,7 +134,7 @@ export const merge = op(async (
           `SELECT id FROM fs_versions
            WHERE workspace_id = $1 AND id = $2
            FOR UPDATE`,
-          [ctx.workspaceId, ourId],
+          [ctx.workspaceId, ourId]
         );
         await ctx.lockVersions(tx, [ourId]);
       }
@@ -142,7 +142,7 @@ export const merge = op(async (
         `SELECT id FROM fs_versions
          WHERE workspace_id = $1 AND id = ANY($2::bigint[])
            AND frozen_at IS NOT NULL`,
-        [ctx.workspaceId, [ourId, theirId]],
+        [ctx.workspaceId, [ourId, theirId]]
       );
       const frozenIds = new Set(frozen.rows.map((r) => Number(r.id)));
       if (frozenIds.has(ourId) && !dryRun) {
@@ -161,9 +161,9 @@ export const merge = op(async (
       const oursMap = await ctx.fetchVisibleEntryMap(tx, ourId, scopeLtree);
       const theirsMap = await ctx.fetchVisibleEntryMap(tx, theirId, scopeLtree);
       const baseMap =
-        lcaId !== null
-          ? await ctx.fetchVisibleEntryMap(tx, lcaId, scopeLtree)
-          : new Map<string, InternalEntryShape>();
+        lcaId === null
+          ? new Map<string, InternalEntryShape>()
+          : await ctx.fetchVisibleEntryMap(tx, lcaId, scopeLtree);
 
       // Validate scope visibility in destination — parent-dir expansion needs
       // a known-good directory at the scope boundary so it never escapes.
@@ -174,7 +174,7 @@ export const merge = op(async (
           throw new FsError(
             "ENOTDIR",
             "merge: pathScope is not a visible directory in destination",
-            ctx.toUserPath(internalScope),
+            ctx.toUserPath(internalScope)
           );
         }
       }
@@ -186,17 +186,23 @@ export const merge = op(async (
       // without first deciding whether `f` is actually a directory in any
       // particular side.
       const candidatePaths = new Set<string>();
-      for (const p of oursMap.keys()) candidatePaths.add(p);
-      for (const p of theirsMap.keys()) candidatePaths.add(p);
-      for (const p of baseMap.keys()) candidatePaths.add(p);
+      for (const p of oursMap.keys()) {
+        candidatePaths.add(p);
+      }
+      for (const p of theirsMap.keys()) {
+        candidatePaths.add(p);
+      }
+      for (const p of baseMap.keys()) {
+        candidatePaths.add(p);
+      }
 
       let candidates: string[];
       if (pathFilters.length > 0) {
         candidates = [...candidatePaths].filter((c) =>
-          pathFilters.some((f) =>
-            c === f ||
-            (f === "/" ? c.startsWith("/") : c.startsWith(f + "/")),
-          ),
+          pathFilters.some(
+            (f) =>
+              c === f || (f === "/" ? c.startsWith("/") : c.startsWith(`${f}/`))
+          )
         );
       } else {
         candidates = [...candidatePaths];
@@ -207,14 +213,14 @@ export const merge = op(async (
       const skipped: string[] = [];
       const resolved: string[] = [];
       const conflicts: ConflictEntry[] = [];
-      const rawConflicts: Array<{ internalPath: string } & ConflictSides> = [];
+      const rawConflicts: ({ internalPath: string } & ConflictSides)[] = [];
       // Resolver output waiting for its blob to be stored (after the
       // strategy check, so a refused merge stores nothing).
-      const pendingBlobs: Array<{ internalPath: string; blob: PreparedBlob }> = [];
-      const writes: Array<{
+      const pendingBlobs: { internalPath: string; blob: PreparedBlob }[] = [];
+      const writes: {
         internalPath: string;
         shape: InternalEntryShape | null;
-      }> = [];
+      }[] = [];
       const writePathSet = new Set<string>();
 
       for (const internalPath of candidates) {
@@ -246,7 +252,7 @@ export const merge = op(async (
           ? await fetchBlobTexts(
               tx,
               ctx.workspaceId,
-              rawConflicts.flatMap((c) => [c.base, c.ours, c.theirs]),
+              rawConflicts.flatMap((c) => [c.base, c.ours, c.theirs])
             )
           : null;
       const textOf = (s: InternalEntryShape | null): string | null =>
@@ -257,14 +263,21 @@ export const merge = op(async (
 
         const settled =
           opts?.resolve && resolvable({ base, ours, theirs })
-            ? await askResolver(opts.resolve, userPath, { base, ours, theirs }, textOf)
+            ? await askResolver(
+                opts.resolve,
+                userPath,
+                { base, ours, theirs },
+                textOf
+              )
             : null;
         if (settled) {
           resolved.push(userPath);
           if (entryShapeEqual(ours, settled.shape)) {
             skipped.push(userPath);
           } else {
-            if (settled.blob) pendingBlobs.push({ internalPath, blob: settled.blob });
+            if (settled.blob) {
+              pendingBlobs.push({ internalPath, blob: settled.blob });
+            }
             writes.push({ internalPath, shape: settled.shape });
             writePathSet.add(internalPath);
             applied.push(userPath);
@@ -304,8 +317,11 @@ export const merge = op(async (
       // Post-apply visible map (within scope) for parent expansion.
       const post = new Map(oursMap);
       for (const w of writes) {
-        if (w.shape === null) post.delete(w.internalPath);
-        else post.set(w.internalPath, w.shape);
+        if (w.shape === null) {
+          post.delete(w.internalPath);
+        } else {
+          post.set(w.internalPath, w.shape);
+        }
       }
 
       // Parent-directory expansion for non-null file/symlink writes. The
@@ -313,33 +329,36 @@ export const merge = op(async (
       // so this walk always terminates: either we hit a visible directory in
       // post (oursMap or a write we just queued), or we reach scope itself
       // which is guaranteed visible.
-      const initialWrites = writes.slice();
+      const initialWrites = [...writes];
       for (const w of initialWrites) {
-        if (w.shape === null) continue;
-        if (w.shape.type !== "file" && w.shape.type !== "symlink") continue;
+        if (w.shape === null) {
+          continue;
+        }
+        if (w.shape.type !== "file" && w.shape.type !== "symlink") {
+          continue;
+        }
         let p = parentPath(w.internalPath);
         while (true) {
           const v = post.get(p);
-          if (v?.type === "directory") break;
+          if (v?.type === "directory") {
+            break;
+          }
           if (v) {
             throw new FsError(
               "ENOTDIR",
               "merge: parent path is not a directory",
-              ctx.toUserPath(p),
+              ctx.toUserPath(p)
             );
           }
           if (p === "/") {
             // Root must always exist after init(). If we ever reach here it
             // means the workspace is corrupt.
-            throw new Error(
-              "merge: root directory not visible in destination",
-            );
+            throw new Error("merge: root directory not visible in destination");
           }
-          const srcDir =
-            theirsMap.get(p) ?? oursMap.get(p) ?? baseMap.get(p);
+          const srcDir = theirsMap.get(p) ?? oursMap.get(p) ?? baseMap.get(p);
           if (!srcDir || srcDir.type !== "directory") {
             throw new Error(
-              `merge: cannot create implicit parent directory '${ctx.toUserPath(p)}': source view has no directory at this path`,
+              `merge: cannot create implicit parent directory '${ctx.toUserPath(p)}': source view has no directory at this path`
             );
           }
           if (!writePathSet.has(p)) {
@@ -363,8 +382,11 @@ export const merge = op(async (
         for (const w of writes) {
           const wasVisible = oursMap.has(w.internalPath);
           const willBeVisible = w.shape !== null;
-          if (wasVisible && !willBeVisible) delta -= 1;
-          else if (!wasVisible && willBeVisible) delta += 1;
+          if (wasVisible && !willBeVisible) {
+            delta -= 1;
+          } else if (!wasVisible && willBeVisible) {
+            delta += 1;
+          }
         }
         if (currentCount + delta > ctx.maxFiles) {
           throw nodeLimitError(ctx.maxFiles);
@@ -385,7 +407,7 @@ export const merge = op(async (
           `INSERT INTO fs_version_merges (workspace_id, version_id, source_id)
            VALUES ($1, $2, $3)
            ON CONFLICT DO NOTHING`,
-          [ctx.workspaceId, ourId, theirId],
+          [ctx.workspaceId, ourId, theirId]
         );
       }
 
@@ -401,7 +423,8 @@ export const merge = op(async (
 
       return { applied, conflicts, skipped, resolved };
     });
-  });
+  }
+);
 
 interface ConflictSides {
   base: InternalEntryShape | null;
@@ -412,7 +435,7 @@ interface ConflictSides {
 /** A conflict goes to the resolver when every side present is a regular file. */
 function resolvable(sides: ConflictSides): boolean {
   return [sides.base, sides.ours, sides.theirs].every(
-    (s) => s === null || s.type === "file",
+    (s) => s === null || s.type === "file"
   );
 }
 
@@ -425,8 +448,11 @@ async function askResolver(
   resolve: MergeResolver,
   path: string,
   sides: ConflictSides,
-  textOf: (s: InternalEntryShape | null) => string | null,
-): Promise<{ shape: InternalEntryShape | null; blob: PreparedBlob | null } | null> {
+  textOf: (s: InternalEntryShape | null) => string | null
+): Promise<{
+  shape: InternalEntryShape | null;
+  blob: PreparedBlob | null;
+} | null> {
   const side = (s: InternalEntryShape | null): MergeSide | null =>
     toMergeSide(s, textOf(s));
   const resolution: MergeResolution | null | undefined = await resolve({
@@ -436,8 +462,12 @@ async function askResolver(
     theirs: side(sides.theirs),
   });
   const checked = checkResolution(resolution, "merge", path);
-  if (checked === null) return null;
-  if ("remove" in checked) return { shape: null, blob: null };
+  if (checked === null) {
+    return null;
+  }
+  if ("remove" in checked) {
+    return { shape: null, blob: null };
+  }
   const blob = prepareBlob(checked.content);
   const { base, ours, theirs } = sides;
   return {
@@ -457,22 +487,33 @@ async function askResolver(
 async function fetchBlobTexts(
   tx: SqlClient,
   workspaceId: string,
-  sides: Array<InternalEntryShape | null>,
+  sides: (InternalEntryShape | null)[]
 ): Promise<Map<string, BlobColumns>> {
   const hashes = new Map<string, Uint8Array>();
   for (const s of sides) {
-    if (s?.type === "file" && s.blobHash) hashes.set(bytesKey(s.blobHash), s.blobHash);
+    if (s?.type === "file" && s.blobHash) {
+      hashes.set(bytesKey(s.blobHash), s.blobHash);
+    }
   }
   const out = new Map<string, BlobColumns>();
-  if (hashes.size === 0) return out;
-  const r = await tx.query<{ hash: Uint8Array; content: string | null; binary_data: Uint8Array | null }>(
+  if (hashes.size === 0) {
+    return out;
+  }
+  const r = await tx.query<{
+    hash: Uint8Array;
+    content: string | null;
+    binary_data: Uint8Array | null;
+  }>(
     `SELECT hash, content, binary_data FROM fs_blobs
      WHERE workspace_id = $1
        AND hash = ANY(ARRAY(SELECT decode(h, 'hex') FROM unnest($2::text[]) AS h))`,
-    [workspaceId, [...hashes.keys()]],
+    [workspaceId, [...hashes.keys()]]
   );
   for (const row of r.rows) {
-    out.set(bytesKey(row.hash), { content: row.content, binary: row.binary_data });
+    out.set(bytesKey(row.hash), {
+      content: row.content,
+      binary: row.binary_data,
+    });
   }
   return out;
 }
@@ -480,10 +521,14 @@ async function fetchBlobTexts(
 /** A file side's text: `null` for non-files and blobs that are not UTF-8. */
 function sideText(
   s: InternalEntryShape | null,
-  texts: Map<string, BlobColumns>,
+  texts: Map<string, BlobColumns>
 ): string | null {
-  if (s === null || s.type !== "file") return null;
-  if (!s.blobHash) return "";
+  if (s === null || s.type !== "file") {
+    return null;
+  }
+  if (!s.blobHash) {
+    return "";
+  }
   const blob = texts.get(bytesKey(s.blobHash));
   return blob ? blobText(blob) : null;
 }

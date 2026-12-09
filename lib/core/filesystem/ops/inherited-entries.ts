@@ -14,14 +14,14 @@ import type { FilesystemOpsContext } from "./context.js";
 export async function lockSubtree<TFs>(
   ctx: FilesystemOpsContext<TFs>,
   tx: SqlClient,
-  versionId: number,
+  versionId: number
 ): Promise<number[]> {
   const sub = await tx.query<{ id: number | string }>(
     `SELECT descendant_id AS id
      FROM version_ancestors
      WHERE workspace_id = $1 AND ancestor_id = $2
      ORDER BY descendant_id`,
-    [ctx.workspaceId, versionId],
+    [ctx.workspaceId, versionId]
   );
   const subtreeIds = sub.rows.map((r) => Number(r.id));
   if (subtreeIds.length > 0) {
@@ -30,7 +30,7 @@ export async function lockSubtree<TFs>(
        WHERE workspace_id = $1 AND id = ANY($2::bigint[])
        ORDER BY id
        FOR UPDATE`,
-      [ctx.workspaceId, subtreeIds],
+      [ctx.workspaceId, subtreeIds]
     );
     await ctx.lockVersions(tx, subtreeIds);
   }
@@ -53,9 +53,11 @@ export async function copyInheritedEntries<TFs>(
   ctx: FilesystemOpsContext<TFs>,
   tx: SqlClient,
   versionIds: number[],
-  opts: { bumpLastWrite: boolean },
+  opts: { bumpLastWrite: boolean }
 ): Promise<number> {
-  if (versionIds.length === 0) return 0;
+  if (versionIds.length === 0) {
+    return 0;
+  }
   const bump = opts.bumpLastWrite
     ? `version_bump AS (
          UPDATE fs_versions SET last_write_at = now()
@@ -98,7 +100,7 @@ export async function copyInheritedEntries<TFs>(
        RETURNING 1
      )
      SELECT COUNT(*) AS count FROM ins`,
-    [ctx.workspaceId, versionIds],
+    [ctx.workspaceId, versionIds]
   );
   return Number(r.rows[0]?.count ?? 0);
 }
@@ -110,14 +112,16 @@ export async function copyInheritedEntries<TFs>(
 export async function cutClosureOutside<TFs>(
   ctx: FilesystemOpsContext<TFs>,
   tx: SqlClient,
-  subtreeIds: number[],
+  subtreeIds: number[]
 ): Promise<void> {
-  if (subtreeIds.length === 0) return;
+  if (subtreeIds.length === 0) {
+    return;
+  }
   await tx.query(
     `DELETE FROM version_ancestors
      WHERE workspace_id = $1
        AND descendant_id = ANY($2::bigint[])
        AND NOT (ancestor_id = ANY($2::bigint[]))`,
-    [ctx.workspaceId, subtreeIds],
+    [ctx.workspaceId, subtreeIds]
   );
 }

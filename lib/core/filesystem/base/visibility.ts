@@ -1,3 +1,13 @@
+import { isExcluded } from "../../exclude.js";
+import { mountVisible } from "../../mounts.js";
+import {
+  fileName,
+  ltreeFileName,
+  ltreeToPath,
+  normalizePath,
+  parentPath,
+  pathToLtree,
+} from "../../path-encoding.js";
 import type {
   DirentEntry,
   DirentStatEntry,
@@ -8,20 +18,15 @@ import type {
   WalkEntry,
 } from "../../types.js";
 import { FsError } from "../../types.js";
-import {
-  fileName,
-  ltreeFileName,
-  ltreeToPath,
-  normalizePath,
-  parentPath,
-  pathToLtree,
-} from "../../path-encoding.js";
-import { isExcluded } from "../../exclude.js";
-import { mountVisible } from "../../mounts.js";
+import { Coalescer } from "../internals/coalescer.js";
 import { TOMBSTONE } from "../internals/constants.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
-import type { BlobRow, DirChildRow, EntryRow, SubtreeRow } from "../internals/rows.js";
-import { Coalescer } from "../internals/coalescer.js";
+import type {
+  BlobRow,
+  DirChildRow,
+  EntryRow,
+  SubtreeRow,
+} from "../internals/rows.js";
 import { FsVersionBase } from "./version.js";
 
 export class FsVisibilityBase extends FsVersionBase {
@@ -31,10 +36,12 @@ export class FsVisibilityBase extends FsVersionBase {
       this.withReadOnlyWorkspace((tx) => this.resolveEntry(tx, path)),
     many: async (paths) => {
       const rows = await this.withReadOnlyWorkspace((tx) =>
-        this.resolveEntries(tx, paths),
+        this.resolveEntries(tx, paths)
       );
       const found = new Map<string, EntryRow>();
-      for (const [path, row] of rows) if (row) found.set(path, row);
+      for (const [path, row] of rows) {
+        if (row) found.set(path, row);
+      }
       return found;
     },
     // Metadata rows are small; a `du` of a large tree still fits a few.
@@ -63,9 +70,11 @@ export class FsVisibilityBase extends FsVersionBase {
 
   protected async resolveEntry(
     tx: SqlClient,
-    posixPath: string,
+    posixPath: string
   ): Promise<EntryRow | null> {
-    if (this.isHiddenFromReads(posixPath)) return null;
+    if (this.isHiddenFromReads(posixPath)) {
+      return null;
+    }
     const versionId = await this.getCurrentVersionId(tx);
     const lt = pathToLtree(posixPath, this.workspaceId);
     // Flip: select entries at this exact path first (typically 1 row), then
@@ -94,10 +103,12 @@ export class FsVisibilityBase extends FsVersionBase {
        WHERE a.descendant_id = $3
        ORDER BY a.depth ASC
        LIMIT 1`,
-      [this.workspaceId, lt, versionId],
+      [this.workspaceId, lt, versionId]
     );
     const row = r.rows[0];
-    if (!row || row.node_type === TOMBSTONE) return null;
+    if (!row || row.node_type === TOMBSTONE) {
+      return null;
+    }
     return row;
   }
 
@@ -115,12 +126,14 @@ export class FsVisibilityBase extends FsVersionBase {
    */
   protected async resolveEntries(
     tx: SqlClient,
-    posixPaths: string[],
+    posixPaths: string[]
   ): Promise<Map<string, EntryRow | null>> {
     const out = new Map<string, EntryRow | null>();
     const lookups: { posix: string; lt: string }[] = [];
     for (const posix of posixPaths) {
-      if (out.has(posix)) continue;
+      if (out.has(posix)) {
+        continue;
+      }
       if (this.isHiddenFromReads(posix)) {
         out.set(posix, null);
         continue;
@@ -128,12 +141,16 @@ export class FsVisibilityBase extends FsVersionBase {
       lookups.push({ posix, lt: pathToLtree(posix, this.workspaceId) });
       out.set(posix, null);
     }
-    if (lookups.length === 0) return out;
+    if (lookups.length === 0) {
+      return out;
+    }
     if (lookups.length === 1) {
       // Single path: defer to the indexed direct-equality plan.
       const only = lookups[0]!;
       const row = await this.resolveEntry(tx, only.posix);
-      if (row) out.set(only.posix, row);
+      if (row) {
+        out.set(only.posix, row);
+      }
       return out;
     }
 
@@ -158,14 +175,20 @@ export class FsVisibilityBase extends FsVersionBase {
          ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
        WHERE a.descendant_id = $3
        ORDER BY e.path, a.depth ASC`,
-      [this.workspaceId, ltArray, versionId],
+      [this.workspaceId, ltArray, versionId]
     );
     const ltToPosix = new Map<string, string>();
-    for (const l of lookups) ltToPosix.set(l.lt, l.posix);
+    for (const l of lookups) {
+      ltToPosix.set(l.lt, l.posix);
+    }
     for (const row of r.rows) {
-      if (row.node_type === TOMBSTONE) continue;
+      if (row.node_type === TOMBSTONE) {
+        continue;
+      }
       const posix = ltToPosix.get(row.path);
-      if (posix !== undefined) out.set(posix, row);
+      if (posix !== undefined) {
+        out.set(posix, row);
+      }
     }
     return out;
   }
@@ -173,7 +196,7 @@ export class FsVisibilityBase extends FsVersionBase {
   protected async resolveEntryFollowSymlink(
     tx: SqlClient,
     posixPath: string,
-    maxDepth: number = this.maxSymlinkDepth,
+    maxDepth: number = this.maxSymlinkDepth
   ): Promise<EntryRow> {
     const node = await this.resolveEntry(tx, posixPath);
     return this.followSymlinkFrom(posixPath, node, maxDepth, tx);
@@ -188,22 +211,24 @@ export class FsVisibilityBase extends FsVersionBase {
     posixPath: string,
     node: EntryRow | null,
     maxDepth: number,
-    tx?: SqlClient,
+    tx?: SqlClient
   ): Promise<EntryRow> {
-    if (!node)
+    if (!node) {
       throw new FsError("ENOENT", "no such file or directory", posixPath);
+    }
     if (node.node_type === "symlink" && node.symlink_target) {
-      if (maxDepth <= 0)
+      if (maxDepth <= 0) {
         throw new FsError(
           "ELOOP",
           "too many levels of symbolic links",
-          posixPath,
+          posixPath
         );
+      }
       const target = this.resolveLinkTargetPath(posixPath, node.symlink_target);
       return tx
         ? this.resolveEntryFollowSymlink(tx, target, maxDepth - 1)
         : this.withReadOnlyWorkspace((t) =>
-            this.resolveEntryFollowSymlink(t, target, maxDepth - 1),
+            this.resolveEntryFollowSymlink(t, target, maxDepth - 1)
           );
     }
     return node;
@@ -211,14 +236,14 @@ export class FsVisibilityBase extends FsVersionBase {
 
   protected async getBlob(
     tx: SqlClient,
-    hash: Uint8Array,
+    hash: Uint8Array
   ): Promise<BlobRow | null> {
     const r = await tx.query<BlobRow>(
       `SELECT hash, content, binary_data, size_bytes
        FROM fs_blobs
        WHERE workspace_id = $1 AND hash = $2
        LIMIT 1`,
-      [this.workspaceId, hash],
+      [this.workspaceId, hash]
     );
     return r.rows[0] ?? null;
   }
@@ -227,7 +252,7 @@ export class FsVisibilityBase extends FsVersionBase {
 
   protected async listVisibleChildren(
     tx: SqlClient,
-    parentPosix: string,
+    parentPosix: string
   ): Promise<DirChildRow[]> {
     const versionId = await this.getCurrentVersionId(tx);
     const lt = pathToLtree(parentPosix, this.workspaceId);
@@ -235,7 +260,7 @@ export class FsVisibilityBase extends FsVersionBase {
     const exc = this.buildExcludeClause("e.path", baseParams.length + 1);
     const mnt = this.buildMountClause(
       "e.path",
-      baseParams.length + 1 + exc.params.length,
+      baseParams.length + 1 + exc.params.length
     );
     const r = await tx.query<DirChildRow>(
       `WITH visible AS (
@@ -260,7 +285,7 @@ export class FsVisibilityBase extends FsVersionBase {
          ORDER BY e.path, a.depth ASC
        )
        SELECT * FROM visible WHERE node_type != $4 ORDER BY path`,
-      [...baseParams, ...exc.params, ...mnt.params],
+      [...baseParams, ...exc.params, ...mnt.params]
     );
     return r.rows;
   }
@@ -277,19 +302,19 @@ export class FsVisibilityBase extends FsVersionBase {
   protected listDirectory(
     tx: SqlClient,
     dirPosix: string,
-    userPath: string,
+    userPath: string
   ): Promise<DirChildRow[]>;
   protected listDirectory(
     tx: SqlClient,
     dirPosix: string,
     userPath: string,
-    scope: "subtree",
+    scope: "subtree"
   ): Promise<SubtreeRow[]>;
   protected async listDirectory(
     tx: SqlClient,
     dirPosix: string,
     userPath: string,
-    scope: "children" | "subtree" = "children",
+    scope: "children" | "subtree" = "children"
   ): Promise<DirChildRow[] | SubtreeRow[]> {
     if (this.isHiddenFromReads(dirPosix)) {
       throw new FsError("ENOENT", "no such file or directory", dirPosix);
@@ -300,7 +325,7 @@ export class FsVisibilityBase extends FsVersionBase {
     const exc = this.buildExcludeClause("e.path", baseParams.length + 1);
     const mnt = this.buildMountClause(
       "e.path",
-      baseParams.length + 1 + exc.params.length,
+      baseParams.length + 1 + exc.params.length
     );
     // `self_e` keeps resolveEntry's MATERIALIZED path-lookup-first shape so
     // the generic plan can't invert the join (see resolveEntry).
@@ -352,7 +377,7 @@ export class FsVisibilityBase extends FsVersionBase {
               size_bytes, mtime, depth_in_subtree
        FROM visible WHERE node_type != $4
        ORDER BY self, path`,
-      [...baseParams, ...exc.params, ...mnt.params],
+      [...baseParams, ...exc.params, ...mnt.params]
     );
     const self = r.rows[0];
     if (!self || Number(self.self) !== 0 || self.node_type === TOMBSTONE) {
@@ -360,15 +385,17 @@ export class FsVisibilityBase extends FsVersionBase {
     }
     if (self.node_type === "symlink") {
       const node = await this.resolveEntryFollowSymlink(tx, dirPosix);
-      if (node.node_type !== "directory")
+      if (node.node_type !== "directory") {
         throw new FsError("ENOTDIR", "not a directory, scandir", userPath);
+      }
       const real = ltreeToPath(node.path);
       return scope === "subtree"
         ? this.listVisibleSubtree(tx, real, false)
         : this.listVisibleChildren(tx, real);
     }
-    if (self.node_type !== "directory")
+    if (self.node_type !== "directory") {
       throw new FsError("ENOTDIR", "not a directory, scandir", userPath);
+    }
     return r.rows.slice(1);
   }
 
@@ -381,7 +408,7 @@ export class FsVisibilityBase extends FsVersionBase {
   protected async fetchVisibleEntryMap(
     tx: SqlClient,
     versionId: number,
-    scopeLtree: string,
+    scopeLtree: string
   ): Promise<Map<string, InternalEntryShape>> {
     const baseParams: SqlParam[] = [
       this.workspaceId,
@@ -392,7 +419,7 @@ export class FsVisibilityBase extends FsVersionBase {
     const exc = this.buildExcludeClause("e.path", baseParams.length + 1);
     const mnt = this.buildMountClause(
       "e.path",
-      baseParams.length + 1 + exc.params.length,
+      baseParams.length + 1 + exc.params.length
     );
     const r = await tx.query<{
       path: string;
@@ -424,7 +451,7 @@ export class FsVisibilityBase extends FsVersionBase {
         )
         SELECT path, node_type, blob_hash, symlink_target, mode, size_bytes, mtime
         FROM visible WHERE node_type != $4`,
-      [...baseParams, ...exc.params, ...mnt.params],
+      [...baseParams, ...exc.params, ...mnt.params]
     );
     const map = new Map<string, InternalEntryShape>();
     for (const row of r.rows) {
@@ -443,7 +470,7 @@ export class FsVisibilityBase extends FsVersionBase {
   protected async listVisibleSubtree(
     tx: SqlClient,
     rootPosix: string,
-    includeRoot = false,
+    includeRoot = false
   ): Promise<SubtreeRow[]> {
     const versionId = await this.getCurrentVersionId(tx);
     const lt = pathToLtree(rootPosix, this.workspaceId);
@@ -452,7 +479,7 @@ export class FsVisibilityBase extends FsVersionBase {
     const exc = this.buildExcludeClause("e.path", baseParams.length + 1);
     const mnt = this.buildMountClause(
       "e.path",
-      baseParams.length + 1 + exc.params.length,
+      baseParams.length + 1 + exc.params.length
     );
     const r = await tx.query<SubtreeRow>(
       `WITH visible AS (
@@ -477,7 +504,7 @@ export class FsVisibilityBase extends FsVersionBase {
          ORDER BY e.path, a.depth ASC
        )
        SELECT * FROM visible WHERE node_type != $4 ORDER BY path`,
-      [...baseParams, ...exc.params, ...mnt.params],
+      [...baseParams, ...exc.params, ...mnt.params]
     );
     return r.rows;
   }
@@ -487,14 +514,13 @@ export class FsVisibilityBase extends FsVersionBase {
   protected resolveLinkTargetPath(linkPath: string, target: string): string {
     let resolved: string;
     if (target.startsWith("/")) {
-      resolved = normalizePath(this.rootDir + "/" + target);
+      resolved = normalizePath(`${this.rootDir}/${target}`);
     } else {
-      resolved = normalizePath(parentPath(linkPath) + "/" + target);
+      resolved = normalizePath(`${parentPath(linkPath)}/${target}`);
     }
     this.guardRootBoundary(resolved);
     return resolved;
   }
-
 
   // -- Mappers ---------------------------------------------------------------
 

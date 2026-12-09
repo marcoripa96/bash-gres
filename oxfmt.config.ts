@@ -8,6 +8,9 @@ export default defineConfig({
     "dist/**",
     "dist-bench/**",
     "tests/fixtures/**",
+    // Not part of the library (local working folders).
+    "content/**",
+    ".kanby/**",
     "**/*.md",
   ],
 });

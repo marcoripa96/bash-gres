@@ -37,8 +37,8 @@ import {
  * Cost: O(visible paths in `V`) + O(versions in `V`'s subtree). Honors
  * `statementTimeoutMs`; large subtrees should raise the timeout.
  */
-export const detach = op(async (ctx): Promise<void> => {
-  return ctx.withWorkspace(async (tx) => {
+export const detach = op(async (ctx): Promise<void> =>
+  ctx.withWorkspace(async (tx) => {
     const versionId = await ctx.getCurrentVersionId(tx);
 
     // 1-2. Lock V's subtree (V included through its self row).
@@ -52,7 +52,7 @@ export const detach = op(async (ctx): Promise<void> => {
       `UPDATE fs_versions
        SET parent_version_id = NULL
        WHERE workspace_id = $1 AND id = $2`,
-      [ctx.workspaceId, versionId],
+      [ctx.workspaceId, versionId]
     );
 
     // 5. Remove closure rows from the subtree to ancestors outside it.
@@ -65,7 +65,7 @@ export const detach = op(async (ctx): Promise<void> => {
        WHERE workspace_id = $1
          AND version_id = $2
          AND node_type = 'tombstone'`,
-      [ctx.workspaceId, versionId],
+      [ctx.workspaceId, versionId]
     );
-  });
-});
+  })
+);

@@ -1,8 +1,16 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { setup } from "../lib/core/setup.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "lock-order-test";
@@ -54,7 +62,7 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
    * merge first.
    */
   async function writeDuringMerge(
-    write: (writer: PgFileSystem) => Promise<unknown>,
+    write: (writer: PgFileSystem) => Promise<unknown>
   ): Promise<PgFileSystem> {
     const chat = await diverged();
     let release!: () => void;
@@ -72,7 +80,11 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
       })
       .then(() => order.push("merge"));
     await called;
-    const writer = new PgFileSystem({ db: client, workspaceId: WS, version: "chat" });
+    const writer = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "chat",
+    });
     const writing = write(writer).then(() => order.push("write"));
     await new Promise((r) => setTimeout(r, 150));
     expect(order).toEqual([]);
@@ -83,7 +95,9 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
   }
 
   it("writeFile to a path the merge writes waits for the merge", async () => {
-    const chat = await writeDuringMerge((w) => w.writeFile("/dir/doc.md", "from writer\n"));
+    const chat = await writeDuringMerge((w) =>
+      w.writeFile("/dir/doc.md", "from writer\n")
+    );
     expect(await chat.readFile("/dir/doc.md")).toBe("from writer\n");
     expect(await chat.readFile("/dir/q.sql")).toBe("merged\n");
   });
@@ -93,7 +107,7 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
       w.transaction(async (tx) => {
         await tx.writeFile("/dir/doc.md", "from tx\n");
         await tx.writeFile("/dir/q.sql", "select tx\n");
-      }),
+      })
     );
     expect(await chat.readFile("/dir/doc.md")).toBe("from tx\n");
     expect(await chat.readFile("/dir/q.sql")).toBe("select tx\n");
@@ -105,17 +119,23 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
   });
 
   it("rm -r of a directory the merge writes into waits for the merge", async () => {
-    const chat = await writeDuringMerge((w) => w.rm("/dir", { recursive: true }));
+    const chat = await writeDuringMerge((w) =>
+      w.rm("/dir", { recursive: true })
+    );
     expect(await chat.exists("/dir")).toBe(false);
   });
 
   it("cp onto a path the merge writes waits for the merge", async () => {
-    const chat = await writeDuringMerge((w) => w.cp("/dir/q.sql", "/dir/doc.md"));
+    const chat = await writeDuringMerge((w) =>
+      w.cp("/dir/q.sql", "/dir/doc.md")
+    );
     expect(await chat.exists("/dir/doc.md")).toBe(true);
   });
 
   it("mv onto a path the merge writes waits for the merge", async () => {
-    const chat = await writeDuringMerge((w) => w.mv("/dir/q.sql", "/dir/doc.md"));
+    const chat = await writeDuringMerge((w) =>
+      w.mv("/dir/q.sql", "/dir/doc.md")
+    );
     expect(await chat.exists("/dir/q.sql")).toBe(false);
   });
 
@@ -128,7 +148,9 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
   });
 
   it("a write of the content the merge stores waits for the merge", async () => {
-    const chat = await writeDuringMerge((w) => w.writeFile("/same.txt", "merged\n"));
+    const chat = await writeDuringMerge((w) =>
+      w.writeFile("/same.txt", "merged\n")
+    );
     expect(await chat.readFile("/same.txt")).toBe("merged\n");
   });
 

@@ -1,5 +1,5 @@
-import type { MountSpec, SqlParam } from "./types.js";
 import { normalizePath, pathToLtree } from "./path-encoding.js";
+import type { MountSpec, SqlParam } from "./types.js";
 
 /**
  * Pre-compiled mount set: an allow-list of workspace subtrees this instance is
@@ -40,7 +40,7 @@ export interface CompiledMounts {
   /** Strict ancestors of every mount root, as internal POSIX paths. */
   ancestors: ReadonlySet<string>;
   /** ltree-encoded roots per depth; `nlevel` counts the workspace label. */
-  ltreesByDepth: Array<{ nlevel: number; ltrees: string[] }>;
+  ltreesByDepth: { nlevel: number; ltrees: string[] }[];
   /** ltree-encoded strict ancestors of every mount root. */
   ancestorLtrees: string[];
 }
@@ -65,7 +65,7 @@ function segmentsOf(path: string): string[] {
 }
 
 function prefixOf(segments: string[], depth: number): string {
-  return "/" + segments.slice(0, depth).join("/");
+  return `/${segments.slice(0, depth).join("/")}`;
 }
 
 /**
@@ -81,9 +81,11 @@ function prefixOf(segments: string[], depth: number): string {
 export function compileMounts(
   specs: MountSpec[] | undefined,
   rootDirInternal: string,
-  workspaceId: string,
+  workspaceId: string
 ): CompiledMounts {
-  if (!specs || specs.length === 0) return EMPTY;
+  if (!specs || specs.length === 0) {
+    return EMPTY;
+  }
 
   const byRoot = new Map<string, boolean>();
 
@@ -101,17 +103,23 @@ export function compileMounts(
     if (prev !== undefined) {
       // A writable spec wins for duplicate exact paths, preserving the previous
       // behavior where a later writable spec upgrades an earlier readonly one.
-      if (!readonly) byRoot.set(internal, false);
+      if (!readonly) {
+        byRoot.set(internal, false);
+      }
       continue;
     }
     byRoot.set(internal, readonly);
   }
 
-  if (byRoot.size === 0) return EMPTY;
+  if (byRoot.size === 0) {
+    return EMPTY;
+  }
 
   const hasWritableRoot = byRoot.get("/") === false;
   const hasReadonlyMount = [...byRoot.values()].some((readonly) => readonly);
-  if (hasWritableRoot && !hasReadonlyMount) return EMPTY;
+  if (hasWritableRoot && !hasReadonlyMount) {
+    return EMPTY;
+  }
 
   const rootsByDepth = new Map<number, Set<string>>();
   const ancestors = new Set<string>();
@@ -124,7 +132,9 @@ export function compileMounts(
       rootsByDepth.set(depth, roots);
     }
     roots.add(root);
-    for (let d = 0; d < depth; d++) ancestors.add(prefixOf(segments, d));
+    for (let d = 0; d < depth; d++) {
+      ancestors.add(prefixOf(segments, d));
+    }
   }
 
   const depths = [...rootsByDepth.keys()].sort((a, b) => a - b);
@@ -132,7 +142,7 @@ export function compileMounts(
     // +1 for the `w_<workspace>` label every ltree path starts with.
     nlevel: depth + 1,
     ltrees: [...rootsByDepth.get(depth)!].map((r) =>
-      pathToLtree(r, workspaceId),
+      pathToLtree(r, workspaceId)
     ),
   }));
   const ancestorLtrees = [...ancestors].map((a) => pathToLtree(a, workspaceId));
@@ -155,12 +165,20 @@ export function compileMounts(
  * `/` always lists the branches that lead to mounts).
  */
 export function mountVisible(c: CompiledMounts, internalPath: string): boolean {
-  if (c.empty || c.coversAll) return true;
-  if (internalPath === "/") return true;
+  if (c.empty || c.coversAll) {
+    return true;
+  }
+  if (internalPath === "/") {
+    return true;
+  }
   const segments = segmentsOf(internalPath);
   for (const depth of c.depths) {
-    if (depth > segments.length) break;
-    if (c.rootsByDepth.get(depth)!.has(prefixOf(segments, depth))) return true;
+    if (depth > segments.length) {
+      break;
+    }
+    if (c.rootsByDepth.get(depth)!.has(prefixOf(segments, depth))) {
+      return true;
+    }
   }
   return c.ancestors.has(internalPath);
 }
@@ -172,15 +190,21 @@ export function mountVisible(c: CompiledMounts, internalPath: string): boolean {
  */
 export function mountWritable(
   c: CompiledMounts,
-  internalPath: string,
+  internalPath: string
 ): boolean {
-  if (c.empty) return true;
+  if (c.empty) {
+    return true;
+  }
   const segments = segmentsOf(internalPath);
   for (let i = c.depths.length - 1; i >= 0; i--) {
     const depth = c.depths[i]!;
-    if (depth > segments.length) continue;
+    if (depth > segments.length) {
+      continue;
+    }
     const readonly = c.byRoot.get(prefixOf(segments, depth));
-    if (readonly !== undefined) return !readonly;
+    if (readonly !== undefined) {
+      return !readonly;
+    }
   }
   return false;
 }
@@ -198,22 +222,22 @@ export function mountWritable(
 export function mountWhereSql(
   c: CompiledMounts,
   pathExpr: string,
-  nextParamIdx: number,
+  nextParamIdx: number
 ): { sql: string; params: SqlParam[] } {
-  if (c.empty || c.coversAll) return { sql: "TRUE", params: [] };
+  if (c.empty || c.coversAll) {
+    return { sql: "TRUE", params: [] };
+  }
   const disjuncts: string[] = [];
   const params: SqlParam[] = [];
   let idx = nextParamIdx;
   for (const { nlevel, ltrees } of c.ltreesByDepth) {
     disjuncts.push(
-      `subpath(${pathExpr}, 0, ${nlevel})::text IN (SELECT unnest($${idx++}::text[]))`,
+      `subpath(${pathExpr}, 0, ${nlevel})::text IN (SELECT unnest($${idx++}::text[]))`
     );
     params.push(ltrees);
   }
   if (c.ancestorLtrees.length > 0) {
-    disjuncts.push(
-      `${pathExpr}::text IN (SELECT unnest($${idx++}::text[]))`,
-    );
+    disjuncts.push(`${pathExpr}::text IN (SELECT unnest($${idx++}::text[]))`);
     params.push(c.ancestorLtrees);
   }
   return { sql: `(${disjuncts.join(" OR ")})`, params };

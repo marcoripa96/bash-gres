@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState, useRef, useMemo } from "react";
-import { motion, AnimatePresence } from "framer-motion";
 import { CaretLeft, CaretRight } from "@phosphor-icons/react";
+import { motion, AnimatePresence } from "framer-motion";
+import { useEffect, useState, useRef, useMemo } from "react";
 
 interface TocItem {
   id: string;
@@ -24,7 +24,7 @@ export function FloatingToc({ items }: { items: TocItem[] }) {
   const next = activeIndex < items.length - 1 ? items[activeIndex + 1] : null;
 
   function scrollTo(id: string) {
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
+    document.querySelector(`#${id}`)?.scrollIntoView({ behavior: "smooth" });
   }
 
   // Track active section
@@ -33,11 +33,15 @@ export function FloatingToc({ items }: { items: TocItem[] }) {
 
     for (const item of items) {
       const el = document.getElementById(item.id);
-      if (!el) continue;
+      if (!el) {
+        continue;
+      }
 
       const observer = new IntersectionObserver(
         ([entry]) => {
-          if (entry.isIntersecting) setActive(item.id);
+          if (entry.isIntersecting) {
+            setActive(item.id);
+          }
         },
         { rootMargin: "-30% 0px -60% 0px" }
       );
@@ -67,7 +71,9 @@ export function FloatingToc({ items }: { items: TocItem[] }) {
     const link = linkRefs.current.get(active);
     const container = containerRef.current;
     const indicator = indicatorRef.current;
-    if (!link || !container || !indicator) return;
+    if (!link || !container || !indicator) {
+      return;
+    }
 
     const containerRect = container.getBoundingClientRect();
     const linkRect = link.getBoundingClientRect();
@@ -87,29 +93,31 @@ export function FloatingToc({ items }: { items: TocItem[] }) {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 20, scale: 0.95 }}
           transition={{ type: "spring", stiffness: 300, damping: 30 }}
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50"
+          className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2"
         >
           {/* Desktop: full bar */}
           <div
             ref={containerRef}
-            className={`hidden md:flex relative items-center gap-0.5 px-1.5 py-1.5 rounded-full ${glassClass}`}
+            className={`relative hidden items-center gap-0.5 rounded-full px-1.5 py-1.5 md:flex ${glassClass}`}
           >
             <div
               ref={indicatorRef}
-              className="absolute top-1.5 left-0 h-[calc(100%-12px)] rounded-full bg-white/[0.08] transition-all duration-300 ease-[cubic-bezier(0.25,0.1,0.25,1)] pointer-events-none"
+              className="pointer-events-none absolute top-1.5 left-0 h-[calc(100%-12px)] rounded-full bg-white/[0.08] transition-all duration-300 ease-[cubic-bezier(0.25,0.1,0.25,1)]"
             />
             {items.map((item) => (
               <a
                 key={item.id}
                 ref={(el) => {
-                  if (el) linkRefs.current.set(item.id, el);
+                  if (el) {
+                    linkRefs.current.set(item.id, el);
+                  }
                 }}
                 href={`#${item.id}`}
                 onClick={(e) => {
                   e.preventDefault();
                   scrollTo(item.id);
                 }}
-                className={`relative z-10 px-3 py-1.5 text-[12px] font-mono font-medium whitespace-nowrap rounded-full transition-colors duration-200 ${
+                className={`relative z-10 rounded-full px-3 py-1.5 font-mono text-[12px] font-medium whitespace-nowrap transition-colors duration-200 ${
                   active === item.id
                     ? "text-foreground"
                     : "text-zinc-500 hover:text-zinc-300"
@@ -122,19 +130,19 @@ export function FloatingToc({ items }: { items: TocItem[] }) {
 
           {/* Mobile: prev / current / next */}
           <div
-            className={`flex md:hidden items-center gap-1 px-1.5 py-1.5 rounded-full ${glassClass}`}
+            className={`flex items-center gap-1 rounded-full px-1.5 py-1.5 md:hidden ${glassClass}`}
           >
             <button
               onClick={() => prev && scrollTo(prev.id)}
               disabled={!prev}
-              className="relative z-10 flex items-center gap-1 pl-2.5 pr-1.5 py-1.5 rounded-full text-zinc-500 hover:text-zinc-300 disabled:opacity-0 disabled:pointer-events-none transition-all duration-200 active:scale-[0.92]"
+              className="relative z-10 flex items-center gap-1 rounded-full py-1.5 pr-1.5 pl-2.5 text-zinc-500 transition-all duration-200 hover:text-zinc-300 active:scale-[0.92] disabled:pointer-events-none disabled:opacity-0"
               aria-label="Previous section"
             >
               <CaretLeft size={12} weight="bold" />
-              <span className="text-[11px] font-mono">prev</span>
+              <span className="font-mono text-[11px]">prev</span>
             </button>
 
-            <div className="relative z-10 overflow-hidden min-w-[5rem]">
+            <div className="relative z-10 min-w-[5rem] overflow-hidden">
               <AnimatePresence mode="popLayout" initial={false}>
                 <motion.span
                   key={active}
@@ -142,7 +150,7 @@ export function FloatingToc({ items }: { items: TocItem[] }) {
                   animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
                   exit={{ opacity: 0, y: -8, filter: "blur(4px)" }}
                   transition={{ duration: 0.25, ease: [0.25, 0.1, 0.25, 1] }}
-                  className="block px-3 py-1 text-[12px] font-mono font-medium text-foreground whitespace-nowrap text-center"
+                  className="text-foreground block px-3 py-1 text-center font-mono text-[12px] font-medium whitespace-nowrap"
                 >
                   {items[activeIndex]?.label}
                 </motion.span>
@@ -152,10 +160,10 @@ export function FloatingToc({ items }: { items: TocItem[] }) {
             <button
               onClick={() => next && scrollTo(next.id)}
               disabled={!next}
-              className="relative z-10 flex items-center gap-1 pl-1.5 pr-2.5 py-1.5 rounded-full text-zinc-500 hover:text-zinc-300 disabled:opacity-0 disabled:pointer-events-none transition-all duration-200 active:scale-[0.92]"
+              className="relative z-10 flex items-center gap-1 rounded-full py-1.5 pr-2.5 pl-1.5 text-zinc-500 transition-all duration-200 hover:text-zinc-300 active:scale-[0.92] disabled:pointer-events-none disabled:opacity-0"
               aria-label="Next section"
             >
-              <span className="text-[11px] font-mono">next</span>
+              <span className="font-mono text-[11px]">next</span>
               <CaretRight size={12} weight="bold" />
             </button>
           </div>

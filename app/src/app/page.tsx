@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
-import { Hero } from "@/components/hero";
-import { Footer } from "@/components/footer";
+
 import { CodeBlock } from "@/components/code-block";
 import { CodeTabs } from "@/components/code-tabs";
 import { DriverTabProvider } from "@/components/driver-tab-context";
-import { ScrollReveal } from "@/components/scroll-reveal";
 import { FloatingToc } from "@/components/floating-toc";
+import { Footer } from "@/components/footer";
+import { Hero } from "@/components/hero";
+import { ScrollReveal } from "@/components/scroll-reveal";
 import { highlight } from "@/lib/highlight";
 
 export const metadata: Metadata = {
@@ -28,10 +29,10 @@ function Section({
   return (
     <section id={id} className="scroll-mt-20">
       <ScrollReveal>
-        <p className="font-mono text-xs font-medium tracking-widest uppercase text-muted mb-2">
+        <p className="text-muted mb-2 font-mono text-xs font-medium tracking-widest uppercase">
           {label}
         </p>
-        <h2 className="text-2xl md:text-3xl tracking-tighter leading-none font-semibold">
+        <h2 className="text-2xl leading-none font-semibold tracking-tighter md:text-3xl">
           {title}
         </h2>
       </ScrollReveal>
@@ -50,9 +51,21 @@ const TOC = [
 ];
 
 const INSTALL_TABS = [
-  { label: "postgres.js", code: `npm install bash-gres postgres just-bash`, lang: "bash" },
-  { label: "node-postgres", code: `npm install bash-gres pg just-bash`, lang: "bash" },
-  { label: "Drizzle ORM", code: `npm install bash-gres drizzle-orm just-bash`, lang: "bash" },
+  {
+    label: "postgres.js",
+    code: `npm install bash-gres postgres just-bash`,
+    lang: "bash",
+  },
+  {
+    label: "node-postgres",
+    code: `npm install bash-gres pg just-bash`,
+    lang: "bash",
+  },
+  {
+    label: "Drizzle ORM",
+    code: `npm install bash-gres drizzle-orm just-bash`,
+    lang: "bash",
+  },
 ];
 
 const CONNECT_TABS = [
@@ -133,45 +146,47 @@ export default async function Home() {
     <>
       <Hero />
       <FloatingToc items={TOC} />
-      <main className="max-w-[768px] mx-auto px-6 lg:px-8 pt-20 lg:pt-28 pb-24">
+      <main className="mx-auto max-w-[768px] px-6 pt-20 pb-24 lg:px-8 lg:pt-28">
         <div className="space-y-20">
           <DriverTabProvider defaultLabel="postgres.js">
-          {/* Install */}
-          <Section id="install" label="01" title="Install">
-            <p className="text-sm text-muted-foreground leading-relaxed">
-              Install BashGres with your preferred PostgreSQL driver and{" "}
-              <a
-                href="https://github.com/nichochar/just-bash"
-                className="text-foreground/70 underline underline-offset-2 hover:text-foreground transition-colors"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                just-bash
-              </a>
-              :
-            </p>
-            <CodeTabs tabs={installTabs} />
-          </Section>
+            {/* Install */}
+            <Section id="install" label="01" title="Install">
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                Install BashGres with your preferred PostgreSQL driver and{" "}
+                <a
+                  href="https://github.com/nichochar/just-bash"
+                  className="text-foreground/70 hover:text-foreground underline underline-offset-2 transition-colors"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  just-bash
+                </a>
+                :
+              </p>
+              <CodeTabs tabs={installTabs} />
+            </Section>
 
-          {/* Connect */}
-          <Section id="connect" label="02" title="Connect">
-            <p className="text-sm text-muted-foreground leading-relaxed">
-              Create a{" "}
-              <code className="font-mono text-foreground/80">PgFileSystem</code>{" "}
-              , a PostgreSQL-backed virtual filesystem scoped to a workspace.{" "}
-              <code className="font-mono text-foreground/80">setup()</code>{" "}
-              creates tables, indexes, and extensions idempotently.
-            </p>
-            <CodeTabs tabs={connectTabs} />
-          </Section>
+            {/* Connect */}
+            <Section id="connect" label="02" title="Connect">
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                Create a{" "}
+                <code className="text-foreground/80 font-mono">
+                  PgFileSystem
+                </code>{" "}
+                , a PostgreSQL-backed virtual filesystem scoped to a workspace.{" "}
+                <code className="text-foreground/80 font-mono">setup()</code>{" "}
+                creates tables, indexes, and extensions idempotently.
+              </p>
+              <CodeTabs tabs={connectTabs} />
+            </Section>
           </DriverTabProvider>
 
           {/* Filesystem */}
           <Section id="filesystem" label="03" title="Filesystem">
-            <p className="text-sm text-muted-foreground leading-relaxed">
+            <p className="text-muted-foreground text-sm leading-relaxed">
               The API mirrors Node.js{" "}
-              <code className="font-mono text-foreground/80">fs</code>.
-              All operations are transactional and scoped to the workspace.
+              <code className="text-foreground/80 font-mono">fs</code>. All
+              operations are transactional and scoped to the workspace.
             </p>
             <CodeBlock
               code={`// Write & read
@@ -227,20 +242,20 @@ const hybrid = await fs.hybridSearch("transformer architecture", {
 
           {/* Bash */}
           <Section id="bash" label="04" title="Bash">
-            <p className="text-sm text-muted-foreground leading-relaxed">
-              Pass <code className="font-mono text-foreground/80">PgFileSystem</code>{" "}
+            <p className="text-muted-foreground text-sm leading-relaxed">
+              Pass{" "}
+              <code className="text-foreground/80 font-mono">PgFileSystem</code>{" "}
               to{" "}
               <a
                 href="https://github.com/nichochar/just-bash"
-                className="text-foreground/70 underline underline-offset-2 hover:text-foreground transition-colors"
+                className="text-foreground/70 hover:text-foreground underline underline-offset-2 transition-colors"
                 target="_blank"
                 rel="noopener noreferrer"
               >
                 just-bash
               </a>{" "}
-              and get a complete bash environment: 60+ commands,
-              pipes, redirects, variables, loops, all persisted in
-              PostgreSQL.
+              and get a complete bash environment: 60+ commands, pipes,
+              redirects, variables, loops, all persisted in PostgreSQL.
             </p>
             <CodeBlock code={BASH_CODE} />
           </Section>

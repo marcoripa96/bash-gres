@@ -16,12 +16,14 @@
  */
 import { writeFileSync, appendFileSync, existsSync } from "node:fs";
 import { hrtime } from "node:process";
-import postgresLib from "postgres";
-import pg from "pg";
+
 import { drizzle } from "drizzle-orm/postgres-js";
-import { createPostgresClient } from "../lib/adapters/postgres/index.js";
-import { createNodePgClient } from "../lib/adapters/node-postgres/index.js";
+import pg from "pg";
+import postgresLib from "postgres";
+
 import { createDrizzleClient } from "../lib/adapters/drizzle/adapter.js";
+import { createNodePgClient } from "../lib/adapters/node-postgres/index.js";
+import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { setup } from "../lib/core/setup.js";
 import type { SqlClient } from "../lib/core/types.js";
@@ -83,12 +85,18 @@ function ms(ns: bigint): number {
 }
 
 function fmtMs(n: number): string {
-  if (n < 1) return `${n.toFixed(3)} ms`;
-  if (n < 100) return `${n.toFixed(2)} ms`;
+  if (n < 1) {
+    return `${n.toFixed(3)} ms`;
+  }
+  if (n < 100) {
+    return `${n.toFixed(2)} ms`;
+  }
   return `${n.toFixed(1)} ms`;
 }
 
-async function time<T>(fn: () => Promise<T>): Promise<{ result: T; ns: bigint }> {
+async function time<T>(
+  fn: () => Promise<T>
+): Promise<{ result: T; ns: bigint }> {
   const t0 = hrtime.bigint();
   const result = await fn();
   return { result, ns: hrtime.bigint() - t0 };
@@ -115,20 +123,18 @@ interface Sample {
 
 async function resetWorkspace(client: SqlClient, ws: string) {
   await client.query("DELETE FROM fs_entries WHERE workspace_id = $1", [ws]);
-  await client.query(
-    "DELETE FROM version_ancestors WHERE workspace_id = $1",
-    [ws],
-  );
+  await client.query("DELETE FROM version_ancestors WHERE workspace_id = $1", [
+    ws,
+  ]);
   await client.query("DELETE FROM fs_versions WHERE workspace_id = $1", [ws]);
-  await client.query(
-    "DELETE FROM fs_version_roots WHERE workspace_id = $1",
-    [ws],
-  );
+  await client.query("DELETE FROM fs_version_roots WHERE workspace_id = $1", [
+    ws,
+  ]);
   await client.query("DELETE FROM fs_blobs WHERE workspace_id = $1", [ws]);
 }
 
 async function runWorkload(handle: AdapterHandle): Promise<Sample[]> {
-  const ws = `bench-adapter-${handle.name.replace(/[^a-z0-9]/gi, "-")}`;
+  const ws = `bench-adapter-${handle.name.replaceAll(/[^a-z0-9]/gi, "-")}`;
   await resetWorkspace(handle.client, ws);
 
   const fs = new PgFileSystem({
@@ -159,7 +165,9 @@ async function runWorkload(handle: AdapterHandle): Promise<Sample[]> {
     const ITER = 200;
     const latencies: number[] = [];
     // Warm up
-    for (let i = 0; i < 20; i++) await fs.readFile(`/bulk/0.txt`);
+    for (let i = 0; i < 20; i++) {
+      await fs.readFile(`/bulk/0.txt`);
+    }
     for (let i = 0; i < ITER; i++) {
       const { ns } = await time(() => fs.readFile(`/bulk/${i % 200}.txt`));
       latencies.push(ms(ns));
@@ -176,7 +184,9 @@ async function runWorkload(handle: AdapterHandle): Promise<Sample[]> {
   {
     const ITER = 50;
     const latencies: number[] = [];
-    for (let i = 0; i < 5; i++) await fs.readdir("/bulk");
+    for (let i = 0; i < 5; i++) {
+      await fs.readdir("/bulk");
+    }
     for (let i = 0; i < ITER; i++) {
       const { ns } = await time(() => fs.readdir("/bulk"));
       latencies.push(ms(ns));
@@ -193,7 +203,9 @@ async function runWorkload(handle: AdapterHandle): Promise<Sample[]> {
   {
     const N = 50;
     const blob = new Uint8Array(64 * 1024);
-    for (let i = 0; i < blob.length; i++) blob[i] = (i * 31 + 7) & 0xff;
+    for (let i = 0; i < blob.length; i++) {
+      blob[i] = (i * 31 + 7) & 0xff;
+    }
     const t0 = hrtime.bigint();
     for (let i = 0; i < N; i++) {
       // Each file gets a different first byte so blobs aren't deduped.
@@ -210,7 +222,9 @@ async function runWorkload(handle: AdapterHandle): Promise<Sample[]> {
   {
     const ITER = 200;
     const latencies: number[] = [];
-    for (let i = 0; i < 10; i++) await fs.stat("/bulk/0.txt");
+    for (let i = 0; i < 10; i++) {
+      await fs.stat("/bulk/0.txt");
+    }
     for (let i = 0; i < ITER; i++) {
       const { ns } = await time(() => fs.stat(`/bulk/${i % 200}.txt`));
       latencies.push(ms(ns));
@@ -226,7 +240,7 @@ async function runWorkload(handle: AdapterHandle): Promise<Sample[]> {
   // -- Scenario: recursive cp (200 files) ---------------------------------
   {
     const { ns } = await time(() =>
-      fs.cp("/bulk", "/bulk-copy", { recursive: true }),
+      fs.cp("/bulk", "/bulk-copy", { recursive: true })
     );
     samples.push({
       scenario: `cp -r (200 files)`,
@@ -250,16 +264,14 @@ async function runWorkload(handle: AdapterHandle): Promise<Sample[]> {
 
 function formatTable(
   scenarios: string[],
-  results: Map<string, Sample[]>,
+  results: Map<string, Sample[]>
 ): string {
-  const adapters = Array.from(results.keys());
+  const adapters = [...results.keys()];
   const lines: string[] = [];
 
-  lines.push("");
-  lines.push("### Total elapsed");
-  lines.push("");
-  lines.push("| Scenario | " + adapters.join(" | ") + " |");
-  lines.push("| --- | " + adapters.map(() => "---").join(" | ") + " |");
+  lines.push("", "### Total elapsed");
+  lines.push("", "| Scenario | " + adapters.join(" | ") + " |");
+  lines.push(`| --- | ${adapters.map(() => "---").join(" | ")} |`);
   for (const scenario of scenarios) {
     const row: string[] = [scenario];
     for (const adapter of adapters) {
@@ -267,7 +279,7 @@ function formatTable(
       const s = samples.find((x) => x.scenario === scenario);
       row.push(s ? fmtMs(s.totalMs) : "—");
     }
-    lines.push("| " + row.join(" | ") + " |");
+    lines.push(`| ${row.join(" | ")} |`);
   }
 
   // Median + p95 only for scenarios that recorded them
@@ -275,16 +287,16 @@ function formatTable(
     for (const adapter of adapters) {
       const samples = results.get(adapter) ?? [];
       const s = samples.find((x) => x.scenario === sc);
-      if (s?.medianMs !== undefined) return true;
+      if (s?.medianMs !== undefined) {
+        return true;
+      }
     }
     return false;
   });
   if (latencyScenarios.length > 0) {
-    lines.push("");
-    lines.push("### Per-call latency (median / p95)");
-    lines.push("");
-    lines.push("| Scenario | " + adapters.join(" | ") + " |");
-    lines.push("| --- | " + adapters.map(() => "---").join(" | ") + " |");
+    lines.push("", "### Per-call latency (median / p95)");
+    lines.push("", "| Scenario | " + adapters.join(" | ") + " |");
+    lines.push(`| --- | ${adapters.map(() => "---").join(" | ")} |`);
     for (const scenario of latencyScenarios) {
       const row: string[] = [scenario];
       for (const adapter of adapters) {
@@ -296,7 +308,7 @@ function formatTable(
           row.push("—");
         }
       }
-      lines.push("| " + row.join(" | ") + " |");
+      lines.push(`| ${row.join(" | ")} |`);
     }
   }
 
@@ -305,16 +317,16 @@ function formatTable(
 
 function printConsoleTable(
   scenarios: string[],
-  results: Map<string, Sample[]>,
+  results: Map<string, Sample[]>
 ) {
-  const adapters = Array.from(results.keys());
+  const adapters = [...results.keys()];
   const colWidth = 18;
   const scenarioWidth = 40;
 
   const header =
     "Scenario".padEnd(scenarioWidth) +
     adapters.map((a) => a.padStart(colWidth)).join("");
-  console.log("\n" + header);
+  console.log(`\n${header}`);
   console.log("-".repeat(header.length));
 
   for (const scenario of scenarios) {
@@ -332,14 +344,16 @@ function printConsoleTable(
   const latencyScenarios = scenarios.filter((sc) =>
     adapters.some((adapter) =>
       (results.get(adapter) ?? []).some(
-        (x) => x.scenario === sc && x.medianMs !== undefined,
-      ),
-    ),
+        (x) => x.scenario === sc && x.medianMs !== undefined
+      )
+    )
   );
-  if (latencyScenarios.length === 0) return;
+  if (latencyScenarios.length === 0) {
+    return;
+  }
 
   console.log(
-    "\nPer-call latency (median / p95):\n" + "-".repeat(header.length),
+    `\nPer-call latency (median / p95):\n${"-".repeat(header.length)}`
   );
   for (const scenario of latencyScenarios) {
     let row = scenario.padEnd(scenarioWidth);
@@ -369,12 +383,12 @@ async function main() {
   await setupSql.end();
 
   const adapterNames = Object.keys(ADAPTER_FACTORIES).filter(
-    (n) => SELECTED.length === 0 || SELECTED.includes(n),
+    (n) => SELECTED.length === 0 || SELECTED.includes(n)
   );
 
   if (adapterNames.length === 0) {
     throw new Error(
-      `No adapters selected. Available: ${Object.keys(ADAPTER_FACTORIES).join(", ")}`,
+      `No adapters selected. Available: ${Object.keys(ADAPTER_FACTORIES).join(", ")}`
     );
   }
 
@@ -395,10 +409,11 @@ async function main() {
       }
       for (const s of samples) {
         console.log(
-          `  ${s.scenario.padEnd(40)} total=${fmtMs(s.totalMs).padStart(10)}` +
-            (s.medianMs !== undefined && s.p95Ms !== undefined
+          `  ${s.scenario.padEnd(40)} total=${fmtMs(s.totalMs).padStart(10)}${
+            s.medianMs !== undefined && s.p95Ms !== undefined
               ? `  median=${fmtMs(s.medianMs).padStart(8)}  p95=${fmtMs(s.p95Ms).padStart(8)}`
-              : ""),
+              : ""
+          }`
         );
       }
     } finally {
@@ -418,7 +433,7 @@ async function main() {
   console.log(`\nAppended results to ${OUTFILE}`);
 }
 
-main().catch((e) => {
-  console.error(e);
+main().catch((error) => {
+  console.error(error);
   process.exit(1);
 });

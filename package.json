@@ -2,6 +2,21 @@
   "name": "bash-gres",
   "version": "4.2.0",
   "description": "PostgreSQL-backed virtual filesystem with bash command interface",
+  "keywords": [
+    "ai-agent",
+    "bash",
+    "bm25",
+    "drizzle",
+    "filesystem",
+    "ltree",
+    "pg_textsearch",
+    "postgresql",
+    "virtual-filesystem"
+  ],
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
   "type": "module",
   "exports": {
     ".": {
@@ -31,9 +46,6 @@
     },
     "./package.json": "./package.json"
   },
-  "files": [
-    "dist"
-  ],
   "scripts": {
     "build": "tsc",
     "test": "bun scripts/test.ts",
@@ -49,18 +61,22 @@
     "check": "ultracite check",
     "fix": "ultracite fix"
   },
-  "keywords": [
-    "postgresql",
-    "filesystem",
-    "bash",
-    "drizzle",
-    "ltree",
-    "pg_textsearch",
-    "bm25",
-    "virtual-filesystem",
-    "ai-agent"
-  ],
-  "license": "MIT",
+  "devDependencies": {
+    "@testcontainers/postgresql": "^10.0.0",
+    "@types/bun": "1.4.5",
+    "@types/node": "^25.5.2",
+    "@types/pg": "^8.20.0",
+    "drizzle-kit": "^1.0.0-rc.6",
+    "drizzle-orm": "^1.0.0-rc.6",
+    "just-bash": "^2.14.0",
+    "oxfmt": "0.76.0",
+    "oxlint": "1.91.0",
+    "pg": "^8.20.0",
+    "postgres": "^3.4.8",
+    "testcontainers": "^10.0.0",
+    "typescript": "^5.7.0",
+    "ultracite": "8.1.1"
+  },
   "peerDependencies": {
     "drizzle-orm": ">=1.0.0-rc.6",
     "just-bash": ">=2.0.0",
@@ -80,22 +96,6 @@
     "just-bash": {
       "optional": true
     }
-  },
-  "devDependencies": {
-    "@testcontainers/postgresql": "^10.0.0",
-    "@types/bun": "1.4.5",
-    "@types/node": "^25.5.2",
-    "@types/pg": "^8.20.0",
-    "drizzle-kit": "^1.0.0-rc.6",
-    "drizzle-orm": "^1.0.0-rc.6",
-    "just-bash": "^2.14.0",
-    "oxfmt": "0.76.0",
-    "oxlint": "1.91.0",
-    "pg": "^8.20.0",
-    "postgres": "^3.4.8",
-    "testcontainers": "^10.0.0",
-    "typescript": "^5.7.0",
-    "ultracite": "8.1.1"
   },
   "packageManager": "bun@1.4.5"
 }

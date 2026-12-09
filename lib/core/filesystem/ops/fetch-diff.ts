@@ -1,13 +1,13 @@
-import type { SqlClient, SqlParam, VersionDiffEntry } from "../../types.js";
 import { ltreeToPath } from "../../path-encoding.js";
+import type { SqlClient, SqlParam, VersionDiffEntry } from "../../types.js";
 import {
   classifyDiffChange,
   fillDiffContent,
   mapDiffSide,
   needsBlobContent,
   NO_DIFF_CONTENT,
-  type DiffContentMode,
 } from "../internals/entry-shapes.js";
+import type { DiffContentMode } from "../internals/entry-shapes.js";
 import type { DiffRow } from "../internals/rows.js";
 import { op } from "./context.js";
 
@@ -38,15 +38,16 @@ const FULL_T_CONTENT_COLS = `
  * restricted to changed paths (already filtered by the equal-row WHERE
  * clause) so identical files never touch the blob table.
  */
-export const fetchDiff = op(async (
-  ctx,
-  tx: SqlClient,
-  ourId: number,
-  theirId: number,
-  scopeLtree: string,
-  page: { cursor: string | null; limit: number } | null,
-  contentMode: DiffContentMode = NO_DIFF_CONTENT,
-): Promise<{ entries: VersionDiffEntry[]; lastLtree: string | null }> => {
+export const fetchDiff = op(
+  async (
+    ctx,
+    tx: SqlClient,
+    ourId: number,
+    theirId: number,
+    scopeLtree: string,
+    page: { cursor: string | null; limit: number } | null,
+    contentMode: DiffContentMode = NO_DIFF_CONTENT
+  ): Promise<{ entries: VersionDiffEntry[]; lastLtree: string | null }> => {
     const includeContent = needsBlobContent(contentMode);
     const params: SqlParam[] = [ctx.workspaceId, ourId, theirId, scopeLtree];
     let cursorClause = "";
@@ -64,8 +65,12 @@ export const fetchDiff = op(async (
     const mnt = ctx.buildMountClause("e.path", params.length + 1);
     params.push(...mnt.params);
 
-    const oContentCols = includeContent ? FULL_O_CONTENT_COLS : NULL_O_CONTENT_COLS;
-    const tContentCols = includeContent ? FULL_T_CONTENT_COLS : NULL_T_CONTENT_COLS;
+    const oContentCols = includeContent
+      ? FULL_O_CONTENT_COLS
+      : NULL_O_CONTENT_COLS;
+    const tContentCols = includeContent
+      ? FULL_T_CONTENT_COLS
+      : NULL_T_CONTENT_COLS;
     const oBlobJoin = includeContent
       ? `LEFT JOIN fs_blobs ob ON ob.workspace_id = $1 AND ob.hash = ours.blob_hash`
       : "";
@@ -156,7 +161,7 @@ export const fetchDiff = op(async (
         row.o_link,
         row.o_mode,
         row.o_size,
-        row.o_mtime,
+        row.o_mtime
       );
       const after = mapDiffSide(
         row.t_type,
@@ -164,7 +169,7 @@ export const fetchDiff = op(async (
         row.t_link,
         row.t_mode,
         row.t_size,
-        row.t_mtime,
+        row.t_mtime
       );
       const entry: VersionDiffEntry = {
         path: ctx.toUserPath(ltreeToPath(row.path)),
@@ -177,12 +182,12 @@ export const fetchDiff = op(async (
           entry,
           contentMode,
           { content: row.o_content, binary: row.o_binary },
-          { content: row.t_content, binary: row.t_binary },
+          { content: row.t_content, binary: row.t_binary }
         );
       }
       entries.push(entry);
     }
-    const lastLtree =
-      result.rows.length > 0 ? result.rows[result.rows.length - 1]!.path : null;
+    const lastLtree = result.rows.length > 0 ? result.rows.at(-1)!.path : null;
     return { entries, lastLtree };
-  });
+  }
+);

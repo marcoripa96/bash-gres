@@ -1,10 +1,18 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
-import { setup } from "../lib/core/setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { GrepPatternError } from "../lib/core/grep-pattern.js";
 import { GREP_PROBE_LIMIT, GREP_TRGM_INDEX } from "../lib/core/grep.js";
+import { setup } from "../lib/core/setup.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "grep-workspace";
@@ -72,7 +80,7 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
           Array.from({ length: 50 }, (_, i) => ({
             path: `/filler/f${i}.txt`,
             content: `filler line ${i}\nnothing to see\n`,
-          })),
+          }))
         );
       }
     });
@@ -80,8 +88,18 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
     it("finds substrings inside words, with line numbers, in path order", async () => {
       const hits = await fs.grep("UserBy");
       expect(hits).toEqual([
-        { path: "/src/auth.ts", line: 1, text: "import { getUserById } from './users';", context: false },
-        { path: "/src/auth.ts", line: 4, text: "  const user = getUserById(token);", context: false },
+        {
+          path: "/src/auth.ts",
+          line: 1,
+          text: "import { getUserById } from './users';",
+          context: false,
+        },
+        {
+          path: "/src/auth.ts",
+          line: 4,
+          text: "  const user = getUserById(token);",
+          context: false,
+        },
       ]);
       expect((await fs.grep("authent")).map((h) => [h.path, h.line])).toEqual([
         ["/docs/README.md", 3],
@@ -96,14 +114,23 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
     it("reads extended regexes by default", async () => {
       const hits = await fs.grep("^export (function|const) [a-z]+");
       expect(hits.map((h) => h.line)).toEqual([3]);
-      expect((await fs.grep("getUser[A-Z]\\w+\\(")).map((h) => h.line)).toEqual([4]);
-      expect((await fs.grep("\\d{4}")).map((h) => h.path)).toEqual(["/docs/README.md"]);
+      expect((await fs.grep("getUser[A-Z]\\w+\\(")).map((h) => h.line)).toEqual(
+        [4]
+      );
+      expect((await fs.grep("\\d{4}")).map((h) => h.path)).toEqual([
+        "/docs/README.md",
+      ]);
     });
 
     it("reads basic regexes with syntax: basic", async () => {
       // In a BRE, ( and | are literal; \( \| are the operators.
       expect(await fs.grep("authenticate()", { syntax: "basic" })).toEqual([
-        { path: "/docs/README.md", line: 3, text: "Call authenticate() with a token.", context: false },
+        {
+          path: "/docs/README.md",
+          line: 3,
+          text: "Call authenticate() with a token.",
+          context: false,
+        },
       ]);
       const alt = await fs.grep("\\(Costs\\|Call\\)", { syntax: "basic" });
       expect(alt.map((h) => h.line)).toEqual([3, 4]);
@@ -112,7 +139,9 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
     it("treats every character literally with syntax: fixed", async () => {
       const hits = await fs.grep("$5 (a.k.a.", { syntax: "fixed" });
       expect(hits.map((h) => h.line)).toEqual([4]);
-      expect(await fs.grep("a.k.a", { syntax: "fixed", path: "/src" })).toEqual([]);
+      expect(await fs.grep("a.k.a", { syntax: "fixed", path: "/src" })).toEqual(
+        []
+      );
       // `_` and `%` are not LIKE wildcards here.
       expect(await fs.grep("a_k", { syntax: "fixed" })).toEqual([]);
       expect(await fs.grep("%", { syntax: "fixed" })).toEqual([]);
@@ -123,7 +152,9 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
       const hits = await fs.grep("auth service", { ignoreCase: true });
       expect(hits.map((h) => h.line)).toEqual([1]);
       const regex = await fs.grep("^auth", { ignoreCase: true });
-      expect(regex.map((h) => [h.path, h.line])).toEqual([["/docs/README.md", 5]]);
+      expect(regex.map((h) => [h.path, h.line])).toEqual([
+        ["/docs/README.md", 5],
+      ]);
     });
 
     it("matches whole words and whole lines", async () => {
@@ -143,25 +174,30 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
 
     it("caps lines per file and in total", async () => {
       const perFile = await fs.grep("a", { maxPerFile: 1 });
-      expect(perFile.map((h) => h.path)).toEqual(["/docs/README.md", "/src/auth.ts"]);
+      expect(perFile.map((h) => h.path)).toEqual([
+        "/docs/README.md",
+        "/src/auth.ts",
+      ]);
       const total = await fs.grep("a", { limit: 3 });
       expect(total).toHaveLength(3);
       expect(total.every((h) => h.path === "/docs/README.md")).toBe(true);
     });
 
     it("scopes to a directory or a single file", async () => {
-      expect((await fs.grep("auth", { path: "/src" })).map((h) => h.path)).toEqual([
-        "/src/auth.ts",
-      ]);
       expect(
-        (await fs.grep("token", { path: "/docs/README.md" })).map((h) => h.line),
+        (await fs.grep("auth", { path: "/src" })).map((h) => h.path)
+      ).toEqual(["/src/auth.ts"]);
+      expect(
+        (await fs.grep("token", { path: "/docs/README.md" })).map((h) => h.line)
       ).toEqual([3]);
       expect(await fs.grep("token", { path: "/missing" })).toEqual([]);
     });
 
     it("counts lines as grep does: no phantom line after a final newline", async () => {
       await fs.writeFile("/lines.txt", "a\n\nb\n");
-      expect((await fs.grep("^$", { path: "/lines.txt" })).map((h) => h.line)).toEqual([2]);
+      expect(
+        (await fs.grep("^$", { path: "/lines.txt" })).map((h) => h.line)
+      ).toEqual([2]);
       await fs.writeFile("/empty.txt", "");
       expect(await fs.grep("", { path: "/empty.txt" })).toEqual([]);
       await fs.writeFile("/crlf.txt", "one\r\ntwo\r\n");
@@ -171,22 +207,37 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
     });
 
     it("skips binary files", async () => {
-      await fs.writeFile("/bin.dat", new Uint8Array([0x00, 0x61, 0x75, 0x74, 0x68, 0xff]));
-      expect((await fs.grep("auth", { ignoreCase: true })).some((h) => h.path === "/bin.dat")).toBe(false);
+      await fs.writeFile(
+        "/bin.dat",
+        new Uint8Array([0x00, 0x61, 0x75, 0x74, 0x68, 0xff])
+      );
+      expect(
+        (await fs.grep("auth", { ignoreCase: true })).some(
+          (h) => h.path === "/bin.dat"
+        )
+      ).toBe(false);
     });
 
     it("reports every path a shared blob is visible at", async () => {
       await fs.writeFile("/copy/auth.ts", AUTH);
       const hits = await fs.grep("isActive");
-      expect(hits.map((h) => h.path)).toEqual(["/copy/auth.ts", "/src/auth.ts"]);
+      expect(hits.map((h) => h.path)).toEqual([
+        "/copy/auth.ts",
+        "/src/auth.ts",
+      ]);
     });
 
     it("sees the handle's version only", async () => {
       const forked = await fs.fork("feature");
-      await forked.writeFile("/src/auth.ts", AUTH.replace("isActive", "isEnabled"));
+      await forked.writeFile(
+        "/src/auth.ts",
+        AUTH.replace("isActive", "isEnabled")
+      );
       await forked.rm("/docs/README.md");
 
-      expect((await fs.grep("isActive")).map((h) => h.path)).toEqual(["/src/auth.ts"]);
+      expect((await fs.grep("isActive")).map((h) => h.path)).toEqual([
+        "/src/auth.ts",
+      ]);
       expect(await fs.grep("isEnabled")).toEqual([]);
       expect(await forked.grep("isActive")).toEqual([]);
       expect((await forked.grep("isEnabled")).map((h) => h.line)).toEqual([5]);
@@ -194,7 +245,11 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
     });
 
     it("honors excludes and mounts", async () => {
-      const excluded = new PgFileSystem({ db: client, workspaceId: WS, exclude: ["docs"] });
+      const excluded = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        exclude: ["docs"],
+      });
       expect((await excluded.grep("authenticate")).map((h) => h.path)).toEqual([
         "/src/auth.ts",
       ]);
@@ -209,17 +264,24 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
     });
 
     it("never reads another workspace's files", async () => {
-      const other = new PgFileSystem({ db: client, workspaceId: `${WS}-other` });
+      const other = new PgFileSystem({
+        db: client,
+        workspaceId: `${WS}-other`,
+      });
       await resetWorkspace(client, `${WS}-other`);
       await other.init();
       await other.writeFile("/secret.txt", "authenticate elsewhere");
-      expect((await fs.grep("elsewhere"))).toEqual([]);
-      expect((await other.grep("elsewhere")).map((h) => h.path)).toEqual(["/secret.txt"]);
+      expect(await fs.grep("elsewhere")).toEqual([]);
+      expect((await other.grep("elsewhere")).map((h) => h.path)).toEqual([
+        "/secret.txt",
+      ]);
     });
 
     it("searches several paths in one call, each file once", async () => {
       await fs.writeFile("/notes.txt", "authenticate here too\n");
-      const hits = await fs.grep("authenticate", { path: ["/src", "/notes.txt", "/src/auth.ts"] });
+      const hits = await fs.grep("authenticate", {
+        path: ["/src", "/notes.txt", "/src/auth.ts"],
+      });
       expect(hits.map((h) => [h.path, h.line])).toEqual([
         ["/notes.txt", 1],
         ["/src/auth.ts", 3],
@@ -232,58 +294,110 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
       const hits = await fs.grep("drop", { path: "/v.txt", invert: true });
       expect(hits.map((h) => h.text)).toEqual(["keep", "keep too"]);
       expect(
-        (await fs.grep("drop", { path: "/v.txt", invert: true, maxPerFile: 1 })).map((h) => h.line),
+        (
+          await fs.grep("drop", { path: "/v.txt", invert: true, maxPerFile: 1 })
+        ).map((h) => h.line)
       ).toEqual([1]);
     });
 
     it("counts selected lines per file, files with none included", async () => {
-      expect(await fs.grepCount("user", { path: ["/src", "/docs"], ignoreCase: true })).toEqual([
+      expect(
+        await fs.grepCount("user", {
+          path: ["/src", "/docs"],
+          ignoreCase: true,
+        })
+      ).toEqual([
         { path: "/docs/README.md", count: 0 },
         { path: "/src/auth.ts", count: 3 },
       ]);
-      expect(await fs.grepCount("user", { path: "/src", maxPerFile: 2 })).toEqual([
-        { path: "/src/auth.ts", count: 2 },
-      ]);
-      expect(await fs.grepCount("user", { path: "/src", invert: true })).toEqual([
-        { path: "/src/auth.ts", count: 3 },
-      ]);
+      expect(
+        await fs.grepCount("user", { path: "/src", maxPerFile: 2 })
+      ).toEqual([{ path: "/src/auth.ts", count: 2 }]);
+      expect(
+        await fs.grepCount("user", { path: "/src", invert: true })
+      ).toEqual([{ path: "/src/auth.ts", count: 3 }]);
     });
 
     it("lists the files with and without a selected line", async () => {
       const scope = { path: ["/src", "/docs"] };
-      expect(await fs.grepFiles("token", scope)).toEqual(["/docs/README.md", "/src/auth.ts"]);
-      expect(await fs.grepFiles("getUser", scope)).toEqual(["/src/auth.ts"]);
-      expect(await fs.grepFiles("getUser", { ...scope, withMatch: false })).toEqual([
+      expect(await fs.grepFiles("token", scope)).toEqual([
         "/docs/README.md",
+        "/src/auth.ts",
       ]);
+      expect(await fs.grepFiles("getUser", scope)).toEqual(["/src/auth.ts"]);
+      expect(
+        await fs.grepFiles("getUser", { ...scope, withMatch: false })
+      ).toEqual(["/docs/README.md"]);
       expect(await fs.grepFiles("", { ...scope, invert: true })).toEqual([]);
     });
 
     it("returns context lines, marked, with before and after", async () => {
-      await fs.writeFile("/c.txt", ["a", "hit 1", "b", "c", "d", "hit 2", "e"].join("\n"));
-      const hits = await fs.grep("hit", { path: "/c.txt", before: 1, after: 1 });
+      await fs.writeFile(
+        "/c.txt",
+        ["a", "hit 1", "b", "c", "d", "hit 2", "e"].join("\n")
+      );
+      const hits = await fs.grep("hit", {
+        path: "/c.txt",
+        before: 1,
+        after: 1,
+      });
       expect(hits.map((h) => [h.line, h.context])).toEqual([
-        [1, true], [2, false], [3, true],
-        [5, true], [6, false], [7, true],
+        [1, true],
+        [2, false],
+        [3, true],
+        [5, true],
+        [6, false],
+        [7, true],
       ]);
       // maxPerFile: the trailing context of the last selected line stays.
-      const capped = await fs.grep("hit", { path: "/c.txt", after: 4, maxPerFile: 1 });
+      const capped = await fs.grep("hit", {
+        path: "/c.txt",
+        after: 4,
+        maxPerFile: 1,
+      });
       expect(capped.map((h) => [h.line, h.context])).toEqual([
-        [2, false], [3, true], [4, true], [5, true], [6, true],
+        [2, false],
+        [3, true],
+        [4, true],
+        [5, true],
+        [6, true],
       ]);
     });
 
     it("returns matching parts and byte offsets on request", async () => {
       await fs.writeFile("/o.txt", "é ab ab\nnone\nab\n");
-      const hits = await fs.grep("ab", { path: "/o.txt", onlyMatching: true, byteOffsets: true });
+      const hits = await fs.grep("ab", {
+        path: "/o.txt",
+        onlyMatching: true,
+        byteOffsets: true,
+      });
       expect(hits).toEqual([
-        { path: "/o.txt", line: 1, text: "é ab ab", context: false, byteOffset: 0,
-          parts: [{ text: "ab", byteOffset: 3 }, { text: "ab", byteOffset: 6 }] },
-        { path: "/o.txt", line: 3, text: "ab", context: false, byteOffset: 14,
-          parts: [{ text: "ab", byteOffset: 14 }] },
+        {
+          path: "/o.txt",
+          line: 1,
+          text: "é ab ab",
+          context: false,
+          byteOffset: 0,
+          parts: [
+            { text: "ab", byteOffset: 3 },
+            { text: "ab", byteOffset: 6 },
+          ],
+        },
+        {
+          path: "/o.txt",
+          line: 3,
+          text: "ab",
+          context: false,
+          byteOffset: 14,
+          parts: [{ text: "ab", byteOffset: 14 }],
+        },
       ]);
       // -w with -o: the match holds no boundary character.
-      const word = await fs.grep("ab", { path: "/o.txt", onlyMatching: true, wordMatch: true });
+      const word = await fs.grep("ab", {
+        path: "/o.txt",
+        onlyMatching: true,
+        wordMatch: true,
+      });
       expect(word[0]!.parts).toEqual([{ text: "ab" }, { text: "ab" }]);
     });
 
@@ -293,14 +407,20 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
         Array.from({ length: n }, (_, i) => ({
           path: `/many/f${String(i).padStart(5, "0")}.txt`,
           content: `common needle ${i}\n`,
-        })),
+        }))
       );
-      expect((await fs.grepFiles("common needle", { path: "/many" })).length).toBe(n);
+      expect(
+        (await fs.grepFiles("common needle", { path: "/many" })).length
+      ).toBe(n);
       const hits = await fs.grep("common needle", { limit: 3 });
       expect(hits.map((h) => h.path)).toEqual([
-        "/many/f00000.txt", "/many/f00001.txt", "/many/f00002.txt",
+        "/many/f00000.txt",
+        "/many/f00001.txt",
+        "/many/f00002.txt",
       ]);
-      expect((await fs.grep("needle 1004")).map((h) => h.path)).toEqual(["/many/f01004.txt"]);
+      expect((await fs.grep("needle 1004")).map((h) => h.path)).toEqual([
+        "/many/f01004.txt",
+      ]);
     });
 
     it("does not take the end of a final newline for an empty line, in whole-file tests", async () => {
@@ -310,12 +430,16 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
       for (const pattern of ["^$", "^", "x*"]) {
         const empty = pattern === "^$";
         expect(await fs.grepFiles(pattern, scope), pattern).toEqual(
-          empty ? ["/e/empty.txt"] : ["/e/empty.txt", "/e/no-empty.txt"],
+          empty ? ["/e/empty.txt"] : ["/e/empty.txt", "/e/no-empty.txt"]
         );
-        expect(await fs.grepFiles(pattern, { ...scope, withMatch: false }), pattern).toEqual(
-          empty ? ["/e/no-empty.txt"] : [],
-        );
-        expect(await fs.grepCount(pattern, { ...scope, maxPerFile: 1 }), pattern).toEqual([
+        expect(
+          await fs.grepFiles(pattern, { ...scope, withMatch: false }),
+          pattern
+        ).toEqual(empty ? ["/e/no-empty.txt"] : []);
+        expect(
+          await fs.grepCount(pattern, { ...scope, maxPerFile: 1 }),
+          pattern
+        ).toEqual([
           { path: "/e/empty.txt", count: 1 },
           { path: "/e/no-empty.txt", count: empty ? 0 : 1 },
         ]);
@@ -328,15 +452,29 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
 
     it("never matches across a newline, in whole-file tests too", async () => {
       await fs.writeFile("/nl.txt", "a\nb\n");
-      for (const pattern of ["a\\sb", "a\\Wb", "a[^[:digit:]]b", "a\\Db", "a[[:space:]]b", "a[[:cntrl:]x]b"]) {
-        expect(await fs.grepFiles(pattern, { path: "/nl.txt" }), pattern).toEqual([]);
-        expect(await fs.grepCount(pattern, { path: "/nl.txt", maxPerFile: 1 }), pattern).toEqual([
-          { path: "/nl.txt", count: 0 },
-        ]);
+      for (const pattern of [
+        "a\\sb",
+        "a\\Wb",
+        "a[^[:digit:]]b",
+        "a\\Db",
+        "a[[:space:]]b",
+        "a[[:cntrl:]x]b",
+      ]) {
+        expect(
+          await fs.grepFiles(pattern, { path: "/nl.txt" }),
+          pattern
+        ).toEqual([]);
+        expect(
+          await fs.grepCount(pattern, { path: "/nl.txt", maxPerFile: 1 }),
+          pattern
+        ).toEqual([{ path: "/nl.txt", count: 0 }]);
       }
       await fs.writeFile("/sp.txt", "a b\n");
       for (const pattern of ["a\\sb", "a\\Wb", "a[[:space:]]b", "a\\Db"]) {
-        expect(await fs.grepFiles(pattern, { path: "/sp.txt" }), pattern).toEqual(["/sp.txt"]);
+        expect(
+          await fs.grepFiles(pattern, { path: "/sp.txt" }),
+          pattern
+        ).toEqual(["/sp.txt"]);
       }
     });
 

@@ -1,14 +1,22 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
-import { PgFileSystem } from "../lib/core/filesystem.js";
 import {
-  FsError,
-  type PgFileSystemOptions,
-  type SqlClient,
-  type SqlParam,
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
+import { PgFileSystem } from "../lib/core/filesystem.js";
+import { FsError } from "../lib/core/index.js";
+import type {
+  PgFileSystemOptions,
+  SqlClient,
+  SqlParam,
 } from "../lib/core/index.js";
 import { queryWithSettings } from "../lib/core/tx-settings.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 
 const WS = "read-files-test";
 
@@ -35,7 +43,9 @@ function counting(inner: SqlClient, counter: { n: number }): SqlClient {
 
 async function expectFsError(p: Promise<unknown>, code: string, path?: string) {
   await expect(p).rejects.toBeInstanceOf(FsError);
-  await expect(p).rejects.toMatchObject(path === undefined ? { code } : { code, path });
+  await expect(p).rejects.toMatchObject(
+    path === undefined ? { code } : { code, path }
+  );
 }
 
 describe.each(TEST_ADAPTERS)("readFiles [%s]", (_name, factory) => {
@@ -59,7 +69,7 @@ describe.each(TEST_ADAPTERS)("readFiles [%s]", (_name, factory) => {
 
   async function open(
     opts: Partial<PgFileSystemOptions> = {},
-    db: SqlClient = client,
+    db: SqlClient = client
   ) {
     const fs = new PgFileSystem({ db, workspaceId: WS, ...opts });
     await fs.init();
@@ -146,7 +156,7 @@ describe.each(TEST_ADAPTERS)("readFiles [%s]", (_name, factory) => {
     await expectFsError(
       fs.readFiles(["/ok", "/dir", "/nope"]),
       "EISDIR",
-      "/dir",
+      "/dir"
     );
   });
 
@@ -156,10 +166,20 @@ describe.each(TEST_ADAPTERS)("readFiles [%s]", (_name, factory) => {
     await fs.symlink("/dir", "/to-dir");
 
     // /to-dir fails a round after /nope does: it still wins, being first.
-    await expectFsError(fs.readFiles(["/to-dir", "/nope"]), "EISDIR", "/to-dir");
+    await expectFsError(
+      fs.readFiles(["/to-dir", "/nope"]),
+      "EISDIR",
+      "/to-dir"
+    );
     // A path refused before any query does not jump the queue.
-    await expectFsError(fs.readFiles(["/nope", "/bad\0path"]), "ENOENT", "/nope");
-    await expect(fs.readFiles(["/bad\0path", "/nope"])).rejects.toThrow(/null bytes/);
+    await expectFsError(
+      fs.readFiles(["/nope", "/bad\0path"]),
+      "ENOENT",
+      "/nope"
+    );
+    await expect(fs.readFiles(["/bad\0path", "/nope"])).rejects.toThrow(
+      /null bytes/
+    );
   });
 
   it("reads bytes like readFileBuffer", async () => {
@@ -237,7 +257,10 @@ describe.each(TEST_ADAPTERS)("readFiles [%s]", (_name, factory) => {
     expect(ro.counter.n).toBe(1);
 
     const counter = { n: 0 };
-    const cold = new PgFileSystem({ db: counting(client, counter), workspaceId: WS });
+    const cold = new PgFileSystem({
+      db: counting(client, counter),
+      workspaceId: WS,
+    });
     expect(await cold.readFiles(paths)).toEqual(files.map((f) => f.content));
     expect(counter.n).toBe(2); // the version id, then the read
   });
@@ -267,7 +290,7 @@ describe.each(TEST_ADAPTERS)("readFiles [%s]", (_name, factory) => {
 
     const { fs, counter } = await counted();
     expect(await fs.readFiles(files.map((f) => f.path))).toEqual(
-      files.map((f) => f.content),
+      files.map((f) => f.content)
     );
     expect(counter.n).toBe(2);
 

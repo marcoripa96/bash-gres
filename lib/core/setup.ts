@@ -1,6 +1,6 @@
-import type { SqlClient, SetupOptions } from "./types.js";
 import { FROZEN_VERSION_DETAIL } from "./filesystem/internals/constants.js";
 import { GREP_TRGM_INDEX } from "./grep.js";
+import type { SqlClient, SetupOptions } from "./types.js";
 
 const TABLE_DDL = `
 CREATE TABLE IF NOT EXISTS fs_version_roots (
@@ -329,7 +329,7 @@ async function ddl(client: SqlClient, text: string): Promise<void> {
 
 export async function setup(
   db: SqlClient,
-  options: SetupOptions = {},
+  options: SetupOptions = {}
 ): Promise<void> {
   const client = db;
   const {
@@ -343,7 +343,7 @@ export async function setup(
 
   if (enableVectorSearch && !embeddingDimensions) {
     throw new Error(
-      "embeddingDimensions is required when enableVectorSearch is true",
+      "embeddingDimensions is required when enableVectorSearch is true"
     );
   }
 
@@ -358,7 +358,7 @@ export async function setup(
     if (enableTrigramSearch) {
       await ddl(
         client,
-        "CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE EXTENSION IF NOT EXISTS btree_gin",
+        "CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE EXTENSION IF NOT EXISTS btree_gin"
       );
     }
   }

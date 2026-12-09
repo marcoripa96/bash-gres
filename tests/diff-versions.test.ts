@@ -1,7 +1,16 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { ensureSetup } from "./global-setup.js";
-import { resetWorkspace, TEST_ADAPTERS, type SqlClient } from "./helpers.js";
+import { resetWorkspace, TEST_ADAPTERS } from "./helpers.js";
+import type { SqlClient } from "./helpers.js";
 
 const WS = "diff-versions-test";
 
@@ -88,7 +97,7 @@ describe.each(TEST_ADAPTERS)("diffVersions [%s]", (_name, factory) => {
     expect(noteBack.beforeContent).toBe("v2-note");
     expect(noteBack.afterContent).toBe("v1-note");
     expect(
-      backward.find((e) => e.path === "/clienti/c1/extra.md")!.change,
+      backward.find((e) => e.path === "/clienti/c1/extra.md")!.change
     ).toBe("removed");
   });
 
@@ -106,7 +115,7 @@ describe.each(TEST_ADAPTERS)("diffVersions [%s]", (_name, factory) => {
   it("rejects ids that are not versions of this root", async () => {
     const { fs, a } = await seedChain();
     await expect(fs.diffVersions(a, a + 999)).rejects.toThrow(
-      `diffVersions: version id ${a + 999} not found in this version root`,
+      `diffVersions: version id ${a + 999} not found in this version root`
     );
 
     await fs.mkdir("/nested", { versioned: true });
@@ -114,14 +123,14 @@ describe.each(TEST_ADAPTERS)("diffVersions [%s]", (_name, factory) => {
     const nestedId = (await nested.listHistory({ limit: 1 })).entries[0]!
       .versionId;
     await expect(fs.diffVersions(a, nestedId)).rejects.toThrow(
-      "not found in this version root",
+      "not found in this version root"
     );
 
     await expect(fs.diffVersions(0, a)).rejects.toThrow(
-      "diffVersions: from must be a positive integer",
+      "diffVersions: from must be a positive integer"
     );
     await expect(fs.diffVersions(a, 1.5)).rejects.toThrow(
-      "diffVersions: to must be a positive integer",
+      "diffVersions: to must be a positive integer"
     );
   });
 });

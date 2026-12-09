@@ -1,13 +1,15 @@
-import type { SqlParam, WorkspaceUsage, WorkspaceUsageOptions } from "../../types.js";
 import { pathToLtree, normalizePath } from "../../path-encoding.js";
+import type {
+  SqlParam,
+  WorkspaceUsage,
+  WorkspaceUsageOptions,
+} from "../../types.js";
 import { TOMBSTONE } from "../internals/constants.js";
 import type { UsageRow } from "../internals/rows.js";
 import { op } from "./context.js";
 
-export const getUsage = op(async (
-  ctx,
-  options?: WorkspaceUsageOptions,
-): Promise<WorkspaceUsage> => {
+export const getUsage = op(
+  async (ctx, options?: WorkspaceUsageOptions): Promise<WorkspaceUsage> => {
     const scopeUser = options?.path ? normalizePath(options.path) : "/";
     ctx.guardRead(scopeUser);
     const scopeInternal = ctx.toInternalPath(scopeUser);
@@ -25,7 +27,7 @@ export const getUsage = op(async (
       const exc = ctx.buildExcludeClause("e.path", baseParams.length + 1);
       const mnt = ctx.buildMountClause(
         "e.path",
-        baseParams.length + 1 + exc.params.length,
+        baseParams.length + 1 + exc.params.length
       );
       const acrossSelectSql = options?.includeAcrossVersions
         ? `,
@@ -109,7 +111,7 @@ export const getUsage = op(async (
             (SELECT COUNT(*) FROM visible WHERE node_type = 'directory') AS visible_directories,
             (SELECT COUNT(*) FROM visible WHERE node_type = 'symlink') AS visible_symlinks,
             (SELECT COALESCE(SUM(size_bytes), 0) FROM visible) AS logical_bytes${acrossColumnsSql}`,
-        [...baseParams, ...exc.params, ...mnt.params],
+        [...baseParams, ...exc.params, ...mnt.params]
       );
       const row = r.rows[0]!;
       return {
@@ -138,8 +140,11 @@ export const getUsage = op(async (
         limits: {
           maxFiles: ctx.maxFiles,
           maxFileSize: ctx.maxFileSize,
-          ...(ctx.maxWorkspaceBytes !== undefined ? { maxWorkspaceBytes: ctx.maxWorkspaceBytes } : {}),
+          ...(ctx.maxWorkspaceBytes === undefined
+            ? {}
+            : { maxWorkspaceBytes: ctx.maxWorkspaceBytes }),
         },
       };
     });
-  });
+  }
+);

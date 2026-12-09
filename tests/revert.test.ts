@@ -1,7 +1,15 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "revert-test";
@@ -28,7 +36,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
   // -- Restore modified file ----------------------------------------------
 
   it("reverts a modified file to the target's content", async () => {
-    const main = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const main = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await main.init();
     await main.writeFile("/conf.json", `{"v":1}`);
     const exp = await main.fork("exp");
@@ -43,7 +55,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
   // -- Delete file not present in target ----------------------------------
 
   it("deletes a file that does not exist in target", async () => {
-    const main = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const main = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await main.init();
     const exp = await main.fork("exp");
     await exp.writeFile("/extra.txt", "added-in-exp");
@@ -57,7 +73,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
   // -- Restore a file deleted in current ----------------------------------
 
   it("restores a file that was deleted in current but exists in target", async () => {
-    const main = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const main = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await main.init();
     await main.writeFile("/alive.txt", "ALIVE");
     const exp = await main.fork("exp");
@@ -73,7 +93,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
   // -- Directory scope -----------------------------------------------------
 
   it("reverts a directory subtree, restoring and deleting descendants as needed", async () => {
-    const main = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const main = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await main.init();
     await main.mkdir("/dir");
     await main.writeFile("/dir/keep.txt", "K");
@@ -90,7 +114,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
     const result = await exp.revert("main", { pathScope: "/dir" });
     expect(result.conflicts).toEqual([]);
     expect(result.applied).toEqual(
-      expect.arrayContaining(["/dir/keep.txt", "/dir/modify.txt", "/dir/added.txt"]),
+      expect.arrayContaining([
+        "/dir/keep.txt",
+        "/dir/modify.txt",
+        "/dir/added.txt",
+      ])
     );
 
     expect(await exp.readFile("/dir/keep.txt")).toBe("K");
@@ -103,7 +131,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
   // -- Implicit parent expansion ------------------------------------------
 
   it("creates missing parent directories when restoring a deep file", async () => {
-    const main = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const main = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await main.init();
     await main.mkdir("/a", { recursive: true });
     await main.mkdir("/a/b", { recursive: true });
@@ -115,7 +147,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
 
     const result = await exp.revert("main", { paths: ["/a/b/deep.txt"] });
     expect(result.applied).toEqual(
-      expect.arrayContaining(["/a", "/a/b", "/a/b/deep.txt"]),
+      expect.arrayContaining(["/a", "/a/b", "/a/b/deep.txt"])
     );
 
     expect(await exp.readFile("/a/b/deep.txt")).toBe("D");
@@ -126,7 +158,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
   // -- Whole-tree revert (no filter) --------------------------------------
 
   it("reverts the whole visible tree when no filter is given", async () => {
-    const main = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const main = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await main.init();
     await main.writeFile("/a", "A");
     await main.writeFile("/b", "B");
@@ -138,9 +174,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
 
     const result = await exp.revert("main");
     expect(result.conflicts).toEqual([]);
-    expect(result.applied).toEqual(
-      expect.arrayContaining(["/a", "/b", "/c"]),
-    );
+    expect(result.applied).toEqual(expect.arrayContaining(["/a", "/b", "/c"]));
 
     expect(await exp.readFile("/a")).toBe("A");
     expect(await exp.readFile("/b")).toBe("B");
@@ -150,7 +184,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
   // -- Equal paths skipped ------------------------------------------------
 
   it("equal paths are reported in skipped", async () => {
-    const main = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const main = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await main.init();
     await main.writeFile("/same.txt", "S");
     const exp = await main.fork("exp");
@@ -165,7 +203,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
   // -- rootDir -------------------------------------------------------------
 
   it("respects rootDir: paths and applied entries are user paths", async () => {
-    const root = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const root = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await root.init();
     await root.mkdir("/proj");
 
@@ -189,19 +231,31 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
   // -- Validation ----------------------------------------------------------
 
   it("rejects empty target label", async () => {
-    const main = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const main = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await main.init();
     await expect(main.revert("")).rejects.toThrow(/non-empty/);
   });
 
   it("rejects reverting to current label", async () => {
-    const main = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const main = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await main.init();
     await expect(main.revert("main")).rejects.toThrow(/differ from current/);
   });
 
   it("rejects unknown target label", async () => {
-    const main = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const main = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await main.init();
     await expect(main.revert("nope")).rejects.toThrow(/does not exist/);
   });
@@ -209,7 +263,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
   // -- Read-only -----------------------------------------------------------
 
   it("rejects writes from a read-only filesystem", async () => {
-    const main = new PgFileSystem({ db: client, workspaceId: WS, version: "main" });
+    const main = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "main",
+    });
     await main.init();
     await main.writeFile("/file.txt", "X");
     const exp = await main.fork("exp");

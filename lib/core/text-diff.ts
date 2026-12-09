@@ -9,13 +9,17 @@
 
 /** Split text into lines, each keeping its trailing `\n` (the last may lack one). */
 export function splitLines(text: string): string[] {
-  if (text.length === 0) return [];
+  if (text.length === 0) {
+    return [];
+  }
   const lines: string[] = [];
   let start = 0;
   for (;;) {
     const nl = text.indexOf("\n", start);
     if (nl === -1) {
-      if (start < text.length) lines.push(text.slice(start));
+      if (start < text.length) {
+        lines.push(text.slice(start));
+      }
       return lines;
     }
     lines.push(text.slice(start, nl + 1));
@@ -40,7 +44,7 @@ const MATCH_BUDGET = 5_000_000;
  * O((N+M)·D) algorithm, linear-space bisection form, after trimming the
  * common prefix and suffix) unless the work budget runs out first.
  */
-export function matchLines(a: string[], b: string[]): Array<[number, number]> {
+export function matchLines(a: string[], b: string[]): [number, number][] {
   // Intern lines so the inner loops compare integers.
   const ids = new Map<string, number>();
   const intern = (line: string): number => {
@@ -51,14 +55,14 @@ export function matchLines(a: string[], b: string[]): Array<[number, number]> {
     }
     return id;
   };
-  const pairs: Array<[number, number]> = [];
+  const pairs: [number, number][] = [];
   matchRange(
     { a: a.map(intern), b: b.map(intern), budget: MATCH_BUDGET },
     0,
     a.length,
     0,
     b.length,
-    pairs,
+    pairs
   );
   return pairs;
 }
@@ -76,12 +80,18 @@ function matchRange(
   aHi: number,
   bLo: number,
   bHi: number,
-  out: Array<[number, number]>,
+  out: [number, number][]
 ): void {
   const { a, b } = st;
-  while (aLo < aHi && bLo < bHi && a[aLo] === b[bLo]) out.push([aLo++, bLo++]);
+  while (aLo < aHi && bLo < bHi && a[aLo] === b[bLo]) {
+    out.push([aLo++, bLo++]);
+  }
   let tail = 0;
-  while (aLo < aHi - tail && bLo < bHi - tail && a[aHi - 1 - tail] === b[bHi - 1 - tail]) {
+  while (
+    aLo < aHi - tail &&
+    bLo < bHi - tail &&
+    a[aHi - 1 - tail] === b[bHi - 1 - tail]
+  ) {
     tail++;
   }
   aHi -= tail;
@@ -94,7 +104,9 @@ function matchRange(
       matchRange(st, split[0], aHi, split[1], bHi, out);
     }
   }
-  for (let t = 0; t < tail; t++) out.push([aHi + t, bHi + t]);
+  for (let t = 0; t < tail; t++) {
+    out.push([aHi + t, bHi + t]);
+  }
 }
 
 /**
@@ -109,7 +121,7 @@ function bisect(
   aLo: number,
   aHi: number,
   bLo: number,
-  bHi: number,
+  bHi: number
 ): [number, number] | null {
   const { a, b } = st;
   const n = aHi - aLo;
@@ -135,7 +147,9 @@ function bisect(
 
   for (let d = 0; d < maxD; d++) {
     st.budget -= 2 * d + 1;
-    if (st.budget < 0) return null;
+    if (st.budget < 0) {
+      return null;
+    }
     for (let k1 = -d + k1start; k1 <= d - k1end; k1 += 2) {
       const k1o = off + k1;
       let x1 =
@@ -148,9 +162,11 @@ function bisect(
         y1++;
       }
       v1[k1o] = x1;
-      if (x1 > n) k1end += 2;
-      else if (y1 > m) k1start += 2;
-      else if (front) {
+      if (x1 > n) {
+        k1end += 2;
+      } else if (y1 > m) {
+        k1start += 2;
+      } else if (front) {
         const k2o = off + delta - k1;
         if (k2o >= 0 && k2o < len && v2[k2o] !== -1 && x1 >= n - v2[k2o]!) {
           return split(x1, y1);
@@ -169,14 +185,18 @@ function bisect(
         y2++;
       }
       v2[k2o] = x2;
-      if (x2 > n) k2end += 2;
-      else if (y2 > m) k2start += 2;
-      else if (!front) {
+      if (x2 > n) {
+        k2end += 2;
+      } else if (y2 > m) {
+        k2start += 2;
+      } else if (!front) {
         const k1o = off + delta - k2;
         if (k1o >= 0 && k1o < len && v1[k1o] !== -1) {
           const x1 = v1[k1o]!;
           const y1 = off + x1 - k1o;
-          if (x1 >= n - x2) return split(x1, y1);
+          if (x1 >= n - x2) {
+            return split(x1, y1);
+          }
         }
       }
     }
@@ -184,15 +204,24 @@ function bisect(
   return null;
 }
 
-type Op = { kind: " " | "-" | "+"; line: string; oldNo: number; newNo: number };
+interface Op {
+  kind: " " | "-" | "+";
+  line: string;
+  oldNo: number;
+  newNo: number;
+}
 
 function editScript(a: string[], b: string[]): Op[] {
   const ops: Op[] = [];
   let i = 0;
   let j = 0;
   const flush = (toI: number, toJ: number): void => {
-    while (i < toI) ops.push({ kind: "-", line: a[i]!, oldNo: i++, newNo: j });
-    while (j < toJ) ops.push({ kind: "+", line: b[j]!, oldNo: i, newNo: j++ });
+    while (i < toI) {
+      ops.push({ kind: "-", line: a[i]!, oldNo: i++, newNo: j });
+    }
+    while (j < toJ) {
+      ops.push({ kind: "+", line: b[j]!, oldNo: i, newNo: j++ });
+    }
   };
   for (const [mi, mj] of matchLines(a, b)) {
     flush(mi, mj);
@@ -218,9 +247,11 @@ export interface UnifiedDiffOptions {
 export function createUnifiedDiff(
   before: string | null,
   after: string | null,
-  opts: UnifiedDiffOptions,
+  opts: UnifiedDiffOptions
 ): string {
-  if (before === after) return "";
+  if (before === after) {
+    return "";
+  }
   const context = Math.max(0, Math.floor(opts.context ?? 3));
   const a = splitLines(before ?? "");
   const b = splitLines(after ?? "");
@@ -232,12 +263,16 @@ export function createUnifiedDiff(
 
   const changed: number[] = [];
   ops.forEach((op, idx) => {
-    if (op.kind !== " ") changed.push(idx);
+    if (op.kind !== " ") {
+      changed.push(idx);
+    }
   });
-  if (changed.length === 0) return "";
+  if (changed.length === 0) {
+    return "";
+  }
 
   // Group change indices into hunks whose context windows touch or overlap.
-  const hunks: Array<[number, number]> = [];
+  const hunks: [number, number][] = [];
   let start = Math.max(0, changed[0]! - context);
   let end = Math.min(ops.length - 1, changed[0]! + context);
   for (const idx of changed.slice(1)) {

@@ -4,13 +4,13 @@ export default function FilesystemPage() {
   return (
     <div className="space-y-10">
       <header>
-        <h1 className="text-3xl md:text-4xl tracking-tighter font-semibold">
+        <h1 className="text-3xl font-semibold tracking-tighter md:text-4xl">
           Filesystem
         </h1>
-        <p className="mt-3 text-muted-foreground leading-relaxed">
-          <code className="font-mono text-foreground/80">PgFileSystem</code>{" "}
+        <p className="text-muted-foreground mt-3 leading-relaxed">
+          <code className="text-foreground/80 font-mono">PgFileSystem</code>{" "}
           mirrors the Node.js{" "}
-          <code className="font-mono text-foreground/80">fs</code> API. All
+          <code className="text-foreground/80 font-mono">fs</code> API. All
           operations are transactional, scoped to a workspace, and subject to
           configurable limits.
         </p>
@@ -20,16 +20,16 @@ export default function FilesystemPage() {
         <h2 className="text-xl font-semibold tracking-tight">
           Workspace Isolation
         </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <p className="text-muted-foreground text-sm leading-relaxed">
           Every{" "}
-          <code className="font-mono text-foreground/80">PgFileSystem</code>{" "}
+          <code className="text-foreground/80 font-mono">PgFileSystem</code>{" "}
           instance is scoped to a workspace. Workspaces are isolated via
           PostgreSQL Row-Level Security. Each transaction sets{" "}
-          <code className="font-mono text-foreground/80">
+          <code className="text-foreground/80 font-mono">
             SET LOCAL app.workspace_id
           </code>{" "}
           before executing any query. If you omit{" "}
-          <code className="font-mono text-foreground/80">workspaceId</code>, a
+          <code className="text-foreground/80 font-mono">workspaceId</code>, a
           random UUID is generated.
         </p>
         <CodeBlock
@@ -43,21 +43,21 @@ await ws2.exists("/data.txt") // false, different workspace`}
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          Versions
-        </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <h2 className="text-xl font-semibold tracking-tight">Versions</h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
           Each instance is also scoped to a{" "}
-          <code className="font-mono text-foreground/80">version</code> inside
+          <code className="text-foreground/80 font-mono">version</code> inside
           an active version root (default:{" "}
-          <code className="font-mono text-foreground/80">&quot;main&quot;</code>
+          <code className="text-foreground/80 font-mono">&quot;main&quot;</code>
           ). The workspace root is versioned by default, and directories can be
           made independently versioned with{" "}
-          <code className="font-mono text-foreground/80">mkdir(path, {"{ versioned: true }"})</code>.
-          See{" "}
+          <code className="text-foreground/80 font-mono">
+            mkdir(path, {"{ versioned: true }"})
+          </code>
+          . See{" "}
           <a
             href="/docs/versioning"
-            className="underline underline-offset-2 hover:text-foreground transition-colors"
+            className="hover:text-foreground underline underline-offset-2 transition-colors"
           >
             Versioning
           </a>{" "}
@@ -117,12 +117,14 @@ const buffer = await fs.readFileBuffer("/docs/image.png")`}
         <h2 className="text-xl font-semibold tracking-tight">
           Writing Many Files
         </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          <code className="font-mono text-foreground/80">writeFiles</code> writes a batch in one transaction: every
-          file or none. Its statement count does not grow with the batch (one
-          lookup for every path and parent, one node-count check, multi-row
-          blob, chunk and entry inserts), so it beats a loop of{" "}
-          <code className="font-mono text-foreground/80">writeFile</code> from a few files up.
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          <code className="text-foreground/80 font-mono">writeFiles</code>{" "}
+          writes a batch in one transaction: every file or none. Its statement
+          count does not grow with the batch (one lookup for every path and
+          parent, one node-count check, multi-row blob, chunk and entry
+          inserts), so it beats a loop of{" "}
+          <code className="text-foreground/80 font-mono">writeFile</code> from a
+          few files up.
         </p>
         <CodeBlock
           code={`const r = await fs.writeFiles([
@@ -134,24 +136,36 @@ r.created     // ["/assets/logo.png", "/src/lib/a.ts"]
 r.overwritten // ["/src/index.ts"]
 r.directories // ["/assets", "/src/lib"]: missing parents it created`}
         />
-        <ul className="list-disc pl-5 space-y-1 text-sm text-muted-foreground leading-relaxed">
+        <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm leading-relaxed">
           <li>
-            Each file gets what <code className="font-mono text-foreground/80">writeFile</code> gives it: missing
-            parents are created, a file or symlink at the path is replaced,
-            mode 0644. Size and depth limits, <code className="font-mono text-foreground/80">maxFiles</code>, the
-            byte quota (shared content counted once), mounts and excludes
-            apply to the whole batch before anything is written.
+            Each file gets what{" "}
+            <code className="text-foreground/80 font-mono">writeFile</code>{" "}
+            gives it: missing parents are created, a file or symlink at the path
+            is replaced, mode 0644. Size and depth limits,{" "}
+            <code className="text-foreground/80 font-mono">maxFiles</code>, the
+            byte quota (shared content counted once), mounts and excludes apply
+            to the whole batch before anything is written.
           </li>
           <li>
-            The batch is refused, nothing written, when a path repeats (<code className="font-mono text-foreground/80">EINVAL</code>),
-            is a directory (<code className="font-mono text-foreground/80">EISDIR</code>), has a non-directory
-            ancestor or is the parent of another path in the batch (<code className="font-mono text-foreground/80">ENOTDIR</code>).
-            A frozen version is <code className="font-mono text-foreground/80">EPERM</code>.
+            The batch is refused, nothing written, when a path repeats (
+            <code className="text-foreground/80 font-mono">EINVAL</code>), is a
+            directory (
+            <code className="text-foreground/80 font-mono">EISDIR</code>), has a
+            non-directory ancestor or is the parent of another path in the batch
+            (<code className="text-foreground/80 font-mono">ENOTDIR</code>). A
+            frozen version is{" "}
+            <code className="text-foreground/80 font-mono">EPERM</code>.
           </li>
           <li>
-            It works inside <code className="font-mono text-foreground/80">fs.transaction()</code> and on{" "}
-            <code className="font-mono text-foreground/80">versioned(path)</code> handles, where paths are reported
-            relative to the handle.
+            It works inside{" "}
+            <code className="text-foreground/80 font-mono">
+              fs.transaction()
+            </code>{" "}
+            and on{" "}
+            <code className="text-foreground/80 font-mono">
+              versioned(path)
+            </code>{" "}
+            handles, where paths are reported relative to the handle.
           </li>
         </ul>
       </section>
@@ -160,18 +174,26 @@ r.directories // ["/assets", "/src/lib"]: missing parents it created`}
         <h2 className="text-xl font-semibold tracking-tight">
           Writing From a Base
         </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <p className="text-muted-foreground text-sm leading-relaxed">
           When two writers edit the same file (a person in an editor and an
           agent, say), each reads it, changes it and saves. With{" "}
-          <code className="font-mono text-foreground/80">writeFile</code> the second save overwrites the first.{" "}
-          <code className="font-mono text-foreground/80">writeFileWithBase</code> takes the content the writer
-          started from and compares it with what is stored, in one atomic
-          step. If they match, the content is written. If the file changed
-          meanwhile, a <code className="font-mono text-foreground/80">resolve</code> callback gets base, ours (what
-          is stored) and theirs (the incoming content), and its result is
-          stored. With no resolver, or one that returns{" "}
-          <code className="font-mono text-foreground/80">undefined</code>, nothing is written and it throws{" "}
-          <code className="font-mono text-foreground/80">FsWriteConflictError</code>.
+          <code className="text-foreground/80 font-mono">writeFile</code> the
+          second save overwrites the first.{" "}
+          <code className="text-foreground/80 font-mono">
+            writeFileWithBase
+          </code>{" "}
+          takes the content the writer started from and compares it with what is
+          stored, in one atomic step. If they match, the content is written. If
+          the file changed meanwhile, a{" "}
+          <code className="text-foreground/80 font-mono">resolve</code> callback
+          gets base, ours (what is stored) and theirs (the incoming content),
+          and its result is stored. With no resolver, or one that returns{" "}
+          <code className="text-foreground/80 font-mono">undefined</code>,
+          nothing is written and it throws{" "}
+          <code className="text-foreground/80 font-mono">
+            FsWriteConflictError
+          </code>
+          .
         </p>
         <CodeBlock
           code={`import { contentHash, textMergeResolver } from "bash-gres"
@@ -186,52 +208,84 @@ r.outcome // "written" | "unchanged" | "merged" | "removed"
 r.hash    // hex sha256 of what is stored now (null after a removal)
 r.content // the stored content, only when "merged"`}
         />
-        <ul className="list-disc pl-5 space-y-1 text-sm text-muted-foreground leading-relaxed">
+        <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm leading-relaxed">
           <li>
-            The base can be its hash (<code className="font-mono text-foreground/80">EntryShape.blobHash</code>, or{" "}
-            <code className="font-mono text-foreground/80">contentHash(text)</code> without a read), its text, or{" "}
-            <code className="font-mono text-foreground/80">null</code>. A hash is looked up in the stored blobs when
-            the resolver needs the base text; if that blob is gone it throws{" "}
-            <code className="font-mono text-foreground/80">FsBaseUnavailableError</code>, and you retry with the
-            text.
+            The base can be its hash (
+            <code className="text-foreground/80 font-mono">
+              EntryShape.blobHash
+            </code>
+            , or{" "}
+            <code className="text-foreground/80 font-mono">
+              contentHash(text)
+            </code>{" "}
+            without a read), its text, or{" "}
+            <code className="text-foreground/80 font-mono">null</code>. A hash
+            is looked up in the stored blobs when the resolver needs the base
+            text; if that blob is gone it throws{" "}
+            <code className="text-foreground/80 font-mono">
+              FsBaseUnavailableError
+            </code>
+            , and you retry with the text.
           </li>
           <li>
             Stored content equal to the incoming content is{" "}
-            <code className="font-mono text-foreground/80">&quot;unchanged&quot;</code>, without calling the resolver.
-            A directory or symlink at the path is a conflict (
-            <code className="font-mono text-foreground/80">reason: &quot;not-a-file&quot;</code>), never an
-            overwrite. A frozen version is <code className="font-mono text-foreground/80">EPERM</code> &quot;version
-            is frozen&quot;.
+            <code className="text-foreground/80 font-mono">
+              &quot;unchanged&quot;
+            </code>
+            , without calling the resolver. A directory or symlink at the path
+            is a conflict (
+            <code className="text-foreground/80 font-mono">
+              reason: &quot;not-a-file&quot;
+            </code>
+            ), never an overwrite. A frozen version is{" "}
+            <code className="text-foreground/80 font-mono">EPERM</code>{" "}
+            &quot;version is frozen&quot;.
           </li>
           <li>
             The resolver runs inside the write&apos;s transaction with the
             version row locked: keep it quick, and do not write through another
             handle from it (that write would wait on this one). Its sides are
-            the <code className="font-mono text-foreground/80">MergeSide</code> objects <code className="font-mono text-foreground/80">merge()</code>{" "}
-            passes, with <code className="font-mono text-foreground/80">content: null</code> for non-UTF-8 files.
-            Return <code className="font-mono text-foreground/80">{"{ content }"}</code>,{" "}
-            <code className="font-mono text-foreground/80">{"{ remove: true }"}</code> or <code className="font-mono text-foreground/80">undefined</code>.
+            the <code className="text-foreground/80 font-mono">MergeSide</code>{" "}
+            objects{" "}
+            <code className="text-foreground/80 font-mono">merge()</code>{" "}
+            passes, with{" "}
+            <code className="text-foreground/80 font-mono">content: null</code>{" "}
+            for non-UTF-8 files. Return{" "}
+            <code className="text-foreground/80 font-mono">
+              {"{ content }"}
+            </code>
+            ,{" "}
+            <code className="text-foreground/80 font-mono">
+              {"{ remove: true }"}
+            </code>{" "}
+            or <code className="text-foreground/80 font-mono">undefined</code>.
           </li>
           <li>
             Parents, size limit, node count and workspace quota behave as{" "}
-            <code className="font-mono text-foreground/80">writeFile</code>&apos;s do for the same path and content;
-            an overwrite keeps the file&apos;s mode.
+            <code className="text-foreground/80 font-mono">writeFile</code>
+            &apos;s do for the same path and content; an overwrite keeps the
+            file&apos;s mode.
           </li>
           <li>
             A matching base on a file the version owns costs one statement, as{" "}
-            <code className="font-mono text-foreground/80">writeFile</code>&apos;s fast path does. Otherwise it locks
-            the version (and any unfrozen ancestor it reads through), reads,
-            resolves and writes. It works inside{" "}
-            <code className="font-mono text-foreground/80">fs.transaction()</code>, on handles built from a Drizzle
-            transaction, and on <code className="font-mono text-foreground/80">versioned(path)</code> handles.
+            <code className="text-foreground/80 font-mono">writeFile</code>
+            &apos;s fast path does. Otherwise it locks the version (and any
+            unfrozen ancestor it reads through), reads, resolves and writes. It
+            works inside{" "}
+            <code className="text-foreground/80 font-mono">
+              fs.transaction()
+            </code>
+            , on handles built from a Drizzle transaction, and on{" "}
+            <code className="text-foreground/80 font-mono">
+              versioned(path)
+            </code>{" "}
+            handles.
           </li>
         </ul>
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          Directories
-        </h2>
+        <h2 className="text-xl font-semibold tracking-tight">Directories</h2>
         <CodeBlock
           code={`// Create directory (with recursive option)
 await fs.mkdir("/docs/images", { recursive: true })
@@ -296,38 +350,44 @@ const lstat = await fs.lstat("/link")
 // Resolve symlinks to canonical path
 const real = await fs.realpath("/link")`}
         />
-        <h3 className="text-base font-semibold tracking-tight mt-6">FsStat</h3>
+        <h3 className="mt-6 text-base font-semibold tracking-tight">FsStat</h3>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-border/50 text-left">
-                <th className="py-2 pr-4 font-mono font-medium text-foreground/80">Property</th>
-                <th className="py-2 pr-4 font-mono font-medium text-foreground/80">Type</th>
-                <th className="py-2 font-medium text-foreground/80">Description</th>
+              <tr className="border-border/50 border-b text-left">
+                <th className="text-foreground/80 py-2 pr-4 font-mono font-medium">
+                  Property
+                </th>
+                <th className="text-foreground/80 py-2 pr-4 font-mono font-medium">
+                  Type
+                </th>
+                <th className="text-foreground/80 py-2 font-medium">
+                  Description
+                </th>
               </tr>
             </thead>
             <tbody className="text-muted-foreground">
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">isFile</td>
                 <td className="py-2 pr-4 font-mono">boolean</td>
                 <td className="py-2">True if regular file</td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">isDirectory</td>
                 <td className="py-2 pr-4 font-mono">boolean</td>
                 <td className="py-2">True if directory</td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">isSymbolicLink</td>
                 <td className="py-2 pr-4 font-mono">boolean</td>
                 <td className="py-2">True if symlink (only from lstat)</td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">mode</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2">Unix permission bits (default: 0o644)</td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">size</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2">File size in bytes</td>
@@ -346,8 +406,8 @@ const real = await fs.realpath("/link")`}
         <h2 className="text-xl font-semibold tracking-tight">
           Workspace Usage
         </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          <code className="font-mono text-foreground/80">getUsage()</code>{" "}
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          <code className="text-foreground/80 font-mono">getUsage()</code>{" "}
           reports workspace-wide storage usage and active-version-root logical
           usage. Pass a path to scope visible counts to a subtree. Stored blob
           bytes are deduplicated across the workspace, while logical bytes count
@@ -366,12 +426,14 @@ usage.entryRows        // fs_entries rows in the active version root
 usage.visibleNodes     // visible nodes in fs.version, including root
 usage.limits           // { maxFiles, maxFileSize, maxWorkspaceBytes? }`}
         />
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <p className="text-muted-foreground text-sm leading-relaxed">
           Configure{" "}
-          <code className="font-mono text-foreground/80">maxWorkspaceBytes</code>{" "}
+          <code className="text-foreground/80 font-mono">
+            maxWorkspaceBytes
+          </code>{" "}
           to reject writes that would add a new blob beyond the workspace quota.
           Quota failures throw{" "}
-          <code className="font-mono text-foreground/80">FsQuotaError</code>{" "}
+          <code className="text-foreground/80 font-mono">FsQuotaError</code>{" "}
           with structured fields for UI and API responses.
         </p>
         <CodeBlock
@@ -398,15 +460,23 @@ try {
         <h2 className="text-xl font-semibold tracking-tight">
           Collecting Unreferenced Blobs
         </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <p className="text-muted-foreground text-sm leading-relaxed">
           Overwriting a file or deleting a folder leaves its old content in{" "}
-          <code className="font-mono text-foreground/80">fs_blobs</code> with no entry pointing at it.{" "}
-          <code className="font-mono text-foreground/80">collectOrphanBlobs()</code> deletes, within the
-          handle&apos;s workspace, the blobs no entry of any version
-          references whose <code className="font-mono text-foreground/80">created_at</code> is older than{" "}
-          <code className="font-mono text-foreground/80">minAgeMs</code>, with their chunk rows. The{" "}
-          <code className="font-mono text-foreground/80">fs_chunk_embeddings</code> cache is left alone. Nothing runs
-          it unless you call it.
+          <code className="text-foreground/80 font-mono">fs_blobs</code> with no
+          entry pointing at it.{" "}
+          <code className="text-foreground/80 font-mono">
+            collectOrphanBlobs()
+          </code>{" "}
+          deletes, within the handle&apos;s workspace, the blobs no entry of any
+          version references whose{" "}
+          <code className="text-foreground/80 font-mono">created_at</code> is
+          older than{" "}
+          <code className="text-foreground/80 font-mono">minAgeMs</code>, with
+          their chunk rows. The{" "}
+          <code className="text-foreground/80 font-mono">
+            fs_chunk_embeddings
+          </code>{" "}
+          cache is left alone. Nothing runs it unless you call it.
         </p>
         <CodeBlock
           code={`const r = await fs.collectOrphanBlobs({
@@ -420,15 +490,19 @@ r.batches  // locked batches that ran
 r.complete // false: open write transactions kept the lock; run it again later
 r.pending  // unreferenced, old-enough blobs left when complete is false`}
         />
-        <ul className="list-disc pl-5 space-y-1 text-sm text-muted-foreground leading-relaxed">
+        <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm leading-relaxed">
           <li>
-            <code className="font-mono text-foreground/80">created_at</code> is when that exact content was first
-            stored in the workspace; writing the same content again does not
-            refresh it. So <code className="font-mono text-foreground/80">minAgeMs</code> protects recently created
-            content, not content that stopped being referenced recently: a
-            blob first stored long ago can go as soon as nothing references
-            it. A <code className="font-mono text-foreground/80">writeFileWithBase</code> base named by hash can then
-            be gone; retry with its text.
+            <code className="text-foreground/80 font-mono">created_at</code> is
+            when that exact content was first stored in the workspace; writing
+            the same content again does not refresh it. So{" "}
+            <code className="text-foreground/80 font-mono">minAgeMs</code>{" "}
+            protects recently created content, not content that stopped being
+            referenced recently: a blob first stored long ago can go as soon as
+            nothing references it. A{" "}
+            <code className="text-foreground/80 font-mono">
+              writeFileWithBase
+            </code>{" "}
+            base named by hash can then be gone; retry with its text.
           </li>
           <li>
             Safe beside concurrent writes. Every write transaction holds a
@@ -443,28 +517,46 @@ r.pending  // unreferenced, old-enough blobs left when complete is false`}
           </li>
           <li>
             Retries back off from 10 ms, doubling up to 250 ms, until{" "}
-            <code className="font-mono text-foreground/80">lockTimeoutMs</code>. Any open write transaction blocks
-            it, including one a host keeps open across slow work (a merge with
-            a slow resolver, a batch import).{" "}
-            <code className="font-mono text-foreground/80">{"{ blobs: 0, complete: true }"}</code> means nothing to
-            collect; <code className="font-mono text-foreground/80">complete: false</code> with{" "}
-            <code className="font-mono text-foreground/80">batches: 0</code> means it never got the lock, and with{" "}
-            <code className="font-mono text-foreground/80">batches &gt; 0</code> it collected some, then could not
-            get it again.
+            <code className="text-foreground/80 font-mono">lockTimeoutMs</code>.
+            Any open write transaction blocks it, including one a host keeps
+            open across slow work (a merge with a slow resolver, a batch
+            import).{" "}
+            <code className="text-foreground/80 font-mono">
+              {"{ blobs: 0, complete: true }"}
+            </code>{" "}
+            means nothing to collect;{" "}
+            <code className="text-foreground/80 font-mono">
+              complete: false
+            </code>{" "}
+            with{" "}
+            <code className="text-foreground/80 font-mono">batches: 0</code>{" "}
+            means it never got the lock, and with{" "}
+            <code className="text-foreground/80 font-mono">batches &gt; 0</code>{" "}
+            it collected some, then could not get it again.
           </li>
           <li>
             Writers on bash-gres 3.2 or earlier do not take the lock: upgrade
-            every process that writes to the workspace before the first call.
-            It refuses to run inside a transaction (<code className="font-mono text-foreground/80">fs.transaction()</code>, or a
-            handle built on a Drizzle transaction), and a
-            read-only handle gets <code className="font-mono text-foreground/80">EPERM</code>.
+            every process that writes to the workspace before the first call. It
+            refuses to run inside a transaction (
+            <code className="text-foreground/80 font-mono">
+              fs.transaction()
+            </code>
+            , or a handle built on a Drizzle transaction), and a read-only
+            handle gets{" "}
+            <code className="text-foreground/80 font-mono">EPERM</code>.
           </li>
           <li>
-            <code className="font-mono text-foreground/80">rm(path, {"{ deleteVersionRoot: true }"})</code>,{" "}
-            <code className="font-mono text-foreground/80">deleteVersion()</code> and <code className="font-mono text-foreground/80">sweepHistory()</code>{" "}
-            free their blobs themselves only when no other write transaction
-            in the workspace is open; otherwise they leave them for the
-            collector.
+            <code className="text-foreground/80 font-mono">
+              rm(path, {"{ deleteVersionRoot: true }"})
+            </code>
+            ,{" "}
+            <code className="text-foreground/80 font-mono">
+              deleteVersion()
+            </code>{" "}
+            and{" "}
+            <code className="text-foreground/80 font-mono">sweepHistory()</code>{" "}
+            free their blobs themselves only when no other write transaction in
+            the workspace is open; otherwise they leave them for the collector.
           </li>
         </ul>
       </section>
@@ -473,14 +565,18 @@ r.pending  // unreferenced, old-enough blobs left when complete is false`}
         <h2 className="text-xl font-semibold tracking-tight">
           Dropping a Workspace
         </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          <code className="font-mono text-foreground/80">dropWorkspace(db, workspaceId)</code> deletes everything
-          stored for one workspace: every version root (<code className="font-mono text-foreground/80">/</code> included),
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          <code className="text-foreground/80 font-mono">
+            dropWorkspace(db, workspaceId)
+          </code>{" "}
+          deletes everything stored for one workspace: every version root (
+          <code className="text-foreground/80 font-mono">/</code> included),
           every version (frozen, materialized and deleted-but-retained ones
-          too), the ancestor closure, merge records, entries, blobs, chunks
-          and cached chunk embeddings. Retention settings keep nothing. It is a
-          function beside <code className="font-mono text-foreground/80">setup()</code>; each adapter exports a
-          native form.
+          too), the ancestor closure, merge records, entries, blobs, chunks and
+          cached chunk embeddings. Retention settings keep nothing. It is a
+          function beside{" "}
+          <code className="text-foreground/80 font-mono">setup()</code>; each
+          adapter exports a native form.
         </p>
         <CodeBlock
           code={`import { dropWorkspace } from "bash-gres/drizzle"
@@ -494,12 +590,15 @@ await db.transaction(async (tx) => {
   await tx.delete(tenants).where(eq(tenants.id, tenant.id))
 })`}
         />
-        <ul className="list-disc pl-5 space-y-1 text-sm text-muted-foreground leading-relaxed">
+        <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm leading-relaxed">
           <li>
-            Runs in a transaction on <code className="font-mono text-foreground/80">db</code>: a savepoint when{" "}
-            <code className="font-mono text-foreground/80">db</code> is already in one, so it commits or rolls back
-            with the caller&apos;s work. A workspace that does not exist, or was
-            already dropped, returns zero counts.
+            Runs in a transaction on{" "}
+            <code className="text-foreground/80 font-mono">db</code>: a
+            savepoint when{" "}
+            <code className="text-foreground/80 font-mono">db</code> is already
+            in one, so it commits or rolls back with the caller&apos;s work. A
+            workspace that does not exist, or was already dropped, returns zero
+            counts.
           </li>
           <li>
             Safe beside concurrent writes: before reading anything it takes the
@@ -510,19 +609,28 @@ await db.transaction(async (tx) => {
             there.
           </li>
           <li>
-            RLS: it sets <code className="font-mono text-foreground/80">app.workspace_id</code> and{" "}
-            <code className="font-mono text-foreground/80">statement_timeout</code> for its own statements and
-            restores the caller&apos;s values; a role under the policy needs only
-            SELECT and DELETE on the fs tables. A transaction already scoped
-            to another workspace is refused. It needs READ COMMITTED and
-            throws under REPEATABLE READ or SERIALIZABLE.
+            RLS: it sets{" "}
+            <code className="text-foreground/80 font-mono">
+              app.workspace_id
+            </code>{" "}
+            and{" "}
+            <code className="text-foreground/80 font-mono">
+              statement_timeout
+            </code>{" "}
+            for its own statements and restores the caller&apos;s values; a role
+            under the policy needs only SELECT and DELETE on the fs tables. A
+            transaction already scoped to another workspace is refused. It needs
+            READ COMMITTED and throws under REPEATABLE READ or SERIALIZABLE.
           </li>
           <li>
             Handles open on the workspace afterwards read nothing (
-            <code className="font-mono text-foreground/80">ENOENT</code>); their writes,{" "}
-            <code className="font-mono text-foreground/80">fork()</code> and{" "}
-            <code className="font-mono text-foreground/80">freeze()</code> write nothing and fail like a workspace
-            never created, and the handle forgets its cached version. <code className="font-mono text-foreground/80">init()</code> recreates the workspace empty.
+            <code className="text-foreground/80 font-mono">ENOENT</code>); their
+            writes, <code className="text-foreground/80 font-mono">fork()</code>{" "}
+            and <code className="text-foreground/80 font-mono">freeze()</code>{" "}
+            write nothing and fail like a workspace never created, and the
+            handle forgets its cached version.{" "}
+            <code className="text-foreground/80 font-mono">init()</code>{" "}
+            recreates the workspace empty.
           </li>
         </ul>
       </section>
@@ -542,10 +650,10 @@ const target = await fs.readlink("/latest")
 // Create hard link (copies content, shares no reference)
 await fs.link("/docs/guide.md", "/docs/guide-copy.md")`}
         />
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <p className="text-muted-foreground text-sm leading-relaxed">
           Symlinks are resolved up to 40 levels deep before throwing{" "}
-          <code className="font-mono text-foreground/80">ELOOP</code>.
-          Symlink targets are limited to 4096 characters.
+          <code className="text-foreground/80 font-mono">ELOOP</code>. Symlink
+          targets are limited to 4096 characters.
         </p>
       </section>
 
@@ -563,9 +671,7 @@ await fs.utimes("/docs/guide.md", new Date(), new Date())`}
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          Glob
-        </h2>
+        <h2 className="text-xl font-semibold tracking-tight">Glob</h2>
         <CodeBlock
           code={`// Match files using glob patterns
 const tsFiles = await fs.glob("**/*.ts", { cwd: "/project/src" })
@@ -586,7 +692,6 @@ fs.resolvePath("/docs", "./guide.md")
 // "/docs/guide.md"`}
         />
       </section>
-
     </div>
   );
 }

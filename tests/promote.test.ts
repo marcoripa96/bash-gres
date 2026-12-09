@@ -1,7 +1,15 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "promote-test";
@@ -9,11 +17,11 @@ const WS = "promote-test";
 async function getVersionId(
   client: SqlClient,
   workspaceId: string,
-  label: string,
+  label: string
 ): Promise<number | null> {
   const r = await client.query<{ id: number }>(
     `SELECT id FROM fs_versions WHERE workspace_id = $1 AND label = $2`,
-    [workspaceId, label],
+    [workspaceId, label]
   );
   return r.rows.length > 0 ? Number(r.rows[0]!.id) : null;
 }
@@ -90,7 +98,7 @@ describe.each(TEST_ADAPTERS)(
         const child = await fs.fork("exp");
 
         await expect(child.renameVersion("main")).rejects.toThrow(
-          /already used by another version/,
+          /already used by another version/
         );
         // No mutation happened.
         expect(child.version).toBe("exp");
@@ -117,9 +125,7 @@ describe.each(TEST_ADAPTERS)(
 
         expect(result.label).toBe("main");
         expect(result.displacedLabel).toBeDefined();
-        expect(result.displacedLabel).toMatch(
-          /^main-prev-\d{14}-\d+$/,
-        );
+        expect(result.displacedLabel).toMatch(/^main-prev-\d{14}-\d+$/);
         expect(child.version).toBe("main");
 
         // ID for "exp" is now the displaced label; child's original ID is now "main".
@@ -127,7 +133,7 @@ describe.each(TEST_ADAPTERS)(
         const displacedId = await getVersionId(
           client,
           WS,
-          result.displacedLabel!,
+          result.displacedLabel!
         );
         expect(nowMainId).toBe(oldExpId);
         expect(displacedId).toBe(oldMainId);
@@ -152,7 +158,7 @@ describe.each(TEST_ADAPTERS)(
             // writes target the right version.
             expect(tx.version).toBe("renamed");
             throw new Error("rollback");
-          }),
+          })
         ).rejects.toThrow(/rollback/);
 
         // Outer instance's label is untouched after rollback.
@@ -186,9 +192,7 @@ describe.each(TEST_ADAPTERS)(
           version: "main",
         });
         await fs.init();
-        await expect(fs.renameVersion("")).rejects.toThrow(
-          /non-empty/,
-        );
+        await expect(fs.renameVersion("")).rejects.toThrow(/non-empty/);
       });
     });
 
@@ -219,10 +223,12 @@ describe.each(TEST_ADAPTERS)(
         const mainId = await getVersionId(client, WS, "main");
         expect(mainId).toBe(expId);
 
-        const parentRow = await client.query<{ parent_version_id: number | null }>(
+        const parentRow = await client.query<{
+          parent_version_id: number | null;
+        }>(
           `SELECT parent_version_id FROM fs_versions
            WHERE workspace_id = $1 AND id = $2`,
-          [WS, mainId],
+          [WS, mainId]
         );
         expect(parentRow.rows[0]!.parent_version_id).toBeNull();
 
@@ -257,12 +263,13 @@ describe.each(TEST_ADAPTERS)(
         const labels = await exp.listVersions();
         expect(labels).toEqual(["main"]);
 
-        const history = (await exp.listHistory({ includeChanges: true })).entries;
+        const history = (await exp.listHistory({ includeChanges: true }))
+          .entries;
         expect(history[0]!.version).toBe("main");
         expect(history[0]!.parentVersion).toMatch(/^main-prev-\d{14}-\d+$/);
-        expect(history[0]!.changes.map((entry) => `${entry.change}:${entry.path}`)).toEqual([
-          "added:/extra.txt",
-        ]);
+        expect(
+          history[0]!.changes.map((entry) => `${entry.change}:${entry.path}`)
+        ).toEqual(["added:/extra.txt"]);
         expect(history[1]!.deletedAt).toBeInstanceOf(Date);
 
         // Promoted version still has every file it had before.
@@ -294,8 +301,11 @@ describe.each(TEST_ADAPTERS)(
         expect(exp.version).toBe("main");
         expect(await fs.listVersions()).toEqual(["main", "sibling"]);
 
-        const history = (await exp.listHistory({ includeChanges: true })).entries;
-        expect(history[0]!.changes.some((entry) => entry.path === "/extra.txt")).toBe(true);
+        const history = (await exp.listHistory({ includeChanges: true }))
+          .entries;
+        expect(
+          history[0]!.changes.some((entry) => entry.path === "/extra.txt")
+        ).toBe(true);
         expect(history.some((entry) => entry.deletedAt !== null)).toBe(true);
       });
 
@@ -346,5 +356,5 @@ describe.each(TEST_ADAPTERS)(
         expect(await grand.readFile("/g.txt")).toBe("G");
       });
     });
-  },
+  }
 );

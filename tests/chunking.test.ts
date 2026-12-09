@@ -1,8 +1,7 @@
 import { describe, it, expect } from "bun:test";
-import {
-  chunkMarkdown,
-  type MarkdownChunk,
-} from "../lib/core/chunking.js";
+
+import { chunkMarkdown } from "../lib/core/chunking.js";
+import type { MarkdownChunk } from "../lib/core/chunking.js";
 
 /** Re-slice the source by a chunk's line range — must equal its body. */
 function hydrate(text: string, chunk: MarkdownChunk): string {
@@ -74,9 +73,7 @@ describe("chunkMarkdown", () => {
     expect(fm.body).toContain("summary:");
 
     expect(preamble.headingPath).toBe("Widget Co — About");
-    expect(preamble.content).toBe(
-      "Widget Co — About\n\nWe build widgets.",
-    );
+    expect(preamble.content).toBe("Widget Co — About\n\nWe build widgets.");
 
     expect(team.headingPath).toBe("Widget Co — About > Team");
     expect(team.startLine).toBe(8); // the heading line belongs to its section
@@ -126,7 +123,7 @@ describe("chunkMarkdown", () => {
   it("splits an oversized section at paragraph boundaries, never mid-line", () => {
     const paragraphs = Array.from(
       { length: 6 },
-      (_, i) => `Paragraph ${i} ${"x".repeat(80)}.`,
+      (_, i) => `Paragraph ${i} ${"x".repeat(80)}.`
     );
     const text = `## Long\n\n${paragraphs.join("\n\n")}`;
     // Char-exact estimator with a budget that fits ~2 paragraphs + prefix.
@@ -143,11 +140,16 @@ describe("chunkMarkdown", () => {
     expectOrderedNonOverlapping(chunks);
     // Every paragraph must survive in exactly one chunk.
     const joined = chunks.map((c) => c.body).join("\n");
-    for (const p of paragraphs) expect(joined).toContain(p);
+    for (const p of paragraphs) {
+      expect(joined).toContain(p);
+    }
   });
 
   it("degrades to line packing for a single over-budget paragraph", () => {
-    const lines = Array.from({ length: 8 }, (_, i) => `line ${i} ${"y".repeat(40)}`);
+    const lines = Array.from(
+      { length: 8 },
+      (_, i) => `line ${i} ${"y".repeat(40)}`
+    );
     const text = `## Table\n\n${lines.join("\n")}`;
     const chunks = chunkMarkdown(text, {
       maxTokens: 120,
@@ -192,7 +194,7 @@ describe("chunkMarkdown", () => {
 
   it("keeps fenced code atomic when packing paragraphs", () => {
     const fence = ["```js", "const a = 1;", "", "const b = 2;", "```"].join(
-      "\n",
+      "\n"
     );
     const text = `## Code\n\nintro paragraph\n\n${fence}\n\nafter`;
     const chunks = chunkMarkdown(text, {

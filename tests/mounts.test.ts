@@ -1,13 +1,22 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { trustedIo } from "../lib/adapters/just-bash/index.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { Bash } from "just-bash";
+
+import { trustedIo } from "../lib/adapters/just-bash/index.js";
+import { PgFileSystem } from "../lib/core/filesystem.js";
+import { compileMounts } from "../lib/core/mounts.js";
+import { chunkHybridSearch } from "../lib/core/search.js";
+import type { SqlParam } from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
-import { PgFileSystem } from "../lib/core/filesystem.js";
-import { chunkHybridSearch } from "../lib/core/search.js";
-import { compileMounts } from "../lib/core/mounts.js";
-import type { SqlParam } from "../lib/core/types.js";
 
 // ---------------------------------------------------------------------------
 // Native mounts — a single PgFileSystem over one workspace, restricted to a set
@@ -19,7 +28,11 @@ import type { SqlParam } from "../lib/core/types.js";
 const WS = "mounts-test";
 
 async function seed(client: SqlClient): Promise<PgFileSystem> {
-  const root = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS });
+  const root = new PgFileSystem({
+    runIo: trustedIo,
+    db: client,
+    workspaceId: WS,
+  });
   await root.init();
   await root.mkdir("/users/u1/chats", { recursive: true });
   await root.mkdir("/users/u1/preferences", { recursive: true });
@@ -40,9 +53,10 @@ async function seed(client: SqlClient): Promise<PgFileSystem> {
 function viewForU1(
   client: SqlClient,
   allowedClients: string[],
-  version?: string,
+  version?: string
 ): PgFileSystem {
-  return new PgFileSystem({ runIo: trustedIo, 
+  return new PgFileSystem({
+    runIo: trustedIo,
     db: client,
     workspaceId: WS,
     version,
@@ -78,22 +92,35 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
   });
 
   it("reads through to mounted subtrees", async () => {
-    expect(await fs.readFile("/users/u1/chats/2026-06-15.md")).toBe("hello from u1\n");
+    expect(await fs.readFile("/users/u1/chats/2026-06-15.md")).toBe(
+      "hello from u1\n"
+    );
     expect(await fs.readFile("/users/u1/preferences/theme.txt")).toBe("dark\n");
     expect(await fs.readFile("/general/policy.md")).toBe("the policy\n");
     expect(await fs.readFile("/clienti/acme/report.md")).toBe("acme report\n");
   });
 
   it("lists synthetic ancestors and hides unmounted siblings", async () => {
-    expect((await fs.readdir("/")).sort()).toEqual(["clienti", "general", "users"]);
+    expect((await fs.readdir("/")).sort()).toEqual([
+      "clienti",
+      "general",
+      "users",
+    ]);
     expect(await fs.readdir("/users")).toEqual(["u1"]); // u2 hidden
     expect(await fs.readdir("/clienti")).toEqual(["acme"]); // globex hidden
-    expect((await fs.readdir("/users/u1")).sort()).toEqual(["chats", "preferences"]);
+    expect((await fs.readdir("/users/u1")).sort()).toEqual([
+      "chats",
+      "preferences",
+    ]);
   });
 
   it("readdirWithFileTypes marks ancestor passthroughs as directories", async () => {
     const top = await fs.readdirWithFileTypes("/");
-    expect(top.map((e) => e.name).sort()).toEqual(["clienti", "general", "users"]);
+    expect(top.map((e) => e.name).sort()).toEqual([
+      "clienti",
+      "general",
+      "users",
+    ]);
     expect(top.every((e) => e.isDirectory)).toBe(true);
     const usersChildren = await fs.readdirWithFileTypes("/users");
     expect(usersChildren).toEqual([
@@ -102,7 +129,9 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
   });
 
   it("hides other users and unmounted clients (ENOENT / exists=false)", async () => {
-    await expect(fs.readFile("/users/u2/chats/2026-06-15.md")).rejects.toMatchObject({
+    await expect(
+      fs.readFile("/users/u2/chats/2026-06-15.md")
+    ).rejects.toMatchObject({
       code: "ENOENT",
     });
     await expect(fs.readFile("/clienti/globex/data.md")).rejects.toMatchObject({
@@ -113,7 +142,9 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
     // The ancestor passthroughs themselves are visible.
     expect(await fs.exists("/users")).toBe(true);
     expect(await fs.exists("/clienti")).toBe(true);
-    await expect(fs.stat("/users/u2")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat("/users/u2")).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("writes through a rw mount and is visible at the real workspace path", async () => {
@@ -123,7 +154,9 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
   });
 
   it("denies writes under a readonly mount (EACCES), leaving content intact", async () => {
-    await expect(fs.writeFile("/general/policy.md", "tampered")).rejects.toMatchObject({
+    await expect(
+      fs.writeFile("/general/policy.md", "tampered")
+    ).rejects.toMatchObject({
       code: "EACCES",
     });
     expect(await root.readFile("/general/policy.md")).toBe("the policy\n");
@@ -135,7 +168,9 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
       code: "ENOENT",
     });
     // Unmounted client.
-    await expect(fs.writeFile("/clienti/globex/x.txt", "y")).rejects.toMatchObject({
+    await expect(
+      fs.writeFile("/clienti/globex/x.txt", "y")
+    ).rejects.toMatchObject({
       code: "ENOENT",
     });
     // An ancestor passthrough dir is visible but not writable.
@@ -145,65 +180,68 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
   });
 
   it("enforces readonly root and most-specific overlapping mounts", async () => {
-    const roRoot = new PgFileSystem({ runIo: trustedIo, 
+    const roRoot = new PgFileSystem({
+      runIo: trustedIo,
       db: client,
       workspaceId: WS,
       mount: [{ path: "/", readonly: true }],
     });
     expect(await roRoot.readFile("/users/u2/chats/2026-06-15.md")).toBe(
-      "secret u2\n",
+      "secret u2\n"
     );
     await expect(
-      roRoot.writeFile("/users/u1/preferences/blocked.txt", "x"),
+      roRoot.writeFile("/users/u1/preferences/blocked.txt", "x")
     ).rejects.toMatchObject({ code: "EACCES" });
 
-    const readonlyChild = new PgFileSystem({ runIo: trustedIo, 
+    const readonlyChild = new PgFileSystem({
+      runIo: trustedIo,
       db: client,
       workspaceId: WS,
-      mount: [
-        { path: "/users" },
-        { path: "/users/u1", readonly: true },
-      ],
+      mount: [{ path: "/users" }, { path: "/users/u1", readonly: true }],
     });
     await expect(
-      readonlyChild.writeFile("/users/u1/chats/blocked.txt", "x"),
+      readonlyChild.writeFile("/users/u1/chats/blocked.txt", "x")
     ).rejects.toMatchObject({ code: "EACCES" });
     await readonlyChild.writeFile("/users/u2/chats/allowed.txt", "ok\n");
     expect(await root.readFile("/users/u2/chats/allowed.txt")).toBe("ok\n");
 
-    const writableChild = new PgFileSystem({ runIo: trustedIo, 
+    const writableChild = new PgFileSystem({
+      runIo: trustedIo,
       db: client,
       workspaceId: WS,
-      mount: [
-        { path: "/", readonly: true },
-        { path: "/users/u1" },
-      ],
+      mount: [{ path: "/", readonly: true }, { path: "/users/u1" }],
     });
     await writableChild.writeFile("/users/u1/preferences/allowed.txt", "ok\n");
     await expect(
-      writableChild.writeFile("/clienti/acme/blocked.txt", "x"),
+      writableChild.writeFile("/clienti/acme/blocked.txt", "x")
     ).rejects.toMatchObject({ code: "EACCES" });
   });
 
   it("blocks sideways escapes via ..", async () => {
     await expect(
-      fs.readFile("/clienti/acme/../globex/data.md"),
+      fs.readFile("/clienti/acme/../globex/data.md")
     ).rejects.toMatchObject({ code: "ENOENT" });
     await expect(
-      fs.readFile("/users/u1/../u2/chats/2026-06-15.md"),
+      fs.readFile("/users/u1/../u2/chats/2026-06-15.md")
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("moves within a mount and across mounts natively (one workspace)", async () => {
     // Within a mount.
     await fs.mv("/users/u1/chats/2026-06-15.md", "/users/u1/chats/renamed.md");
-    expect(await fs.readFile("/users/u1/chats/renamed.md")).toBe("hello from u1\n");
+    expect(await fs.readFile("/users/u1/chats/renamed.md")).toBe(
+      "hello from u1\n"
+    );
     expect(await fs.exists("/users/u1/chats/2026-06-15.md")).toBe(false);
 
     // Across mounts — no EXDEV, it's the same workspace.
     await fs.mv("/users/u1/chats/renamed.md", "/clienti/acme/imported.md");
-    expect(await fs.readFile("/clienti/acme/imported.md")).toBe("hello from u1\n");
-    expect(await root.readFile("/clienti/acme/imported.md")).toBe("hello from u1\n");
+    expect(await fs.readFile("/clienti/acme/imported.md")).toBe(
+      "hello from u1\n"
+    );
+    expect(await root.readFile("/clienti/acme/imported.md")).toBe(
+      "hello from u1\n"
+    );
     expect(await root.exists("/users/u1/chats/renamed.md")).toBe(false);
   });
 
@@ -212,16 +250,18 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
       recursive: true,
     });
     expect(await fs.readFile("/clienti/acme/chats-backup/2026-06-15.md")).toBe(
-      "hello from u1\n",
+      "hello from u1\n"
     );
   });
 
   it("copies only mounted descendants when the source is an ancestor", async () => {
     await fs.cp("/clienti", "/users/u1/clienti-copy", { recursive: true });
     expect(await fs.readFile("/users/u1/clienti-copy/acme/report.md")).toBe(
-      "acme report\n",
+      "acme report\n"
     );
-    expect(await root.exists("/users/u1/clienti-copy/globex/data.md")).toBe(false);
+    expect(await root.exists("/users/u1/clienti-copy/globex/data.md")).toBe(
+      false
+    );
   });
 
   it("supports symlink + readlink within a mount", async () => {
@@ -233,7 +273,7 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
 
   it("rejects a symlink pointing outside the mount boundary", async () => {
     await expect(
-      fs.symlink("/clienti/globex/data.md", "/users/u1/escape.txt"),
+      fs.symlink("/clienti/globex/data.md", "/users/u1/escape.txt")
     ).rejects.toMatchObject({ code: "EACCES" });
   });
 
@@ -277,9 +317,9 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
     expect(bEntry!.changes.map((change) => change.path).sort()).toEqual([
       "/clienti/acme/visible-b.md",
     ]);
-    expect((await bView.versionDiff(bEntry!.versionId)).map((d) => d.path)).toEqual([
-      "/clienti/acme/visible-b.md",
-    ]);
+    expect(
+      (await bView.versionDiff(bEntry!.versionId)).map((d) => d.path)
+    ).toEqual(["/clienti/acme/visible-b.md"]);
 
     const versionStreamed: string[] = [];
     for await (const entry of bView.versionDiffStream(bEntry!.versionId, {
@@ -298,14 +338,24 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
     await mergeSource.writeFile("/users/u2/chats/merge-hidden.md", "hidden\n");
     await mergeSource.writeFile("/clienti/acme/merge-visible.md", "visible\n");
     await fs.merge("merge-source");
-    expect(await root.readFile("/clienti/acme/merge-visible.md")).toBe("visible\n");
+    expect(await root.readFile("/clienti/acme/merge-visible.md")).toBe(
+      "visible\n"
+    );
     expect(await root.exists("/users/u2/chats/merge-hidden.md")).toBe(false);
 
     const cherrySource = await root.fork("cherry-source");
-    await cherrySource.writeFile("/users/u2/chats/cherry-hidden.md", "hidden\n");
-    await cherrySource.writeFile("/clienti/acme/cherry-visible.md", "visible\n");
+    await cherrySource.writeFile(
+      "/users/u2/chats/cherry-hidden.md",
+      "hidden\n"
+    );
+    await cherrySource.writeFile(
+      "/clienti/acme/cherry-visible.md",
+      "visible\n"
+    );
     await fs.cherryPick("cherry-source", ["/"]);
-    expect(await root.readFile("/clienti/acme/cherry-visible.md")).toBe("visible\n");
+    expect(await root.readFile("/clienti/acme/cherry-visible.md")).toBe(
+      "visible\n"
+    );
     expect(await root.exists("/users/u2/chats/cherry-hidden.md")).toBe(false);
 
     const work = await root.fork("work");
@@ -323,12 +373,16 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
 
   it("respects an expanded set of allowed clients", async () => {
     const wide = viewForU1(client, ["acme", "globex"]);
-    expect(await wide.readFile("/clienti/globex/data.md")).toBe("globex data\n");
+    expect(await wide.readFile("/clienti/globex/data.md")).toBe(
+      "globex data\n"
+    );
     expect((await wide.readdir("/clienti")).sort()).toEqual(["acme", "globex"]);
   });
 
   it("leaves an unmounted instance unrestricted (regression)", async () => {
-    expect(await root.readFile("/users/u2/chats/2026-06-15.md")).toBe("secret u2\n");
+    expect(await root.readFile("/users/u2/chats/2026-06-15.md")).toBe(
+      "secret u2\n"
+    );
     expect((await root.readdir("/clienti")).sort()).toEqual(["acme", "globex"]);
   });
 
@@ -348,7 +402,7 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
     ]);
 
     const write = await bash.exec(
-      "echo note > /users/u1/notes.md && cat /users/u1/notes.md",
+      "echo note > /users/u1/notes.md && cat /users/u1/notes.md"
     );
     expect(write.exitCode).toBe(0);
     expect(write.stdout).toBe("note\n");
@@ -388,11 +442,16 @@ describe("mount SQL helpers", () => {
       mounts: compileMounts([{ path: "/clienti/acme" }], "/", WS),
     });
 
-    expect(capturedText).toContain("AND (subpath(e.path, 0, 3)::text IN (SELECT unnest(");
+    expect(capturedText).toContain(
+      "AND (subpath(e.path, 0, 3)::text IN (SELECT unnest("
+    );
     const mountParam = capturedParams.find(
       (param): param is string[] =>
-        Array.isArray(param) && param.every((value) => typeof value === "string"),
+        Array.isArray(param) &&
+        param.every((value) => typeof value === "string")
     );
-    expect(mountParam?.some((ltree) => ltree.endsWith(".clienti.acme"))).toBe(true);
+    expect(mountParam?.some((ltree) => ltree.endsWith(".clienti.acme"))).toBe(
+      true
+    );
   });
 });

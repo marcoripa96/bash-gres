@@ -1,10 +1,10 @@
 import type { RenameVersionResult, SqlClient, SqlParam } from "../../types.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
-import type { EntryRow } from "../internals/rows.js";
 import type { PreparedBlob } from "../internals/hashes.js";
+import type { EntryRow } from "../internals/rows.js";
 
 export const filesystemOpsContext: unique symbol = Symbol(
-  "filesystemOpsContext",
+  "filesystemOpsContext"
 );
 
 /** Where a one-statement write runs: see `fastWriteTarget()`. */
@@ -23,7 +23,7 @@ export interface FilesystemTransactionOps {
   freeze(): Promise<void>;
   renameVersion(
     newLabel: string,
-    opts?: { swap?: boolean },
+    opts?: { swap?: boolean }
   ): Promise<RenameVersionResult>;
   deleteVersion(version: string): Promise<void>;
 }
@@ -58,11 +58,11 @@ export interface FilesystemOpsContext<TFs> {
   toUserPath(internalPath: string): string;
   buildExcludeClause(
     pathExpr: string,
-    nextParamIdx: number,
+    nextParamIdx: number
   ): { sql: string; params: SqlParam[] };
   buildMountClause(
     pathExpr: string,
-    nextParamIdx: number,
+    nextParamIdx: number
   ): { sql: string; params: SqlParam[] };
 
   withWorkspace<T>(fn: (tx: SqlClient) => Promise<T>): Promise<T>;
@@ -72,7 +72,7 @@ export interface FilesystemOpsContext<TFs> {
   readonly inTransaction: boolean;
   withReadOnlyWorkspace<T>(fn: (tx: SqlClient) => Promise<T>): Promise<T>;
   transaction<T>(
-    fn: (tx: TFs & FilesystemTransactionOps) => Promise<T>,
+    fn: (tx: TFs & FilesystemTransactionOps) => Promise<T>
   ): Promise<T>;
 
   getVersionRootId(tx: SqlClient): Promise<number>;
@@ -89,33 +89,33 @@ export interface FilesystemOpsContext<TFs> {
   fetchVisibleEntryMap(
     tx: SqlClient,
     versionId: number,
-    scopeLtree: string,
+    scopeLtree: string
   ): Promise<Map<string, InternalEntryShape>>;
   writeEntryShape(
     tx: SqlClient,
     versionId: number,
     posixPath: string,
-    shape: InternalEntryShape | null,
+    shape: InternalEntryShape | null
   ): Promise<void>;
   writeEntryShapes(
     tx: SqlClient,
     versionId: number,
-    writes: Array<{ internalPath: string; shape: InternalEntryShape | null }>,
+    writes: { internalPath: string; shape: InternalEntryShape | null }[]
   ): Promise<void>;
   storeBlob(
     tx: SqlClient,
     internalPath: string,
-    blob: PreparedBlob,
+    blob: PreparedBlob
   ): Promise<void>;
   /** `storeBlob` for many: one quota check, multi-row inserts. */
   storeBlobs(
     tx: SqlClient,
-    items: Array<{ userPath: string; blob: PreparedBlob }>,
+    items: { userPath: string; blob: PreparedBlob }[]
   ): Promise<void>;
   /** Visible entry per path (`null`: missing, tombstoned or hidden), one query. */
   resolveEntries(
     tx: SqlClient,
-    internalPaths: string[],
+    internalPaths: string[]
   ): Promise<Map<string, EntryRow | null>>;
   /**
    * Node-count check for `added` new visible entries; throws past
@@ -124,7 +124,7 @@ export interface FilesystemOpsContext<TFs> {
   reserveNodes(
     tx: SqlClient,
     versionId: number,
-    added: number,
+    added: number
   ): Promise<() => void>;
   /**
    * Take the workspace byte quota lock (no-op without a quota). Call it
@@ -140,21 +140,21 @@ export interface FilesystemOpsContext<TFs> {
     versionId: number,
     internalPath: string,
     blob: PreparedBlob,
-    mode: number,
+    mode: number
   ): Promise<void>;
   /** writeFile's transactional path: parents, node count, quota, chunks. */
   writeNewFile(
     tx: SqlClient,
     versionId: number,
     internalPath: string,
-    content: string | Uint8Array,
+    content: string | Uint8Array
   ): Promise<void>;
 
   createVersionedFilesystem(
     internalPath: string,
     version: string,
     versionRootId: number,
-    versionId?: number,
+    versionId?: number
   ): TFs;
   createForkedFilesystem(newVersion: string): TFs;
   setVersionLabelAfterRename(label: string): void;

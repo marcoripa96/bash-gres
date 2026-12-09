@@ -1,5 +1,6 @@
 import type { SqlClient } from "../../types.js";
-import { op, type FilesystemOpsContext } from "./context.js";
+import { op } from "./context.js";
+import type { FilesystemOpsContext } from "./context.js";
 
 /**
  * Freeze the current version: from now on every content write to it is
@@ -22,7 +23,7 @@ export const freeze = op(async (ctx): Promise<void> => {
 export async function freezeVersion<TFs>(
   ctx: FilesystemOpsContext<TFs>,
   tx: SqlClient,
-  versionId: number,
+  versionId: number
 ): Promise<void> {
   // The row lock waits for in-flight writes to this version (each holds it
   // through its last_write_at bump); writes queued behind it see frozen_at.
@@ -30,8 +31,10 @@ export async function freezeVersion<TFs>(
     `UPDATE fs_versions SET frozen_at = COALESCE(frozen_at, now())
      WHERE workspace_id = $1 AND id = $2
      RETURNING 1`,
-    [ctx.workspaceId, versionId],
+    [ctx.workspaceId, versionId]
   );
   // No row: the version is gone (its workspace was dropped).
-  if (r.rows.length === 0) throw ctx.forgetVersionError();
+  if (r.rows.length === 0) {
+    throw ctx.forgetVersionError();
+  }
 }

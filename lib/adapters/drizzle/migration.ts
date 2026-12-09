@@ -43,13 +43,17 @@ export function preMigrationSQL(options: MigrationOptions = {}): string {
   } = options;
   const parts = ["CREATE EXTENSION IF NOT EXISTS ltree;"];
   if (enableTrigramSearch) {
-    parts.push("CREATE EXTENSION IF NOT EXISTS pg_trgm;");
-    parts.push("CREATE EXTENSION IF NOT EXISTS btree_gin;");
+    parts.push(
+      "CREATE EXTENSION IF NOT EXISTS pg_trgm;",
+      "CREATE EXTENSION IF NOT EXISTS btree_gin;"
+    );
   }
   if (enableFullTextSearch) {
     parts.push("CREATE EXTENSION IF NOT EXISTS pg_textsearch;");
   }
-  if (enableVectorSearch) parts.push("CREATE EXTENSION IF NOT EXISTS vector;");
+  if (enableVectorSearch) {
+    parts.push("CREATE EXTENSION IF NOT EXISTS vector;");
+  }
   return parts.join("\n");
 }
 

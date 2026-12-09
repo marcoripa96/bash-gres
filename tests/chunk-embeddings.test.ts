@@ -1,9 +1,17 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
-import { setup } from "../lib/core/setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { setup } from "../lib/core/setup.js";
 import { SqlError } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "chunk-embed-workspace";
@@ -33,7 +41,9 @@ function fakeEmbedder(dims = 3) {
     calls,
     embed: async (texts: string[]): Promise<number[][]> => {
       calls.push(texts);
-      return texts.map((t) => Array.from({ length: dims }, (_, i) => (t.length % (i + 3)) / 10));
+      return texts.map((t) =>
+        Array.from({ length: dims }, (_, i) => (t.length % (i + 3)) / 10)
+      );
     },
   };
 }
@@ -41,7 +51,7 @@ function fakeEmbedder(dims = 3) {
 async function cacheRowCount(client: SqlClient, ws: string): Promise<number> {
   const r = await client.query<{ count: number | string }>(
     "SELECT COUNT(*) AS count FROM fs_chunk_embeddings WHERE workspace_id = $1",
-    [ws],
+    [ws]
   );
   return Number(r.rows[0]?.count ?? 0);
 }
@@ -53,7 +63,7 @@ function missingEmbeddingTableClient(real: SqlClient): SqlClient {
       if (text.includes("fs_chunk_embeddings")) {
         throw new SqlError(
           'relation "fs_chunk_embeddings" does not exist',
-          "42P01",
+          "42P01"
         );
       }
       return real.query(text, params);
@@ -100,7 +110,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     // doesn't reach it — clear it explicitly.
     await client.query(
       "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
-      [WS],
+      [WS]
     );
   });
 
@@ -271,7 +281,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     calls.length = 0;
     await client.query(
       "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
-      [WS],
+      [WS]
     );
     const mounted = new PgFileSystem({
       db: client,
@@ -291,7 +301,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     await resetWorkspace(client, OTHER);
     await client.query(
       "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
-      [OTHER],
+      [OTHER]
     );
     const a = fakeEmbedder();
     const fs = makeFs(a.embed);
@@ -315,7 +325,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     await resetWorkspace(client, OTHER);
     await client.query(
       "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
-      [OTHER],
+      [OTHER]
     );
   });
 
@@ -324,13 +334,11 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     await fs.init();
     await fs.writeFile("/a.md", PAGE("2026-01-01"));
     await expect(fs.indexChunkEmbeddings()).rejects.toThrow(
-      /dimension mismatch/i,
+      /dimension mismatch/i
     );
 
     const short = makeFs(async () => [[1, 2, 3]]); // one vector for N texts
-    await expect(short.indexChunkEmbeddings()).rejects.toThrow(
-      /vectors for/,
-    );
+    await expect(short.indexChunkEmbeddings()).rejects.toThrow(/vectors for/);
   });
 
   it("guards: requires the embedder, write permission, and the cache table", async () => {
@@ -344,7 +352,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
       permissions: { read: true, write: false },
     });
     await expect(readonly.indexChunkEmbeddings()).rejects.toThrow(
-      /EPERM|read-only/,
+      /EPERM|read-only/
     );
 
     const fs = makeFs(fakeEmbedder().embed);
@@ -356,7 +364,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
       embed: async (t) => t.map(() => [0, 0, 0]),
     });
     await expect(old.indexChunkEmbeddings()).rejects.toThrow(
-      /enableVectorSearch/,
+      /enableVectorSearch/
     );
   });
 });

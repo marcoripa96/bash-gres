@@ -14,7 +14,9 @@
  */
 import { writeFileSync, appendFileSync, existsSync } from "node:fs";
 import { hrtime } from "node:process";
+
 import postgresLib from "postgres";
+
 import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { setup } from "../lib/core/setup.js";
@@ -43,12 +45,12 @@ type HistoryCapableFs = PgFileSystem & {
     includeRoot?: boolean;
     includeChanges?: boolean | "paths";
   }) => Promise<{
-    entries: Array<{ versionId: number; parentVersionId: number | null }>;
+    entries: { versionId: number; parentVersionId: number | null }[];
     nextCursor: string | null;
   }>;
   versionDiff?: (
     versionId: number,
-    opts?: { path?: string },
+    opts?: { path?: string }
   ) => Promise<unknown[]>;
   sweepHistory?: () => Promise<unknown>;
 };
@@ -64,11 +66,15 @@ async function detectSchema(): Promise<"old" | "new" | "none"> {
   const r = await client.query<{ table_name: string }>(
     `SELECT table_name FROM information_schema.tables
      WHERE table_schema = 'public'
-       AND table_name IN ('fs_nodes', 'fs_blobs', 'fs_entries', 'fs_versions')`,
+       AND table_name IN ('fs_nodes', 'fs_blobs', 'fs_entries', 'fs_versions')`
   );
   const names = new Set(r.rows.map((row) => row.table_name));
-  if (names.has("fs_blobs") && names.has("fs_entries")) return "new";
-  if (names.has("fs_nodes")) return "old";
+  if (names.has("fs_blobs") && names.has("fs_entries")) {
+    return "new";
+  }
+  if (names.has("fs_nodes")) {
+    return "old";
+  }
   return "none";
 }
 
@@ -83,7 +89,7 @@ async function resetWs(workspaceId: string, schema: "old" | "new") {
     ]);
     await client.query(
       "DELETE FROM version_ancestors WHERE workspace_id = $1",
-      [workspaceId],
+      [workspaceId]
     );
     await client.query("DELETE FROM fs_versions WHERE workspace_id = $1", [
       workspaceId,
@@ -97,7 +103,7 @@ async function resetWs(workspaceId: string, schema: "old" | "new") {
 async function totalBytes(schema: "old" | "new"): Promise<number> {
   if (schema === "old") {
     const r = await client.query<{ bytes: number }>(
-      `SELECT pg_total_relation_size('fs_nodes')::bigint AS bytes`,
+      `SELECT pg_total_relation_size('fs_nodes')::bigint AS bytes`
     );
     return Number(r.rows[0]!.bytes);
   }
@@ -107,29 +113,29 @@ async function totalBytes(schema: "old" | "new"): Promise<number> {
        + pg_total_relation_size('fs_entries')
        + pg_total_relation_size('fs_versions')
        + pg_total_relation_size('version_ancestors')
-     )::bigint AS bytes`,
+     )::bigint AS bytes`
   );
   return Number(r.rows[0]!.bytes);
 }
 
 async function workspaceBytes(
   schema: "old" | "new",
-  workspaceId: string,
+  workspaceId: string
 ): Promise<{ rows: number; rowsBlobs: number }> {
   if (schema === "old") {
     const r = await client.query<{ rows: number }>(
       `SELECT COUNT(*)::int AS rows FROM fs_nodes WHERE workspace_id = $1`,
-      [workspaceId],
+      [workspaceId]
     );
     return { rows: Number(r.rows[0]!.rows), rowsBlobs: 0 };
   }
   const e = await client.query<{ rows: number }>(
     `SELECT COUNT(*)::int AS rows FROM fs_entries WHERE workspace_id = $1`,
-    [workspaceId],
+    [workspaceId]
   );
   const b = await client.query<{ rows: number }>(
     `SELECT COUNT(*)::int AS rows FROM fs_blobs WHERE workspace_id = $1`,
-    [workspaceId],
+    [workspaceId]
   );
   return {
     rows: Number(e.rows[0]!.rows),
@@ -146,12 +152,18 @@ function fmtMs(ns: bigint): string {
 }
 
 function fmtBytes(b: number): string {
-  if (b < 1024) return `${b} B`;
-  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KiB`;
+  if (b < 1024) {
+    return `${b} B`;
+  }
+  if (b < 1024 * 1024) {
+    return `${(b / 1024).toFixed(1)} KiB`;
+  }
   return `${(b / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
-async function time<T>(fn: () => Promise<T>): Promise<{ result: T; ns: bigint }> {
+async function time<T>(
+  fn: () => Promise<T>
+): Promise<{ result: T; ns: bigint }> {
   const t0 = hrtime.bigint();
   const result = await fn();
   return { result, ns: hrtime.bigint() - t0 };
@@ -205,22 +217,16 @@ async function benchReadAtChainDepth(schema: "old" | "new") {
       fs = await fs.fork(`v${d}`);
     }
     // Warm-up
-    for (let i = 0; i < 5; i++) await fs.readFile("/origin.txt");
+    for (let i = 0; i < 5; i++) {
+      await fs.readFile("/origin.txt");
+    }
     const samples: bigint[] = [];
     for (let i = 0; i < 100; i++) {
       const { ns } = await time(() => fs.readFile("/origin.txt"));
       samples.push(ns);
     }
-    record(
-      `read at depth ${D}`,
-      "median",
-      fmtMs(median(samples)),
-    );
-    record(
-      `read at depth ${D}`,
-      "p95",
-      fmtMs(p95(samples)),
-    );
+    record(`read at depth ${D}`, "median", fmtMs(median(samples)));
+    record(`read at depth ${D}`, "p95", fmtMs(p95(samples)));
   }
 }
 
@@ -253,19 +259,19 @@ async function benchStorageAfterForkPlusEdit(schema: "old" | "new") {
   record(
     `storage: ${N} files, fork+1 edit`,
     "entry/node rows",
-    `${before.rows} -> ${after.rows}`,
+    `${before.rows} -> ${after.rows}`
   );
   if (schema === "new") {
     record(
       `storage: ${N} files, fork+1 edit`,
       "blob rows",
-      `${before.rowsBlobs} -> ${after.rowsBlobs}`,
+      `${before.rowsBlobs} -> ${after.rowsBlobs}`
     );
   }
   record(
     `storage: ${N} files, fork+1 edit`,
     "total bytes (whole DB)",
-    `${fmtBytes(totalBefore)} -> ${fmtBytes(totalAfter)} (Δ ${fmtBytes(totalAfter - totalBefore)})`,
+    `${fmtBytes(totalBefore)} -> ${fmtBytes(totalAfter)} (Δ ${fmtBytes(totalAfter - totalBefore)})`
   );
 }
 
@@ -295,7 +301,9 @@ async function benchDeleteVersionGC(schema: "old" | "new") {
 }
 
 async function benchPromoteDropPrevious(schema: "old" | "new") {
-  if (schema !== "new") return;
+  if (schema !== "new") {
+    return;
+  }
   const ws = "bench-promote-drop-previous";
   await resetWs(ws, schema);
 
@@ -315,8 +323,14 @@ async function benchPromoteDropPrevious(schema: "old" | "new") {
     await exp.writeFile(`/file-${i}.txt`, `edited-${i}`);
   }
 
-  const { ns } = await time(() => exp.promoteTo("main", { dropPrevious: true }));
-  record("promoteTo dropPrevious (1000 files, 100 edited)", "elapsed", fmtMs(ns));
+  const { ns } = await time(() =>
+    exp.promoteTo("main", { dropPrevious: true })
+  );
+  record(
+    "promoteTo dropPrevious (1000 files, 100 edited)",
+    "elapsed",
+    fmtMs(ns)
+  );
 }
 
 async function benchDirListingUnderDivergence(schema: "old" | "new") {
@@ -344,13 +358,19 @@ async function benchDirListingUnderDivergence(schema: "old" | "new") {
   }
 
   // Warm-up
-  for (let i = 0; i < 5; i++) await fs.readdir("/d");
+  for (let i = 0; i < 5; i++) {
+    await fs.readdir("/d");
+  }
   const samples: bigint[] = [];
   for (let i = 0; i < 50; i++) {
     const { ns } = await time(() => fs.readdir("/d"));
     samples.push(ns);
   }
-  record(`readdir(/d) at depth 10, 100 files`, "median", fmtMs(median(samples)));
+  record(
+    `readdir(/d) at depth 10, 100 files`,
+    "median",
+    fmtMs(median(samples))
+  );
   record(`readdir(/d) at depth 10, 100 files`, "p95", fmtMs(p95(samples)));
 }
 
@@ -362,16 +382,22 @@ async function benchSliceReads(schema: "old" | "new") {
   await fs.init();
 
   const textLines: string[] = [];
-  for (let i = 0; i < 200; i++) textLines.push(`line-${i.toString().padStart(4, "0")}`);
-  const text = textLines.join("\n") + "\n";
+  for (let i = 0; i < 200; i++) {
+    textLines.push(`line-${i.toString().padStart(4, "0")}`);
+  }
+  const text = `${textLines.join("\n")}\n`;
   await fs.writeFile("/text.log", text);
 
   const binary = new Uint8Array(8 * 1024);
-  for (let i = 0; i < binary.length; i++) binary[i] = i & 0xff;
+  for (let i = 0; i < binary.length; i++) {
+    binary[i] = i & 0xff;
+  }
   await fs.writeFile("/blob.bin", binary);
 
   // readFileBuffer (text)
-  for (let i = 0; i < 5; i++) await fs.readFileBuffer("/text.log");
+  for (let i = 0; i < 5; i++) {
+    await fs.readFileBuffer("/text.log");
+  }
   let samples: bigint[] = [];
   for (let i = 0; i < 100; i++) {
     const { ns } = await time(() => fs.readFileBuffer("/text.log"));
@@ -381,7 +407,9 @@ async function benchSliceReads(schema: "old" | "new") {
   record("readFileBuffer (text, 200 lines)", "p95", fmtMs(p95(samples)));
 
   // readFileBuffer (binary)
-  for (let i = 0; i < 5; i++) await fs.readFileBuffer("/blob.bin");
+  for (let i = 0; i < 5; i++) {
+    await fs.readFileBuffer("/blob.bin");
+  }
   samples = [];
   for (let i = 0; i < 100; i++) {
     const { ns } = await time(() => fs.readFileBuffer("/blob.bin"));
@@ -391,11 +419,13 @@ async function benchSliceReads(schema: "old" | "new") {
   record("readFileBuffer (binary, 8 KiB)", "p95", fmtMs(p95(samples)));
 
   // readFileRange (small slice)
-  for (let i = 0; i < 5; i++) await fs.readFileRange("/blob.bin", { offset: 0, limit: 64 });
+  for (let i = 0; i < 5; i++) {
+    await fs.readFileRange("/blob.bin", { offset: 0, limit: 64 });
+  }
   samples = [];
   for (let i = 0; i < 100; i++) {
     const { ns } = await time(() =>
-      fs.readFileRange("/blob.bin", { offset: 1024, limit: 64 }),
+      fs.readFileRange("/blob.bin", { offset: 1024, limit: 64 })
     );
     samples.push(ns);
   }
@@ -403,16 +433,26 @@ async function benchSliceReads(schema: "old" | "new") {
   record("readFileRange (8 KiB, 64 B slice)", "p95", fmtMs(p95(samples)));
 
   // readFileLines (10-line slice)
-  for (let i = 0; i < 5; i++) await fs.readFileLines("/text.log", { offset: 50, limit: 10 });
+  for (let i = 0; i < 5; i++) {
+    await fs.readFileLines("/text.log", { offset: 50, limit: 10 });
+  }
   samples = [];
   for (let i = 0; i < 100; i++) {
     const { ns } = await time(() =>
-      fs.readFileLines("/text.log", { offset: 50, limit: 10 }),
+      fs.readFileLines("/text.log", { offset: 50, limit: 10 })
     );
     samples.push(ns);
   }
-  record("readFileLines (200 lines, 10-line slice)", "median", fmtMs(median(samples)));
-  record("readFileLines (200 lines, 10-line slice)", "p95", fmtMs(p95(samples)));
+  record(
+    "readFileLines (200 lines, 10-line slice)",
+    "median",
+    fmtMs(median(samples))
+  );
+  record(
+    "readFileLines (200 lines, 10-line slice)",
+    "p95",
+    fmtMs(p95(samples))
+  );
 }
 
 async function benchReadOnlyOps(schema: "old" | "new") {
@@ -430,10 +470,14 @@ async function benchReadOnlyOps(schema: "old" | "new") {
     await fs.writeFile(`/file-${i}.txt`, `content-${i}`);
   }
   let cur: PgFileSystem = fs;
-  for (let d = 1; d <= 5; d++) cur = await cur.fork(`v${d}`);
+  for (let d = 1; d <= 5; d++) {
+    cur = await cur.fork(`v${d}`);
+  }
 
   // listVersions
-  for (let i = 0; i < 5; i++) await cur.listVersions();
+  for (let i = 0; i < 5; i++) {
+    await cur.listVersions();
+  }
   let samples: bigint[] = [];
   for (let i = 0; i < 100; i++) {
     const { ns } = await time(() => cur.listVersions());
@@ -443,7 +487,9 @@ async function benchReadOnlyOps(schema: "old" | "new") {
   record("listVersions (6 versions)", "p95", fmtMs(p95(samples)));
 
   // getUsage
-  for (let i = 0; i < 5; i++) await cur.getUsage();
+  for (let i = 0; i < 5; i++) {
+    await cur.getUsage();
+  }
   samples = [];
   for (let i = 0; i < 50; i++) {
     const { ns } = await time(() => cur.getUsage());
@@ -454,7 +500,9 @@ async function benchReadOnlyOps(schema: "old" | "new") {
 
   // diff (cur vs sibling fork at v2)
   await cur.fork("sibling");
-  for (let i = 0; i < 5; i++) await cur.diff("sibling");
+  for (let i = 0; i < 5; i++) {
+    await cur.diff("sibling");
+  }
   samples = [];
   for (let i = 0; i < 50; i++) {
     const { ns } = await time(() => cur.diff("sibling"));
@@ -465,7 +513,9 @@ async function benchReadOnlyOps(schema: "old" | "new") {
 }
 
 async function benchHistoryOps(schema: "old" | "new") {
-  if (schema !== "new") return;
+  if (schema !== "new") {
+    return;
+  }
   const ws = "bench-history-ops";
   await resetWs(ws, schema);
 
@@ -483,27 +533,43 @@ async function benchHistoryOps(schema: "old" | "new") {
 
   let cur: HistoryCapableFs = root;
   for (let d = 1; d <= 20; d++) {
-    cur = await cur.fork(`v${d}`) as HistoryCapableFs;
+    cur = (await cur.fork(`v${d}`)) as HistoryCapableFs;
     await cur.writeFile(`/edit-${d}.txt`, `edit-${d}`);
   }
-  if (!cur.listHistory || !cur.sweepHistory) return;
+  if (!cur.listHistory || !cur.sweepHistory) {
+    return;
+  }
 
-  for (let i = 0; i < 3; i++) await cur.listHistory({ limit: 20, includeChanges: false });
+  for (let i = 0; i < 3; i++) {
+    await cur.listHistory({ limit: 20, includeChanges: false });
+  }
   let samples: bigint[] = [];
   for (let i = 0; i < 30; i++) {
-    const { ns } = await time(() => cur.listHistory!({ limit: 20, includeChanges: false }));
+    const { ns } = await time(() =>
+      cur.listHistory!({ limit: 20, includeChanges: false })
+    );
     samples.push(ns);
   }
-  record("listHistory metadata (20 versions)", "median", fmtMs(median(samples)));
+  record(
+    "listHistory metadata (20 versions)",
+    "median",
+    fmtMs(median(samples))
+  );
   record("listHistory metadata (20 versions)", "p95", fmtMs(p95(samples)));
 
-  for (let i = 0; i < 3; i++) await cur.listHistory({ limit: 20 });
+  for (let i = 0; i < 3; i++) {
+    await cur.listHistory({ limit: 20 });
+  }
   samples = [];
   for (let i = 0; i < 10; i++) {
     const { ns } = await time(() => cur.listHistory!({ limit: 20 }));
     samples.push(ns);
   }
-  record("listHistory with changes (20 versions)", "median", fmtMs(median(samples)));
+  record(
+    "listHistory with changes (20 versions)",
+    "median",
+    fmtMs(median(samples))
+  );
   record("listHistory with changes (20 versions)", "p95", fmtMs(p95(samples)));
 
   const { ns } = await time(() => cur.sweepHistory!());
@@ -511,7 +577,9 @@ async function benchHistoryOps(schema: "old" | "new") {
 }
 
 async function benchHistoryPagination1000(schema: "old" | "new") {
-  if (schema !== "new") return;
+  if (schema !== "new") {
+    return;
+  }
   const ws = "bench-history-1000";
   await resetWs(ws, schema);
 
@@ -526,51 +594,69 @@ async function benchHistoryPagination1000(schema: "old" | "new") {
   await fs.init();
   await fs.writeFile("/v0.txt", "v0");
   for (let i = 1; i <= 1000; i++) {
-    fs = await fs.fork(`v${i}`) as HistoryCapableFs;
+    fs = (await fs.fork(`v${i}`)) as HistoryCapableFs;
     await fs.writeFile(`/v${i}.txt`, `v${i}`);
   }
-  if (!fs.listHistory) return;
+  if (!fs.listHistory) {
+    return;
+  }
 
   const { result: firstPage, ns: firstPageNs } = await time(() =>
-    fs.listHistory!({ limit: 100, includeChanges: false }),
+    fs.listHistory!({ limit: 100, includeChanges: false })
   );
   const firstPageResult = firstPage as { nextCursor: string | null };
-  record("listHistory metadata first page (100/1001)", "elapsed", fmtMs(firstPageNs));
+  record(
+    "listHistory metadata first page (100/1001)",
+    "elapsed",
+    fmtMs(firstPageNs)
+  );
 
   let cursor: string | null = null;
   let pages = 0;
   let entries = 0;
   const { ns: allMetadataNs } = await time(async () => {
     do {
-      const page = await fs.listHistory!({
+      const page = (await fs.listHistory!({
         limit: 100,
         cursor: cursor ?? undefined,
         includeChanges: false,
-      }) as { entries: unknown[]; nextCursor: string | null };
+      })) as { entries: unknown[]; nextCursor: string | null };
       pages++;
       entries += page.entries.length;
       cursor = page.nextCursor;
     } while (cursor !== null);
   });
-  record("listHistory metadata all pages (1001)", "elapsed", fmtMs(allMetadataNs));
+  record(
+    "listHistory metadata all pages (1001)",
+    "elapsed",
+    fmtMs(allMetadataNs)
+  );
   record("listHistory metadata all pages (1001)", "pages", String(pages));
   record("listHistory metadata all pages (1001)", "entries", String(entries));
 
   const { ns: firstChangesNs } = await time(() =>
-    fs.listHistory!({ limit: 100, includeChanges: true }),
+    fs.listHistory!({ limit: 100, includeChanges: true })
   );
-  record("listHistory changes first page (100/1001)", "elapsed", fmtMs(firstChangesNs));
+  record(
+    "listHistory changes first page (100/1001)",
+    "elapsed",
+    fmtMs(firstChangesNs)
+  );
   record(
     "listHistory metadata first page (100/1001)",
     "has nextCursor",
-    String(firstPageResult.nextCursor !== null),
+    String(firstPageResult.nextCursor !== null)
   );
 
   // paths-mode: cheap path+kind summary per row
   const { ns: firstPathsNs } = await time(() =>
-    fs.listHistory!({ limit: 100, includeChanges: "paths" }),
+    fs.listHistory!({ limit: 100, includeChanges: "paths" })
   );
-  record("listHistory paths first page (100/1001)", "elapsed", fmtMs(firstPathsNs));
+  record(
+    "listHistory paths first page (100/1001)",
+    "elapsed",
+    fmtMs(firstPathsNs)
+  );
 
   cursor = null;
   let pathsPages = 0;
@@ -595,7 +681,9 @@ async function benchHistoryPagination1000(schema: "old" | "new") {
   if (fs.versionDiff) {
     const headPage = await fs.listHistory!({ limit: 1, includeChanges: false });
     const headEntry = headPage.entries[0]!;
-    for (let i = 0; i < 3; i++) await fs.versionDiff(headEntry.versionId);
+    for (let i = 0; i < 3; i++) {
+      await fs.versionDiff(headEntry.versionId);
+    }
     const samples: bigint[] = [];
     for (let i = 0; i < 30; i++) {
       const { ns } = await time(() => fs.versionDiff!(headEntry.versionId));
@@ -606,9 +694,11 @@ async function benchHistoryPagination1000(schema: "old" | "new") {
 
     // Also time the root entry: full visible-tree-as-added path.
     let rootCursor: string | null = null;
-    let rootEntry: { versionId: number; parentVersionId: number | null } | undefined;
+    let rootEntry:
+      | { versionId: number; parentVersionId: number | null }
+      | undefined;
     let rootPage: {
-      entries: Array<{ versionId: number; parentVersionId: number | null }>;
+      entries: { versionId: number; parentVersionId: number | null }[];
       nextCursor: string | null;
     };
     do {
@@ -618,12 +708,14 @@ async function benchHistoryPagination1000(schema: "old" | "new") {
         includeChanges: false,
       });
       rootEntry = rootPage.entries.find(
-        (e: { parentVersionId: number | null }) => e.parentVersionId === null,
+        (e: { parentVersionId: number | null }) => e.parentVersionId === null
       );
       rootCursor = rootPage.nextCursor;
     } while (!rootEntry && rootCursor !== null);
     if (rootEntry) {
-      const { ns: rootNs } = await time(() => fs.versionDiff!(rootEntry!.versionId));
+      const { ns: rootNs } = await time(() =>
+        fs.versionDiff!(rootEntry!.versionId)
+      );
       record("versionDiff (root, full visible tree)", "elapsed", fmtMs(rootNs));
     }
   }
@@ -646,19 +738,25 @@ async function benchWriteFile(schema: "old" | "new") {
   let samples: bigint[] = [];
   for (let i = 0; i < 50; i++) {
     const { ns } = await time(() =>
-      fs.writeFile(`/d/cold-${i}.txt`, `cold-${i}`),
+      fs.writeFile(`/d/cold-${i}.txt`, `cold-${i}`)
     );
     samples.push(ns);
   }
-  record("writeFile (new file in existing dir)", "median", fmtMs(median(samples)));
+  record(
+    "writeFile (new file in existing dir)",
+    "median",
+    fmtMs(median(samples))
+  );
   record("writeFile (new file in existing dir)", "p95", fmtMs(p95(samples)));
 
   // Warm writes: overwrite existing path.
-  for (let i = 0; i < 5; i++) await fs.writeFile("/d/warm.txt", "v0");
+  for (let i = 0; i < 5; i++) {
+    await fs.writeFile("/d/warm.txt", "v0");
+  }
   samples = [];
   for (let i = 0; i < 100; i++) {
     const { ns } = await time(() =>
-      fs.writeFile("/d/warm.txt", `iteration-${i}`),
+      fs.writeFile("/d/warm.txt", `iteration-${i}`)
     );
     samples.push(ns);
   }
@@ -675,14 +773,12 @@ function printHeader(title: string) {
 function writeResults(label: string) {
   const ts = new Date().toISOString();
   const lines: string[] = [];
-  lines.push(`\n## ${label}  _(${ts})_`);
-  lines.push("");
-  lines.push("| Scenario | Metric | Value |");
-  lines.push("| --- | --- | --- |");
+  lines.push(`\n## ${label}  _(${ts})_`, "");
+  lines.push("| Scenario | Metric | Value |", "| --- | --- | --- |");
   for (const r of results) {
     lines.push(`| ${r.scenario} | ${r.metric} | ${r.value} |`);
   }
-  const block = lines.join("\n") + "\n";
+  const block = `${lines.join("\n")}\n`;
 
   if (!existsSync(OUTFILE)) {
     writeFileSync(OUTFILE, "# bash-gres bench results\n");
@@ -745,8 +841,8 @@ async function main() {
 
 main()
   .then(() => sql.end())
-  .catch(async (e) => {
-    console.error(e);
+  .catch(async (error) => {
+    console.error(error);
     await sql.end();
     process.exit(1);
   });

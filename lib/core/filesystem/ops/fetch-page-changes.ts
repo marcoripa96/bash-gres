@@ -1,7 +1,8 @@
-import type { SqlClient, SqlParam, VersionDiffEntry } from "../../types.js";
 import { ltreeToPath } from "../../path-encoding.js";
+import type { SqlClient, SqlParam, VersionDiffEntry } from "../../types.js";
 import { mapDiffSide } from "../internals/entry-shapes.js";
-import { op, type FilesystemOpsContext } from "./context.js";
+import { op } from "./context.js";
+import type { FilesystemOpsContext } from "./context.js";
 
 interface BatchRow {
   owner_v: number | string;
@@ -62,26 +63,31 @@ const FULL_P_SHAPE = `
  * Versions in `versionIds` with no changes get an empty array; missing
  * versions are omitted.
  */
-export const fetchPageChanges = op(async <TFs>(
-  ctx: FilesystemOpsContext<TFs>,
-  tx: SqlClient,
-  versionIds: number[],
-  scopeLtree: string,
-  pathsOnly: boolean,
-): Promise<Map<number, VersionDiffEntry[]>> => {
-  const grouped = new Map<number, VersionDiffEntry[]>();
-  for (const id of versionIds) grouped.set(id, []);
-  if (versionIds.length === 0) return grouped;
+export const fetchPageChanges = op(
+  async <TFs>(
+    ctx: FilesystemOpsContext<TFs>,
+    tx: SqlClient,
+    versionIds: number[],
+    scopeLtree: string,
+    pathsOnly: boolean
+  ): Promise<Map<number, VersionDiffEntry[]>> => {
+    const grouped = new Map<number, VersionDiffEntry[]>();
+    for (const id of versionIds) {
+      grouped.set(id, []);
+    }
+    if (versionIds.length === 0) {
+      return grouped;
+    }
 
-  const params: SqlParam[] = [ctx.workspaceId, versionIds, scopeLtree];
-  const exc = ctx.buildExcludeClause("e.path", params.length + 1);
-  params.push(...exc.params);
-  const mnt = ctx.buildMountClause("e.path", params.length + 1);
-  params.push(...mnt.params);
-  const oShape = pathsOnly ? NULL_O_SHAPE : FULL_O_SHAPE;
-  const pShape = pathsOnly ? NULL_P_SHAPE : FULL_P_SHAPE;
+    const params: SqlParam[] = [ctx.workspaceId, versionIds, scopeLtree];
+    const exc = ctx.buildExcludeClause("e.path", params.length + 1);
+    params.push(...exc.params);
+    const mnt = ctx.buildMountClause("e.path", params.length + 1);
+    params.push(...mnt.params);
+    const oShape = pathsOnly ? NULL_O_SHAPE : FULL_O_SHAPE;
+    const pShape = pathsOnly ? NULL_P_SHAPE : FULL_P_SHAPE;
 
-  const sql = `
+    const sql = `
     WITH page_versions AS (
       SELECT v.id AS owner_v, v.parent_version_id
       FROM fs_versions v
@@ -157,32 +163,45 @@ export const fetchPageChanges = op(async <TFs>(
     ORDER BY w.owner_v, w.path
   `;
 
-  const result = await tx.query<BatchRow>(sql, params);
-  for (const row of result.rows) {
-    const before = pathsOnly
-      ? null
-      : mapDiffSide(row.p_type, row.p_hash, row.p_link, row.p_mode, row.p_size,
-          row.p_mtime === null ? null : new Date(row.p_mtime));
-    const after = pathsOnly
-      ? null
-      : mapDiffSide(row.o_type, row.o_hash, row.o_link, row.o_mode, row.o_size,
-          row.o_mtime === null ? null : new Date(row.o_mtime));
-    const change: VersionDiffEntry["change"] =
-      row.p_type === null
-        ? "added"
-        : row.o_type === null
-          ? "removed"
-          : row.o_type !== row.p_type
-            ? "type-changed"
-            : "modified";
-    const entry: VersionDiffEntry = {
-      path: ctx.toUserPath(ltreeToPath(row.path)),
-      change,
-      before,
-      after,
-    };
-    const ownerV = Number(row.owner_v);
-    grouped.get(ownerV)?.push(entry);
+    const result = await tx.query<BatchRow>(sql, params);
+    for (const row of result.rows) {
+      const before = pathsOnly
+        ? null
+        : mapDiffSide(
+            row.p_type,
+            row.p_hash,
+            row.p_link,
+            row.p_mode,
+            row.p_size,
+            row.p_mtime === null ? null : new Date(row.p_mtime)
+          );
+      const after = pathsOnly
+        ? null
+        : mapDiffSide(
+            row.o_type,
+            row.o_hash,
+            row.o_link,
+            row.o_mode,
+            row.o_size,
+            row.o_mtime === null ? null : new Date(row.o_mtime)
+          );
+      const change: VersionDiffEntry["change"] =
+        row.p_type === null
+          ? "added"
+          : row.o_type === null
+            ? "removed"
+            : row.o_type === row.p_type
+              ? "modified"
+              : "type-changed";
+      const entry: VersionDiffEntry = {
+        path: ctx.toUserPath(ltreeToPath(row.path)),
+        change,
+        before,
+        after,
+      };
+      const ownerV = Number(row.owner_v);
+      grouped.get(ownerV)?.push(entry);
+    }
+    return grouped;
   }
-  return grouped;
-});
+);

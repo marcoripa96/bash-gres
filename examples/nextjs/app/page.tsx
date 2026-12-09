@@ -20,7 +20,9 @@ export default function Home() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const cmd = input.trim();
-    if (!cmd) return;
+    if (!cmd) {
+      return;
+    }
 
     setLines((prev) => [...prev, { type: "input", text: `$ ${cmd}` }]);
     setInput("");
@@ -36,15 +38,16 @@ export default function Home() {
 
       setLines((prev) => {
         const next = [...prev];
-        if (data.stdout) next.push({ type: "stdout", text: data.stdout });
-        if (data.stderr) next.push({ type: "stderr", text: data.stderr });
+        if (data.stdout) {
+          next.push({ type: "stdout", text: data.stdout });
+        }
+        if (data.stderr) {
+          next.push({ type: "stderr", text: data.stderr });
+        }
         return next;
       });
-    } catch (err) {
-      setLines((prev) => [
-        ...prev,
-        { type: "stderr", text: String(err) },
-      ]);
+    } catch (error) {
+      setLines((prev) => [...prev, { type: "stderr", text: String(error) }]);
     } finally {
       setLoading(false);
     }

@@ -29,11 +29,11 @@ export function blobGuardFrom(wsParam: string): string {
  */
 export async function tryExclusiveBlobGuard(
   tx: SqlClient,
-  workspaceId: string,
+  workspaceId: string
 ): Promise<boolean> {
   const r = await tx.query<{ got: boolean }>(
     `SELECT pg_try_advisory_xact_lock(hashtext($1), ${BLOB_GUARD_LOCK_KEY}) AS got`,
-    [workspaceId],
+    [workspaceId]
   );
   return r.rows[0]?.got === true;
 }

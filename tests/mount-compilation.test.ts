@@ -1,17 +1,18 @@
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
-import { ensureSetup } from "./global-setup.js";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import type { SqlClient } from "./helpers.js";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import {
   compileMounts,
-  type CompiledMounts,
   mountVisible,
   mountWritable,
   mountWhereSql,
 } from "../lib/core/mounts.js";
+import type { CompiledMounts } from "../lib/core/mounts.js";
 import { normalizePath, pathToLtree } from "../lib/core/path-encoding.js";
 import type { MountSpec, SqlParam } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
+import type { SqlClient } from "./helpers.js";
 
 // ---------------------------------------------------------------------------
 // Mounts are compiled into per-depth root sets so a view with thousands of
@@ -27,7 +28,7 @@ const WS = "mount-compilation-test";
 // isolates what changed: the per-depth grouping and the SQL it emits.
 interface LegacyMounts {
   empty: boolean;
-  entries: Array<{ root: string; readonly: boolean }>;
+  entries: { root: string; readonly: boolean }[];
   ltrees: string[];
 }
 
@@ -41,21 +42,31 @@ function legacyFrom(c: CompiledMounts, workspaceId: string): LegacyMounts {
 }
 
 function isUnder(path: string, root: string): boolean {
-  if (root === "/") return path.startsWith("/");
-  return path === root || path.startsWith(root + "/");
+  if (root === "/") {
+    return path.startsWith("/");
+  }
+  return path === root || path.startsWith(`${root}/`);
 }
 
 function legacyVisible(c: LegacyMounts, path: string): boolean {
-  if (c.empty || path === "/") return true;
+  if (c.empty || path === "/") {
+    return true;
+  }
   return c.entries.some((e) => isUnder(path, e.root) || isUnder(e.root, path));
 }
 
 function legacyWritable(c: LegacyMounts, path: string): boolean {
-  if (c.empty) return true;
+  if (c.empty) {
+    return true;
+  }
   let best: { root: string; readonly: boolean } | null = null;
   for (const e of c.entries) {
-    if (!isUnder(path, e.root)) continue;
-    if (!best || e.root.length > best.root.length) best = e;
+    if (!isUnder(path, e.root)) {
+      continue;
+    }
+    if (!best || e.root.length > best.root.length) {
+      best = e;
+    }
   }
   return best !== null && !best.readonly;
 }
@@ -63,9 +74,11 @@ function legacyWritable(c: LegacyMounts, path: string): boolean {
 function legacyWhereSql(
   c: LegacyMounts,
   pathExpr: string,
-  i: number,
+  i: number
 ): { sql: string; params: SqlParam[] } {
-  if (c.empty) return { sql: "TRUE", params: [] };
+  if (c.empty) {
+    return { sql: "TRUE", params: [] };
+  }
   return {
     sql: `(${pathExpr} <@ ANY($${i}::ltree[]) OR ${pathExpr} @> ANY($${i}::ltree[]))`,
     params: [c.ltrees],
@@ -159,10 +172,15 @@ function pathUniverse(c: MountCase): string[] {
   ]);
   for (const spec of c.specs) {
     const user = normalizePath(spec.path);
-    const bases = [user, c.rootDir === "/" ? user : normalizePath(c.rootDir + user)];
+    const bases = [
+      user,
+      c.rootDir === "/" ? user : normalizePath(c.rootDir + user),
+    ];
     for (const base of bases) {
       const segs = base.split("/").filter(Boolean);
-      for (let d = 0; d <= segs.length; d++) out.add("/" + segs.slice(0, d).join("/"));
+      for (let d = 0; d <= segs.length; d++) {
+        out.add("/" + segs.slice(0, d).join("/"));
+      }
       const b = base === "/" ? "" : base;
       out.add(`${b}/child`);
       out.add(`${b}/child/deep/er`);
@@ -183,8 +201,12 @@ describe("mount compilation matches the linear-scan reference", () => {
     ];
     expect(compileMounts([], "/", WS).empty).toBe(true);
     expect(compileMounts([{ path: "/" }], "/", WS).empty).toBe(true);
-    expect(compileMounts([{ path: "/" }, { path: "/a" }], "/", WS).empty).toBe(true);
-    expect(compileMounts([{ path: "/", readonly: true }], "/", WS).empty).toBe(false);
+    expect(compileMounts([{ path: "/" }, { path: "/a" }], "/", WS).empty).toBe(
+      true
+    );
+    expect(compileMounts([{ path: "/", readonly: true }], "/", WS).empty).toBe(
+      false
+    );
     // A writable spec wins for a duplicate path, whichever comes first.
     expect(
       roots([
@@ -192,12 +214,14 @@ describe("mount compilation matches the linear-scan reference", () => {
         { path: "/x" },
         { path: "/y" },
         { path: "/y/", readonly: true },
-      ]),
+      ])
     ).toEqual([
       ["/x", false],
       ["/y", false],
     ]);
-    expect(roots([{ path: "/", readonly: true }, { path: "/src/../lib" }], "/proj")).toEqual([
+    expect(
+      roots([{ path: "/", readonly: true }, { path: "/src/../lib" }], "/proj")
+    ).toEqual([
       ["/proj", true],
       ["/proj/lib", false],
     ]);
@@ -208,8 +232,14 @@ describe("mount compilation matches the linear-scan reference", () => {
       const next = compileMounts(c.specs, c.rootDir, WS);
       const legacy = legacyFrom(next, WS);
       for (const p of pathUniverse(c)) {
-        expect([p, mountVisible(next, p)]).toEqual([p, legacyVisible(legacy, p)]);
-        expect([p, mountWritable(next, p)]).toEqual([p, legacyWritable(legacy, p)]);
+        expect([p, mountVisible(next, p)]).toEqual([
+          p,
+          legacyVisible(legacy, p),
+        ]);
+        expect([p, mountWritable(next, p)]).toEqual([
+          p,
+          legacyWritable(legacy, p),
+        ]);
       }
     });
   }
@@ -219,20 +249,20 @@ describe("mount compilation matches the linear-scan reference", () => {
 async function filterPaths(
   client: SqlClient,
   paths: string[],
-  clause: (pathExpr: string, idx: number) => { sql: string; params: SqlParam[] },
+  clause: (pathExpr: string, idx: number) => { sql: string; params: SqlParam[] }
 ): Promise<string[]> {
   const mnt = clause("e.path", 2);
   const r = await client.query<{ p: string }>(
     `SELECT e.path::text AS p
        FROM (SELECT unnest($1::text[])::ltree AS path) e
       WHERE ${mnt.sql}`,
-    [paths, ...mnt.params],
+    [paths, ...mnt.params]
   );
   return r.rows.map((row) => row.p).sort();
 }
 
 const MOUNTED_CLIENTS = 4045;
-const CLIENT_DIRS = 20000;
+const CLIENT_DIRS = 20_000;
 
 /** /shared plus one readonly mount per client dir, for the first 4045 clients. */
 function manySiblingMounts(): MountSpec[] {
@@ -279,8 +309,12 @@ describe.each(TEST_ADAPTERS)("mount SQL [%s]", (_name, factory) => {
       const universe = pathUniverse(c);
       const ltrees = universe.map((p) => pathToLtree(p, WS));
 
-      const got = await filterPaths(client, ltrees, (e, i) => mountWhereSql(next, e, i));
-      const want = await filterPaths(client, ltrees, (e, i) => legacyWhereSql(legacy, e, i));
+      const got = await filterPaths(client, ltrees, (e, i) =>
+        mountWhereSql(next, e, i)
+      );
+      const want = await filterPaths(client, ltrees, (e, i) =>
+        legacyWhereSql(legacy, e, i)
+      );
       expect(got).toEqual(want);
 
       const viaJs = universe
@@ -292,23 +326,31 @@ describe.each(TEST_ADAPTERS)("mount SQL [%s]", (_name, factory) => {
   }
 
   it("plans the membership tests as hashed subplans, custom or generic", async () => {
-    const mnt = mountWhereSql(compileMounts(manySiblingMounts(), "/", WS), "e.path", 1);
+    const mnt = mountWhereSql(
+      compileMounts(manySiblingMounts(), "/", WS),
+      "e.path",
+      1
+    );
     for (const mode of ["force_custom_plan", "force_generic_plan"]) {
       const plan = await client.transaction(async (tx) => {
         await tx.query(`SET LOCAL plan_cache_mode = ${mode}`);
         const r = await tx.query<{ "QUERY PLAN": string }>(
           `EXPLAIN SELECT count(*) FROM (${SIBLING_ROWS_SQL}) e WHERE ${mnt.sql}`,
-          mnt.params,
+          mnt.params
         );
         return r.rows.map((row) => row["QUERY PLAN"]).join("\n");
       });
       expect(plan).toMatch(/hashed SubPlan/);
-      expect(plan).not.toMatch(/= ANY/);
+      expect(plan).not.toMatch(/[=] ANY/);
     }
   });
 
   it("filters ~40k rows against 4046 mounts on every execution", async () => {
-    const mnt = mountWhereSql(compileMounts(manySiblingMounts(), "/", WS), "e.path", 1);
+    const mnt = mountWhereSql(
+      compileMounts(manySiblingMounts(), "/", WS),
+      "e.path",
+      1
+    );
     const sql = `SELECT count(*)::int AS n FROM (${SIBLING_ROWS_SQL}) e WHERE ${mnt.sql}`;
     // Ten runs push a reused prepared statement past the plan cache's switch
     // to a generic plan; the EXPLAIN test above pins the plan shape. The bound
@@ -335,11 +377,21 @@ describe.each(TEST_ADAPTERS)("mount SQL [%s]", (_name, factory) => {
     }
     await root.mkdir("/private", { recursive: true });
 
-    const view = new PgFileSystem({ db: client, workspaceId: WS, mount: manySiblingMounts() });
+    const view = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      mount: manySiblingMounts(),
+    });
     expect((await view.readdir("/")).sort()).toEqual(["clients", "shared"]);
-    expect((await view.readdir("/clients")).sort()).toEqual(["c1", "c2", "c4045"]);
+    expect((await view.readdir("/clients")).sort()).toEqual([
+      "c1",
+      "c2",
+      "c4045",
+    ]);
     expect(await view.readFile("/clients/c4045/notes.md")).toBe("c4045\n");
-    await expect(view.readFile("/clients/c4046/notes.md")).rejects.toThrow(/ENOENT/);
+    await expect(view.readFile("/clients/c4046/notes.md")).rejects.toThrow(
+      /ENOENT/
+    );
     await expect(view.writeFile("/clients/c1/x.md", "x")).rejects.toThrow();
     expect(await view.exists("/private")).toBe(false);
   });

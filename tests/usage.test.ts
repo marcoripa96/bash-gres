@@ -1,8 +1,16 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { FsQuotaError } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 describe.each(TEST_ADAPTERS)("workspace usage [%s]", (_name, factory) => {
@@ -181,8 +189,8 @@ describe.each(TEST_ADAPTERS)("workspace usage [%s]", (_name, factory) => {
     let error: unknown;
     try {
       await limited.writeFile("/b.txt", "world!");
-    } catch (e) {
-      error = e;
+    } catch (error_) {
+      error = error_;
     }
 
     expect(error).toBeInstanceOf(FsQuotaError);
@@ -232,7 +240,7 @@ describe.each(TEST_ADAPTERS)("workspace usage [%s]", (_name, factory) => {
     }
 
     await expect(limited.writeFile(`/over.txt`, "y")).rejects.toThrow(
-      /Node limit reached/,
+      /Node limit reached/
     );
     await expect(limited.exists(`/over.txt`)).resolves.toBe(false);
 
@@ -278,7 +286,7 @@ describe.each(TEST_ADAPTERS)("workspace usage [%s]", (_name, factory) => {
 
     // One past the limit should still be refused.
     await expect(limited.writeFile(`/over.txt`, "y")).rejects.toThrow(
-      /Node limit reached/,
+      /Node limit reached/
     );
     await expect(limited.exists(`/over.txt`)).resolves.toBe(false);
   });

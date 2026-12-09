@@ -1,13 +1,14 @@
-import type { SqlClient, SqlParam, VersionDiffEntry } from "../../types.js";
 import { ltreeToPath } from "../../path-encoding.js";
+import type { SqlClient, SqlParam, VersionDiffEntry } from "../../types.js";
 import {
   fillDiffContent,
   mapDiffSide,
   needsBlobContent,
   NO_DIFF_CONTENT,
-  type DiffContentMode,
 } from "../internals/entry-shapes.js";
-import { op, type FilesystemOpsContext } from "./context.js";
+import type { DiffContentMode } from "../internals/entry-shapes.js";
+import { op } from "./context.js";
+import type { FilesystemOpsContext } from "./context.js";
 
 interface ChangeRow {
   path: string;
@@ -86,51 +87,57 @@ const FULL_P_CONTENT_COLS = `
  * scans. When `includeContent` is on (and `pathsOnly` is off), LEFT JOINs
  * `fs_blobs` on both sides and returns text content on each entry.
  */
-export const fetchVersionChanges = op(async <TFs>(
-  ctx: FilesystemOpsContext<TFs>,
-  tx: SqlClient,
-  versionId: number,
-  parentVersionId: number | null,
-  scopeLtree: string,
-  page: { cursor: string | null; limit: number } | null,
-  pathsOnly: boolean,
-  contentMode: DiffContentMode = NO_DIFF_CONTENT,
-): Promise<{ entries: VersionDiffEntry[]; lastLtree: string | null }> => {
-  const withContent = needsBlobContent(contentMode) && !pathsOnly;
-  const params: SqlParam[] = [ctx.workspaceId, versionId, scopeLtree];
-  let parentClause = "";
-  if (parentVersionId !== null) {
-    params.push(parentVersionId);
-    parentClause = `AND a.descendant_id = $${params.length}`;
-  }
-  const exc = ctx.buildExcludeClause("w.path", params.length + 1);
-  params.push(...exc.params);
-  const mnt = ctx.buildMountClause("w.path", params.length + 1);
-  params.push(...mnt.params);
-  let cursorClause = "";
-  let limitClause = "";
-  if (page) {
-    if (page.cursor !== null) {
-      params.push(page.cursor);
-      cursorClause = `AND w.path > $${params.length}::ltree`;
+export const fetchVersionChanges = op(
+  async <TFs>(
+    ctx: FilesystemOpsContext<TFs>,
+    tx: SqlClient,
+    versionId: number,
+    parentVersionId: number | null,
+    scopeLtree: string,
+    page: { cursor: string | null; limit: number } | null,
+    pathsOnly: boolean,
+    contentMode: DiffContentMode = NO_DIFF_CONTENT
+  ): Promise<{ entries: VersionDiffEntry[]; lastLtree: string | null }> => {
+    const withContent = needsBlobContent(contentMode) && !pathsOnly;
+    const params: SqlParam[] = [ctx.workspaceId, versionId, scopeLtree];
+    let parentClause = "";
+    if (parentVersionId !== null) {
+      params.push(parentVersionId);
+      parentClause = `AND a.descendant_id = $${params.length}`;
     }
-    params.push(page.limit);
-    limitClause = `LIMIT $${params.length}`;
-  }
+    const exc = ctx.buildExcludeClause("w.path", params.length + 1);
+    params.push(...exc.params);
+    const mnt = ctx.buildMountClause("w.path", params.length + 1);
+    params.push(...mnt.params);
+    let cursorClause = "";
+    let limitClause = "";
+    if (page) {
+      if (page.cursor !== null) {
+        params.push(page.cursor);
+        cursorClause = `AND w.path > $${params.length}::ltree`;
+      }
+      params.push(page.limit);
+      limitClause = `LIMIT $${params.length}`;
+    }
 
-  const oShapeCols = pathsOnly ? NULL_O_SHAPE_COLS : FULL_O_SHAPE_COLS;
-  const pShapeCols = pathsOnly ? NULL_P_SHAPE_COLS : FULL_P_SHAPE_COLS;
-  const oContentCols = withContent ? FULL_O_CONTENT_COLS : NULL_O_CONTENT_COLS;
-  const pContentCols = withContent ? FULL_P_CONTENT_COLS : NULL_P_CONTENT_COLS;
-  const oBlobJoin = withContent
-    ? `LEFT JOIN fs_blobs ob ON ob.workspace_id = $1 AND ob.hash = w.blob_hash`
-    : "";
-  const pBlobJoin = withContent
-    ? `LEFT JOIN fs_blobs pb ON pb.workspace_id = $1 AND pb.hash = pv.blob_hash`
-    : "";
+    const oShapeCols = pathsOnly ? NULL_O_SHAPE_COLS : FULL_O_SHAPE_COLS;
+    const pShapeCols = pathsOnly ? NULL_P_SHAPE_COLS : FULL_P_SHAPE_COLS;
+    const oContentCols = withContent
+      ? FULL_O_CONTENT_COLS
+      : NULL_O_CONTENT_COLS;
+    const pContentCols = withContent
+      ? FULL_P_CONTENT_COLS
+      : NULL_P_CONTENT_COLS;
+    const oBlobJoin = withContent
+      ? `LEFT JOIN fs_blobs ob ON ob.workspace_id = $1 AND ob.hash = w.blob_hash`
+      : "";
+    const pBlobJoin = withContent
+      ? `LEFT JOIN fs_blobs pb ON pb.workspace_id = $1 AND pb.hash = pv.blob_hash`
+      : "";
 
-  const sql = parentVersionId === null
-    ? `SELECT
+    const sql =
+      parentVersionId === null
+        ? `SELECT
          w.path::text AS path,
          w.node_type  AS o_type,
          ${oShapeCols},
@@ -149,7 +156,7 @@ export const fetchVersionChanges = op(async <TFs>(
           ${cursorClause}
         ORDER BY w.path
        ${limitClause}`
-    : `WITH v_writes AS (
+        : `WITH v_writes AS (
          SELECT w.path, w.node_type, w.blob_hash, w.symlink_target,
                 w.mode, w.size_bytes, w.mtime
          FROM fs_entries w
@@ -202,41 +209,53 @@ export const fetchVersionChanges = op(async <TFs>(
        ORDER BY w.path
        ${limitClause}`;
 
-  const result = await tx.query<ChangeRow>(sql, params);
-  const entries: VersionDiffEntry[] = result.rows.map((row) => {
-    const before = pathsOnly
-      ? null
-      : mapDiffSide(row.p_type, row.p_hash, row.p_link, row.p_mode, row.p_size,
-          row.p_mtime === null ? null : new Date(row.p_mtime));
-    const after = pathsOnly
-      ? null
-      : mapDiffSide(row.o_type, row.o_hash, row.o_link, row.o_mode, row.o_size,
-          row.o_mtime === null ? null : new Date(row.o_mtime));
-    const change: VersionDiffEntry["change"] =
-      row.p_type === null
-        ? "added"
-        : row.o_type === null
-          ? "removed"
-          : row.o_type !== row.p_type
-            ? "type-changed"
-            : "modified";
-    const entry: VersionDiffEntry = {
-      path: ctx.toUserPath(ltreeToPath(row.path)),
-      change,
-      before,
-      after,
-    };
-    if (withContent) {
-      fillDiffContent(
-        entry,
-        contentMode,
-        { content: row.p_content, binary: row.p_binary },
-        { content: row.o_content, binary: row.o_binary },
-      );
-    }
-    return entry;
-  });
-  const lastLtree =
-    result.rows.length > 0 ? result.rows[result.rows.length - 1]!.path : null;
-  return { entries, lastLtree };
-});
+    const result = await tx.query<ChangeRow>(sql, params);
+    const entries: VersionDiffEntry[] = result.rows.map((row) => {
+      const before = pathsOnly
+        ? null
+        : mapDiffSide(
+            row.p_type,
+            row.p_hash,
+            row.p_link,
+            row.p_mode,
+            row.p_size,
+            row.p_mtime === null ? null : new Date(row.p_mtime)
+          );
+      const after = pathsOnly
+        ? null
+        : mapDiffSide(
+            row.o_type,
+            row.o_hash,
+            row.o_link,
+            row.o_mode,
+            row.o_size,
+            row.o_mtime === null ? null : new Date(row.o_mtime)
+          );
+      const change: VersionDiffEntry["change"] =
+        row.p_type === null
+          ? "added"
+          : row.o_type === null
+            ? "removed"
+            : row.o_type === row.p_type
+              ? "modified"
+              : "type-changed";
+      const entry: VersionDiffEntry = {
+        path: ctx.toUserPath(ltreeToPath(row.path)),
+        change,
+        before,
+        after,
+      };
+      if (withContent) {
+        fillDiffContent(
+          entry,
+          contentMode,
+          { content: row.p_content, binary: row.p_binary },
+          { content: row.o_content, binary: row.o_binary }
+        );
+      }
+      return entry;
+    });
+    const lastLtree = result.rows.length > 0 ? result.rows.at(-1)!.path : null;
+    return { entries, lastLtree };
+  }
+);

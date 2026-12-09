@@ -34,7 +34,9 @@ export class Coalescer<V> {
   constructor(private readonly loaders: CoalescerLoaders<V>) {}
 
   load(key: string): Promise<V | null> {
-    if (this.loaders.unbatched()) return this.loaders.one(key);
+    if (this.loaders.unbatched()) {
+      return this.loaders.one(key);
+    }
     let batch = this.pending;
     if (!batch) {
       const fresh = new Map<string, Waiter<V>[]>();
@@ -64,18 +66,22 @@ export class Coalescer<V> {
 
   private async settleMany(
     keys: string[],
-    batch: Map<string, Waiter<V>[]>,
+    batch: Map<string, Waiter<V>[]>
   ): Promise<void> {
     let values: Map<string, V>;
     try {
       values = await this.loaders.many(keys);
     } catch {
-      for (const key of keys) this.settleOne(key, batch);
+      for (const key of keys) {
+        this.settleOne(key, batch);
+      }
       return;
     }
     for (const key of keys) {
       const value = values.get(key) ?? null;
-      for (const w of batch.get(key)!) w.resolve(value);
+      for (const w of batch.get(key)!) {
+        w.resolve(value);
+      }
     }
   }
 
@@ -83,11 +89,15 @@ export class Coalescer<V> {
     const waiters = batch.get(key)!;
     this.loaders.one(key).then(
       (value) => {
-        for (const w of waiters) w.resolve(value);
+        for (const w of waiters) {
+          w.resolve(value);
+        }
       },
       (error: unknown) => {
-        for (const w of waiters) w.reject(error);
-      },
+        for (const w of waiters) {
+          w.reject(error);
+        }
+      }
     );
   }
 }

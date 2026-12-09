@@ -80,21 +80,21 @@ export default function MigrationPage() {
   return (
     <div className="space-y-10">
       <header>
-        <h1 className="text-3xl md:text-4xl tracking-tighter font-semibold">
+        <h1 className="text-3xl font-semibold tracking-tighter md:text-4xl">
           Migrating to 3.0
         </h1>
-        <p className="mt-3 text-muted-foreground leading-relaxed">
+        <p className="text-muted-foreground mt-3 leading-relaxed">
           bash-gres 3.0 replaces file-level search with{" "}
           <a
             href="/docs/search"
-            className="text-foreground/70 underline underline-offset-2 hover:text-foreground transition-colors"
+            className="text-foreground/70 hover:text-foreground underline underline-offset-2 transition-colors"
           >
             chunk-granular search
           </a>
           : hits are sections with line ranges, vectors live in a
-          content-addressed cache filled by an explicit pass, and the
-          embedder is batched. The database migration is additive and
-          idempotent — existing data keeps working.
+          content-addressed cache filled by an explicit pass, and the embedder
+          is batched. The database migration is additive and idempotent —
+          existing data keeps working.
         </p>
       </header>
 
@@ -105,29 +105,28 @@ export default function MigrationPage() {
           </h2>
           <CopyButton text={agentUpgradePrompt()} label="Copy prompt" />
         </div>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          Upgrading with a coding agent? Copy this prompt — it is
-          self-contained and walks the agent through the whole migration,
-          including verification. Prefer the details yourself? They follow
-          below.
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          Upgrading with a coding agent? Copy this prompt — it is self-contained
+          and walks the agent through the whole migration, including
+          verification. Prefer the details yourself? They follow below.
         </p>
         <CodeBlock lang="markdown" code={agentUpgradePrompt()} />
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          What Breaks
-        </h2>
+        <h2 className="text-xl font-semibold tracking-tight">What Breaks</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-border/50 text-left">
-                <th className="py-2 pr-4 font-medium text-foreground/80">2.x</th>
-                <th className="py-2 font-medium text-foreground/80">3.0</th>
+              <tr className="border-border/50 border-b text-left">
+                <th className="text-foreground/80 py-2 pr-4 font-medium">
+                  2.x
+                </th>
+                <th className="text-foreground/80 py-2 font-medium">3.0</th>
               </tr>
             </thead>
             <tbody className="text-muted-foreground">
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4">
                   Searches return file-level{" "}
                   <code className="font-mono">{`SearchResult { path, name, rank, snippet? }`}</code>
@@ -137,7 +136,7 @@ export default function MigrationPage() {
                   <code className="font-mono">{`ChunkSearchResult { path, startLine, endLine, headingPath, content, rank }`}</code>
                 </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4">
                   <code className="font-mono">hybridSearch</code> takes{" "}
                   <code className="font-mono">textWeight</code> /{" "}
@@ -148,7 +147,7 @@ export default function MigrationPage() {
                   <code className="font-mono">{`{ path?, limit?, perFileCap? }`}</code>
                 </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4">
                   <code className="font-mono">
                     embed: (text) =&gt; Promise&lt;number[]&gt;
@@ -163,7 +162,8 @@ export default function MigrationPage() {
               </tr>
               <tr>
                 <td className="py-2 pr-4">
-                  Embeddings computed on <code className="font-mono">writeFile</code>
+                  Embeddings computed on{" "}
+                  <code className="font-mono">writeFile</code>
                 </td>
                 <td className="py-2">
                   The write path never embeds — run{" "}
@@ -220,32 +220,31 @@ embed: async (texts) => {
         <h2 className="text-xl font-semibold tracking-tight">
           3. Migrate the Database
         </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <p className="text-muted-foreground text-sm leading-relaxed">
           3.0 adds two tables —{" "}
-          <code className="font-mono text-foreground/80">fs_blob_chunks</code>{" "}
+          <code className="text-foreground/80 font-mono">fs_blob_chunks</code>{" "}
           (the chunk index) and{" "}
-          <code className="font-mono text-foreground/80">
+          <code className="text-foreground/80 font-mono">
             fs_chunk_embeddings
           </code>{" "}
-          (the vector cache) — and no longer touches the old blob-level
-          index. The migration is additive, and older bash-gres versions keep
-          working against a migrated database. Native{" "}
-          <code className="font-mono text-foreground/80">setup()</code> users
-          just re-run it once — it is idempotent. Drizzle users: if your
-          schema file destructures specific tables from{" "}
-          <code className="font-mono text-foreground/80">createSchema()</code>
-          , add{" "}
-          <code className="font-mono text-foreground/80">fsBlobChunks</code>{" "}
+          (the vector cache) — and no longer touches the old blob-level index.
+          The migration is additive, and older bash-gres versions keep working
+          against a migrated database. Native{" "}
+          <code className="text-foreground/80 font-mono">setup()</code> users
+          just re-run it once — it is idempotent. Drizzle users: if your schema
+          file destructures specific tables from{" "}
+          <code className="text-foreground/80 font-mono">createSchema()</code>,
+          add <code className="text-foreground/80 font-mono">fsBlobChunks</code>{" "}
           (and{" "}
-          <code className="font-mono text-foreground/80">
+          <code className="text-foreground/80 font-mono">
             fsChunkEmbeddings
           </code>{" "}
           with vector search) to the exports first — otherwise{" "}
-          <code className="font-mono text-foreground/80">
+          <code className="text-foreground/80 font-mono">
             drizzle-kit generate
           </code>{" "}
           emits an empty migration. Then paste the <em>entire</em> output of{" "}
-          <code className="font-mono text-foreground/80">
+          <code className="text-foreground/80 font-mono">
             generateMigrationSQL()
           </code>{" "}
           into a new custom migration ordered after the table-creating one:
@@ -258,9 +257,8 @@ embed: async (texts) => {
         <h2 className="text-xl font-semibold tracking-tight">
           4. Index Existing Content
         </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          Enable{" "}
-          <code className="font-mono text-foreground/80">chunking</code>{" "}
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          Enable <code className="text-foreground/80 font-mono">chunking</code>{" "}
           on your instances, then run two idempotent passes once per workspace.
           Both scope to the handle&apos;s current version:
         </p>
@@ -271,7 +269,6 @@ await fs.backfillChunks()        // chunk content written before 3.0
 await fs.indexChunkEmbeddings()  // fill the vector cache (skip if BM25-only)`}
         />
       </section>
-
     </div>
   );
 }

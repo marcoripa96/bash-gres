@@ -20,16 +20,16 @@ interface LastWriteRow {
  * compare against the last observed value rather than treating `null` as
  * "no change."
  */
-export const getLastModified = op(async (ctx): Promise<Date | null> => {
-  return ctx.withReadOnlyWorkspace(async (tx) => {
+export const getLastModified = op(async (ctx): Promise<Date | null> =>
+  ctx.withReadOnlyWorkspace(async (tx) => {
     const versionId = await ctx.getCurrentVersionId(tx);
     const r = await tx.query<LastWriteRow>(
       `SELECT last_write_at FROM fs_versions
        WHERE workspace_id = $1 AND id = $2
        LIMIT 1`,
-      [ctx.workspaceId, versionId],
+      [ctx.workspaceId, versionId]
     );
     if (r.rows.length === 0) return null;
     return new Date(r.rows[0]!.last_write_at);
-  });
-});
+  })
+);

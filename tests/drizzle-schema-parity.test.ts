@@ -1,15 +1,17 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import postgres from "postgres";
+
 import {
   generateDrizzleJson,
   generateMigration,
 } from "drizzle-kit/api-postgres";
-import { createSchema } from "../lib/adapters/drizzle/schema.js";
-import type { SchemaOptions } from "../lib/adapters/drizzle/schema.js";
+import postgres from "postgres";
+
 import {
   postMigrationSQL,
   preMigrationSQL,
 } from "../lib/adapters/drizzle/migration.js";
+import { createSchema } from "../lib/adapters/drizzle/schema.js";
+import type { SchemaOptions } from "../lib/adapters/drizzle/schema.js";
 import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import { setup } from "../lib/core/setup.js";
 import { TEST_DB_URL, WORKER_TAG } from "./helpers.js";
@@ -67,7 +69,11 @@ WHERE p.proname LIKE 'fs\\_%'
 ORDER BY 1, 2
 `;
 
-type SnapshotRow = { kind: string; name: string; def: string };
+interface SnapshotRow {
+  kind: string;
+  name: string;
+  def: string;
+}
 
 async function snapshot(database: string): Promise<SnapshotRow[]> {
   const sql = postgres(urlFor(database), { onnotice: () => {} });

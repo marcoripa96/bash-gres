@@ -40,7 +40,7 @@ export function readonlySqlClient(client: SqlClient): SqlClient {
   return {
     query<T = Record<string, unknown>>(
       text: string,
-      params?: SqlParam[],
+      params?: SqlParam[]
     ): Promise<QueryResult<T>> {
       return client.transaction(async (tx) => {
         await tx.query("SET TRANSACTION READ ONLY");

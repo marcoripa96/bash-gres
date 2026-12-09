@@ -1,3 +1,4 @@
+import { normalizePath, pathToLtree } from "../../path-encoding.js";
 import type {
   NodeType,
   SqlClient,
@@ -10,28 +11,21 @@ import {
   FsWriteConflictError,
   SqlError,
 } from "../../types.js";
-import { normalizePath, pathToLtree } from "../../path-encoding.js";
-import { VERSION_LOCKED_CTE } from "../internals/bump-version.js";
+import { frozenVersionError, readOnlyError } from "../base/state.js";
 import { blobGuardFrom } from "../internals/blob-guard.js";
+import { VERSION_LOCKED_CTE } from "../internals/bump-version.js";
+import { blobText, toMergeSide } from "../internals/entry-shapes.js";
+import type { InternalEntryShape } from "../internals/entry-shapes.js";
 import {
   EMPTY_CONTENT_HASH,
   blobHashEqual,
   bytesKey,
   hexToBytes,
   prepareBlob,
-  type PreparedBlob,
 } from "../internals/hashes.js";
-import {
-  blobText,
-  toMergeSide,
-  type InternalEntryShape,
-} from "../internals/entry-shapes.js";
-import { frozenVersionError, readOnlyError } from "../base/state.js";
-import {
-  op,
-  type FastWriteTarget,
-  type FilesystemOpsContext,
-} from "./context.js";
+import type { PreparedBlob } from "../internals/hashes.js";
+import { op } from "./context.js";
+import type { FastWriteTarget, FilesystemOpsContext } from "./context.js";
 import { checkResolution } from "./resolution.js";
 
 const OP = "writeFileWithBase";
@@ -70,153 +64,203 @@ const OP = "writeFileWithBase";
  * fresh-snapshot read, the resolver, and the write. `"unchanged"` writes
  * nothing and leaves `last_write_at` alone on both paths.
  */
-export const writeFileWithBase = op(async function writeFileWithBase<TFs>(
-  ctx: FilesystemOpsContext<TFs>,
-  path: string,
-  content: string | Uint8Array,
-  opts: WriteFileWithBaseOptions,
-): Promise<WriteFileWithBaseResult> {
-  const userPath = normalizePath(path);
-  const internal = ctx.guardWrite(path);
-  ctx.validateWrite(internal, content);
-  const base = parseBase(opts?.base);
-  const incoming = prepareBlob(content);
+export const writeFileWithBase = op(
+  async <TFs>(
+    ctx: FilesystemOpsContext<TFs>,
+    path: string,
+    content: string | Uint8Array,
+    opts: WriteFileWithBaseOptions
+  ): Promise<WriteFileWithBaseResult> => {
+    const userPath = normalizePath(path);
+    const internal = ctx.guardWrite(path);
+    ctx.validateWrite(internal, content);
+    const base = parseBase(opts?.base);
+    const incoming = prepareBlob(content);
 
-  /** The one-statement write, when the handle and base allow it. */
-  const tryFast = async (
-    on?: { client: SqlClient; versionId: number },
-  ): Promise<FastOutcome | null> => {
-    const target = ctx.fastWriteTarget();
-    if (base.kind === "absent" || target === null) return null;
-    return fastStatement(
-      ctx.workspaceId,
-      { ...target, ...on },
-      internal,
-      base.hash,
-      incoming,
-    );
-  };
-
-  const first = await tryFast();
-  if (first?.kind === "done") return first.result;
-
-  return ctx.withWorkspace(async (tx) => {
-    const versionId = await ctx.getCurrentVersionId(tx);
-    // The quota lock before the version row, in writeFile's order (the store
-    // below checks the quota with the version row locked).
-    await ctx.lockWorkspaceQuota(tx);
-    if (!(await lockVersionAndAncestors(tx, ctx.workspaceId, versionId))) {
-      throw ctx.forgetVersionError();
-    }
-
-    // With the version row locked, the one-statement write settles a base
-    // that matches a file this version owns (its xmin check passes: the row
-    // is locked by us, not updated). Skipped when the first attempt already
-    // saw a mismatch or an entry it cannot handle: only a stale snapshot, or
-    // no attempt at all, can turn out differently now.
-    if (first?.kind !== "decide") {
-      const locked = await tryFast({ client: tx, versionId });
-      if (locked?.kind === "done") return locked.result;
-    }
-
-    const baseHash = base.kind === "absent" ? null : base.hash;
-    const needTexts = opts.resolve !== undefined;
-    const cur = await readCurrent(tx, ctx.workspaceId, versionId, internal, {
-      baseHash,
-      incomingHash: incoming.hash,
-      needTexts,
-      baseFromStore: base.kind === "hash",
-    });
-
-    if (cur.shape && cur.shape.type !== "file") {
-      throw new FsWriteConflictError(userPath, "not-a-file", null, cur.shape.type);
-    }
-    const storedHash = cur.shape ? (cur.shape.blobHash ?? EMPTY_CONTENT_HASH) : null;
-    const storedHex = storedHash ? bytesKey(storedHash) : null;
-
-    if (storedHash && blobHashEqual(storedHash, incoming.hash)) {
-      return { outcome: "unchanged", hash: storedHex };
-    }
-    const baseMatches =
-      baseHash === null ? storedHash === null : blobHashEqual(storedHash, baseHash);
-    if (baseMatches) {
-      await store(ctx, tx, versionId, internal, cur.shape, incoming, content);
-      return { outcome: "written", hash: bytesKey(incoming.hash) };
-    }
-
-    if (!opts.resolve) {
-      throw new FsWriteConflictError(userPath, "no-resolver", storedHex, cur.shape ? "file" : null);
-    }
-
-    let baseText: string | null = null;
-    if (base.kind === "content") {
-      baseText = blobText(
-        typeof base.content === "string"
-          ? { content: base.content, binary: null }
-          : { content: null, binary: base.content },
+    /** The one-statement write, when the handle and base allow it. */
+    const tryFast = async (on?: {
+      client: SqlClient;
+      versionId: number;
+    }): Promise<FastOutcome | null> => {
+      const target = ctx.fastWriteTarget();
+      if (base.kind === "absent" || target === null) return null;
+      return fastStatement(
+        ctx.workspaceId,
+        { ...target, ...on },
+        internal,
+        base.hash,
+        incoming
       );
-    } else if (base.kind === "hash") {
-      if (!cur.baseFound) throw new FsBaseUnavailableError(userPath, base.hex);
-      baseText = cur.baseText;
-    }
+    };
 
-    const mode = cur.shape?.mode ?? 0o644;
-    const now = new Date();
-    const fileShape = (hash: Uint8Array, sizeBytes: number): InternalEntryShape => ({
-      type: "file",
-      blobHash: hash,
-      symlinkTarget: null,
-      mode,
-      sizeBytes,
-      mtime: now,
+    const first = await tryFast();
+    if (first?.kind === "done") return first.result;
+
+    return ctx.withWorkspace(async (tx) => {
+      const versionId = await ctx.getCurrentVersionId(tx);
+      // The quota lock before the version row, in writeFile's order (the store
+      // below checks the quota with the version row locked).
+      await ctx.lockWorkspaceQuota(tx);
+      if (!(await lockVersionAndAncestors(tx, ctx.workspaceId, versionId))) {
+        throw ctx.forgetVersionError();
+      }
+
+      // With the version row locked, the one-statement write settles a base
+      // that matches a file this version owns (its xmin check passes: the row
+      // is locked by us, not updated). Skipped when the first attempt already
+      // saw a mismatch or an entry it cannot handle: only a stale snapshot, or
+      // no attempt at all, can turn out differently now.
+      if (first?.kind !== "decide") {
+        const locked = await tryFast({ client: tx, versionId });
+        if (locked?.kind === "done") return locked.result;
+      }
+
+      const baseHash = base.kind === "absent" ? null : base.hash;
+      const needTexts = opts.resolve !== undefined;
+      const cur = await readCurrent(tx, ctx.workspaceId, versionId, internal, {
+        baseHash,
+        incomingHash: incoming.hash,
+        needTexts,
+        baseFromStore: base.kind === "hash",
+      });
+
+      if (cur.shape && cur.shape.type !== "file") {
+        throw new FsWriteConflictError(
+          userPath,
+          "not-a-file",
+          null,
+          cur.shape.type
+        );
+      }
+      const storedHash = cur.shape
+        ? (cur.shape.blobHash ?? EMPTY_CONTENT_HASH)
+        : null;
+      const storedHex = storedHash ? bytesKey(storedHash) : null;
+
+      if (storedHash && blobHashEqual(storedHash, incoming.hash)) {
+        return { outcome: "unchanged", hash: storedHex };
+      }
+      const baseMatches =
+        baseHash === null
+          ? storedHash === null
+          : blobHashEqual(storedHash, baseHash);
+      if (baseMatches) {
+        await store(ctx, tx, versionId, internal, cur.shape, incoming, content);
+        return { outcome: "written", hash: bytesKey(incoming.hash) };
+      }
+
+      if (!opts.resolve) {
+        throw new FsWriteConflictError(
+          userPath,
+          "no-resolver",
+          storedHex,
+          cur.shape ? "file" : null
+        );
+      }
+
+      let baseText: string | null = null;
+      if (base.kind === "content") {
+        baseText = blobText(
+          typeof base.content === "string"
+            ? { content: base.content, binary: null }
+            : { content: null, binary: base.content }
+        );
+      } else if (base.kind === "hash") {
+        if (!cur.baseFound)
+          throw new FsBaseUnavailableError(userPath, base.hex);
+        baseText = cur.baseText;
+      }
+
+      const mode = cur.shape?.mode ?? 0o644;
+      const now = new Date();
+      const fileShape = (
+        hash: Uint8Array,
+        sizeBytes: number
+      ): InternalEntryShape => ({
+        type: "file",
+        blobHash: hash,
+        symlinkTarget: null,
+        mode,
+        sizeBytes,
+        mtime: now,
+      });
+      const resolution = checkResolution(
+        await opts.resolve({
+          path: userPath,
+          base:
+            base.kind === "absent"
+              ? null
+              : toMergeSide(
+                  fileShape(
+                    base.hash,
+                    base.kind === "content" ? base.size : cur.baseSize
+                  ),
+                  baseText
+                ),
+          ours: toMergeSide(cur.shape, cur.oursText),
+          theirs: toMergeSide(
+            fileShape(incoming.hash, incoming.sizeBytes),
+            blobText({ content: incoming.text, binary: incoming.binary })
+          ),
+        }),
+        OP,
+        userPath
+      );
+      if (resolution === null) {
+        throw new FsWriteConflictError(
+          userPath,
+          "declined",
+          storedHex,
+          cur.shape ? "file" : null
+        );
+      }
+      if ("remove" in resolution) {
+        if (cur.shape) await ctx.writeEntryShape(tx, versionId, internal, null);
+        return { outcome: "removed", hash: null };
+      }
+      // Size and quota are checked by the write below (overwriteFile or
+      // writeFile's path), before anything is stored.
+      const merged = prepareBlob(resolution.content);
+      if (!storedHash || !blobHashEqual(storedHash, merged.hash)) {
+        await store(
+          ctx,
+          tx,
+          versionId,
+          internal,
+          cur.shape,
+          merged,
+          resolution.content
+        );
+      }
+      return {
+        outcome: "merged",
+        hash: bytesKey(merged.hash),
+        content: resolution.content,
+      };
     });
-    const resolution = checkResolution(
-      await opts.resolve({
-        path: userPath,
-        base:
-          base.kind === "absent"
-            ? null
-            : toMergeSide(
-                fileShape(base.hash, base.kind === "content" ? base.size : cur.baseSize),
-                baseText,
-              ),
-        ours: toMergeSide(cur.shape, cur.oursText),
-        theirs: toMergeSide(
-          fileShape(incoming.hash, incoming.sizeBytes),
-          blobText({ content: incoming.text, binary: incoming.binary }),
-        ),
-      }),
-      OP,
-      userPath,
-    );
-    if (resolution === null) {
-      throw new FsWriteConflictError(userPath, "declined", storedHex, cur.shape ? "file" : null);
-    }
-    if ("remove" in resolution) {
-      if (cur.shape) await ctx.writeEntryShape(tx, versionId, internal, null);
-      return { outcome: "removed", hash: null };
-    }
-    // Size and quota are checked by the write below (overwriteFile or
-    // writeFile's path), before anything is stored.
-    const merged = prepareBlob(resolution.content);
-    if (!storedHash || !blobHashEqual(storedHash, merged.hash)) {
-      await store(ctx, tx, versionId, internal, cur.shape, merged, resolution.content);
-    }
-    return { outcome: "merged", hash: bytesKey(merged.hash), content: resolution.content };
-  });
-});
+  }
+);
 
 type ParsedBase =
   | { kind: "absent" }
   | { kind: "hash"; hash: Uint8Array; hex: string }
-  | { kind: "content"; hash: Uint8Array; size: number; content: string | Uint8Array };
+  | {
+      kind: "content";
+      hash: Uint8Array;
+      size: number;
+      content: string | Uint8Array;
+    };
 
 function parseBase(base: WriteBase | undefined): ParsedBase {
-  if (base === null) return { kind: "absent" };
+  if (base === null) {
+    return { kind: "absent" };
+  }
   if (base !== undefined && typeof base === "object") {
     if ("hash" in base && typeof base.hash === "string") {
       if (!/^[0-9a-fA-F]{64}$/.test(base.hash)) {
-        throw new Error(`${OP}: base.hash must be a hex sha256 (64 hex digits)`);
+        throw new Error(
+          `${OP}: base.hash must be a hex sha256 (64 hex digits)`
+        );
       }
       const hex = base.hash.toLowerCase();
       return { kind: "hash", hash: hexToBytes(hex), hex };
@@ -226,11 +270,16 @@ function parseBase(base: WriteBase | undefined): ParsedBase {
       (typeof base.content === "string" || base.content instanceof Uint8Array)
     ) {
       const blob = prepareBlob(base.content);
-      return { kind: "content", hash: blob.hash, size: blob.sizeBytes, content: base.content };
+      return {
+        kind: "content",
+        hash: blob.hash,
+        size: blob.sizeBytes,
+        content: base.content,
+      };
     }
   }
   throw new Error(
-    `${OP}: base must be { hash: string }, { content: string | Uint8Array }, or null`,
+    `${OP}: base must be { hash: string }, { content: string | Uint8Array }, or null`
   );
 }
 
@@ -246,7 +295,7 @@ async function store<TFs>(
   internal: string,
   existing: InternalEntryShape | null,
   blob: PreparedBlob,
-  content: string | Uint8Array,
+  content: string | Uint8Array
 ): Promise<void> {
   if (existing === null) {
     await ctx.writeNewFile(tx, versionId, internal, content);
@@ -266,7 +315,7 @@ async function store<TFs>(
 async function lockVersionAndAncestors(
   tx: SqlClient,
   workspaceId: string,
-  versionId: number,
+  versionId: number
 ): Promise<boolean> {
   const r = await tx.query<{ frozen: boolean | null }>(
     `SELECT own.frozen
@@ -287,7 +336,7 @@ async function lockVersionAndAncestors(
        FOR SHARE
      ) anc ON true
      ORDER BY u.id`,
-    [workspaceId, versionId],
+    [workspaceId, versionId]
   );
   if (r.rows.some((row) => row.frozen === true)) {
     throw frozenVersionError();
@@ -323,7 +372,7 @@ async function readCurrent(
     incomingHash: Uint8Array;
     needTexts: boolean;
     baseFromStore: boolean;
-  },
+  }
 ): Promise<CurrentState> {
   const r = await tx.query<{
     node_type: string | null;
@@ -389,7 +438,7 @@ async function readCurrent(
       q.needTexts,
       EMPTY_CONTENT_HASH,
       q.baseFromStore,
-    ],
+    ]
   );
   const row = r.rows[0];
   const nodeType = row?.node_type ?? null;
@@ -397,7 +446,9 @@ async function readCurrent(
     return {
       shape: null,
       oursText: null,
-      baseFound: row?.base_found === true || blobHashEqual(q.baseHash, EMPTY_CONTENT_HASH),
+      baseFound:
+        row?.base_found === true ||
+        blobHashEqual(q.baseHash, EMPTY_CONTENT_HASH),
       baseText: baseTextOf(row, q.baseHash),
       baseSize: Number(row?.base_size ?? 0),
     };
@@ -420,15 +471,22 @@ async function readCurrent(
             ? blobText({ content: row.ours_content, binary: row.ours_binary })
             : null
         : null,
-    baseFound: row.base_found === true || blobHashEqual(q.baseHash, EMPTY_CONTENT_HASH),
+    baseFound:
+      row.base_found === true || blobHashEqual(q.baseHash, EMPTY_CONTENT_HASH),
     baseText: baseTextOf(row, q.baseHash),
     baseSize: Number(row.base_size ?? 0),
   };
 }
 
 function baseTextOf(
-  row: { base_found: boolean | null; base_content: string | null; base_binary: Uint8Array | null } | undefined,
-  baseHash: Uint8Array | null,
+  row:
+    | {
+        base_found: boolean | null;
+        base_content: string | null;
+        base_binary: Uint8Array | null;
+      }
+    | undefined,
+  baseHash: Uint8Array | null
 ): string | null {
   if (row?.base_found === true) {
     return blobText({ content: row.base_content, binary: row.base_binary });
@@ -464,7 +522,7 @@ async function fastStatement(
   { client, versionId, statementTimeoutMs }: FastWriteTarget,
   internal: string,
   baseHash: Uint8Array,
-  incoming: PreparedBlob,
+  incoming: PreparedBlob
 ): Promise<FastOutcome> {
   let r;
   try {
@@ -558,26 +616,31 @@ async function fastStatement(
         workspaceId,
         String(statementTimeoutMs),
         EMPTY_CONTENT_HASH,
-      ],
+      ]
     );
-  } catch (e) {
-    if (e instanceof SqlError && e.code === "25006") throw readOnlyError(e);
-    throw e;
+  } catch (error) {
+    if (error instanceof SqlError && error.code === "25006")
+      throw readOnlyError(error);
+    throw error;
   }
   const row = r.rows[0];
   const hash = bytesKey(incoming.hash);
   switch (row?.status) {
-    case "frozen":
+    case "frozen": {
       throw frozenVersionError();
-    case "ok":
+    }
+    case "ok": {
       return Number(row.bumped) === 1
         ? { kind: "done", result: { outcome: "written", hash } }
         : { kind: "stale" };
-    case "unchanged":
+    }
+    case "unchanged": {
       return Number(row.locked) === 1
         ? { kind: "done", result: { outcome: "unchanged", hash } }
         : { kind: "stale" };
-    default:
+    }
+    default: {
       return { kind: "decide" };
+    }
   }
 }

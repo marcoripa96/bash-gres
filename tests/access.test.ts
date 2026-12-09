@@ -1,10 +1,19 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { trustedIo } from "../lib/adapters/just-bash/index.js";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { Bash } from "just-bash";
+
+import { trustedIo } from "../lib/adapters/just-bash/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { FsError } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 // ---------------------------------------------------------------------------
@@ -16,7 +25,7 @@ const WS_EDGE = "test-edge";
 
 function expectEACCES(promise: Promise<unknown>) {
   return expect(promise).rejects.toThrow(
-    expect.objectContaining({ code: "EACCES" }),
+    expect.objectContaining({ code: "EACCES" })
   );
 }
 
@@ -45,16 +54,25 @@ describe.each(TEST_ADAPTERS)("rootDir [%s]", (_name, factory) => {
 
     beforeEach(async () => {
       await resetWorkspace(client, WS_ROOT);
-      adminFs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT });
+      adminFs = new PgFileSystem({
+        runIo: trustedIo,
+        db: client,
+        workspaceId: WS_ROOT,
+      });
       await adminFs.init();
 
-      fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT, rootDir: "/jail" });
+      fs = new PgFileSystem({
+        runIo: trustedIo,
+        db: client,
+        workspaceId: WS_ROOT,
+        rootDir: "/jail",
+      });
       await fs.init();
     });
 
     it("init creates rootDir directory", async () => {
       expect(await adminFs.stat("/jail")).toEqual(
-        expect.objectContaining({ isDirectory: true }),
+        expect.objectContaining({ isDirectory: true })
       );
     });
 
@@ -77,7 +95,7 @@ describe.each(TEST_ADAPTERS)("rootDir [%s]", (_name, factory) => {
     it("mkdir creates under rootDir", async () => {
       await fs.mkdir("/sub");
       expect(await adminFs.stat("/jail/sub")).toEqual(
-        expect.objectContaining({ isDirectory: true }),
+        expect.objectContaining({ isDirectory: true })
       );
     });
 
@@ -159,13 +177,22 @@ describe.each(TEST_ADAPTERS)("rootDir [%s]", (_name, factory) => {
 
     beforeEach(async () => {
       await resetWorkspace(client, WS_ROOT);
-      adminFs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT });
+      adminFs = new PgFileSystem({
+        runIo: trustedIo,
+        db: client,
+        workspaceId: WS_ROOT,
+      });
       await adminFs.init();
       // Create /secret outside jail
       await adminFs.mkdir("/secret");
       await adminFs.writeFile("/secret/data.txt", "top secret");
 
-      fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT, rootDir: "/jail" });
+      fs = new PgFileSystem({
+        runIo: trustedIo,
+        db: client,
+        workspaceId: WS_ROOT,
+        rootDir: "/jail",
+      });
       await fs.init();
       await fs.mkdir("/dir");
     });
@@ -177,17 +204,13 @@ describe.each(TEST_ADAPTERS)("rootDir [%s]", (_name, factory) => {
     });
 
     it("symlink escaping rootDir via relative path throws EACCES", async () => {
-      await expectEACCES(
-        fs.symlink("../../secret/data.txt", "/dir/escape"),
-      );
+      await expectEACCES(fs.symlink("../../secret/data.txt", "/dir/escape"));
     });
 
     it("symlink escaping rootDir via absolute path throws EACCES", async () => {
       // Absolute symlink target "/../../secret" normalizes but still within user space
       // which maps to internal /jail/../../secret = /secret, outside rootDir
-      await expectEACCES(
-        fs.symlink("/../../secret/data.txt", "/dir/escape"),
-      );
+      await expectEACCES(fs.symlink("/../../secret/data.txt", "/dir/escape"));
     });
   });
 
@@ -196,7 +219,11 @@ describe.each(TEST_ADAPTERS)("rootDir [%s]", (_name, factory) => {
 
     beforeEach(async () => {
       await resetWorkspace(client, WS_ROOT);
-      fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT });
+      fs = new PgFileSystem({
+        runIo: trustedIo,
+        db: client,
+        workspaceId: WS_ROOT,
+      });
       await fs.init();
     });
 
@@ -214,7 +241,12 @@ describe.each(TEST_ADAPTERS)("rootDir [%s]", (_name, factory) => {
 
     beforeEach(async () => {
       await resetWorkspace(client, WS_ROOT);
-      fs = new PgFileSystem({ runIo: trustedIo,  db: client, workspaceId: WS_ROOT, rootDir: "/jail" });
+      fs = new PgFileSystem({
+        runIo: trustedIo,
+        db: client,
+        workspaceId: WS_ROOT,
+        rootDir: "/jail",
+      });
       await fs.init();
       bash = new Bash({ fs, cwd: "/" });
       await fs.writeFile("/file.txt", "hello");
@@ -268,7 +300,8 @@ describe.each(TEST_ADAPTERS)("edge cases [%s]", (_name, factory) => {
   });
 
   it("rootDir that does not yet exist is created by init", async () => {
-    const fs = new PgFileSystem({ runIo: trustedIo, 
+    const fs = new PgFileSystem({
+      runIo: trustedIo,
       db: client,
       workspaceId: WS_EDGE,
       rootDir: "/deep/nested/root",

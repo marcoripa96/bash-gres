@@ -1,35 +1,32 @@
 import { cherryPick } from "./cherry-pick.js";
-import {
-  filesystemOpsContext,
-  type FilesystemOpsContext,
-  type FilesystemOpsHost,
-} from "./context.js";
+import { collectOrphanBlobs } from "./collect-orphan-blobs.js";
+import { compactHistory } from "./compact-history.js";
+import { filesystemOpsContext } from "./context.js";
+import type { FilesystemOpsContext, FilesystemOpsHost } from "./context.js";
 import { deleteVersion } from "./delete-version.js";
 import { detach } from "./detach.js";
-import { diff } from "./diff.js";
 import { diffCount } from "./diff-count.js";
 import { diffStream } from "./diff-stream.js";
 import { diffVersions } from "./diff-versions.js";
-import { compactHistory } from "./compact-history.js";
+import { diff } from "./diff.js";
 import { fork } from "./fork.js";
 import { freeze } from "./freeze.js";
-import { materialize } from "./materialize.js";
 import { getLastModified } from "./get-last-modified.js";
 import { getUsage } from "./get-usage.js";
 import { listHistory } from "./list-history.js";
 import { listVersions } from "./list-versions.js";
+import { materialize } from "./materialize.js";
 import { merge } from "./merge.js";
 import { promoteTo } from "./promote-to.js";
+import { readFiles, readFilesBuffer } from "./read-files.js";
 import { renameVersion } from "./rename-version.js";
 import { revert } from "./revert.js";
 import { sweepHistory } from "./sweep-history.js";
-import { versioned } from "./versioned.js";
-import { versionDiff } from "./version-diff.js";
 import { versionDiffStream } from "./version-diff-stream.js";
+import { versionDiff } from "./version-diff.js";
+import { versioned } from "./versioned.js";
 import { writeFileWithBase } from "./write-file-with-base.js";
 import { writeFiles } from "./write-files.js";
-import { readFiles, readFilesBuffer } from "./read-files.js";
-import { collectOrphanBlobs } from "./collect-orphan-blobs.js";
 
 type DropContext<TOp> = TOp extends (
   ctx: infer _Ctx,
@@ -69,18 +66,17 @@ export interface FilesystemOpsApi<TFs> {
   collectOrphanBlobs: DropContext<typeof collectOrphanBlobs<TFs>>;
 }
 
-type FilesystemOperation<
-  TFs,
-  TArgs extends unknown[],
-  TResult,
-> = (ctx: FilesystemOpsContext<TFs>, ...args: TArgs) => TResult;
+type FilesystemOperation<TFs, TArgs extends unknown[], TResult> = (
+  ctx: FilesystemOpsContext<TFs>,
+  ...args: TArgs
+) => TResult;
 
 function bindFilesystemOp<
   TFs extends FilesystemOpsHost<TFs>,
   TArgs extends unknown[],
   TResult,
 >(
-  operation: FilesystemOperation<TFs, TArgs, TResult>,
+  operation: FilesystemOperation<TFs, TArgs, TResult>
 ): (this: TFs, ...args: TArgs) => TResult {
   return function boundFilesystemOp(this: TFs, ...args: TArgs): TResult {
     return operation(this[filesystemOpsContext](), ...args);
@@ -95,11 +91,11 @@ function installOp<
 >(
   prototype: TFs,
   name: TName,
-  operation: FilesystemOperation<TFs, TArgs, TResult>,
+  operation: FilesystemOperation<TFs, TArgs, TResult>
 ): void {
   const api = prototype as FilesystemOpsApi<TFs>;
   api[name] = bindFilesystemOp(
-    operation,
+    operation
   ) as unknown as FilesystemOpsApi<TFs>[TName];
 }
 

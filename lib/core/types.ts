@@ -18,7 +18,7 @@ export interface QueryResult<T> {
 export interface SqlClient {
   query<T = Record<string, unknown>>(
     text: string,
-    params?: SqlParam[],
+    params?: SqlParam[]
   ): Promise<QueryResult<T>>;
 
   transaction<T>(fn: (client: SqlClient) => Promise<T>): Promise<T>;
@@ -33,12 +33,12 @@ export interface SqlClient {
   queryWithSettings?<T = Record<string, unknown>>(
     settings: TxSettings,
     text: string,
-    params?: SqlParam[],
+    params?: SqlParam[]
   ): Promise<QueryResult<T>>;
 }
 
 /** Transaction-local settings: `[name, value]` for `set_config(name, value, true)`. */
-export type TxSettings = ReadonlyArray<readonly [name: string, value: string]>;
+export type TxSettings = readonly (readonly [name: string, value: string])[];
 
 export class SqlError extends Error {
   constructor(
@@ -46,7 +46,7 @@ export class SqlError extends Error {
     public readonly code: string,
     public readonly detail?: string,
     public readonly constraint?: string,
-    public readonly cause?: Error,
+    public readonly cause?: Error
   ) {
     super(message);
     this.name = "SqlError";
@@ -57,7 +57,7 @@ export class FsError extends Error {
   constructor(
     public readonly code: string,
     public readonly op: string,
-    public readonly path: string,
+    public readonly path: string
   ) {
     super(`${code}: ${op}, '${path}'`);
     this.name = "FsError";
@@ -70,7 +70,7 @@ export class FsQuotaError extends FsError {
     path: string,
     public readonly limit: number,
     public readonly current: number,
-    public readonly attemptedDelta: number,
+    public readonly attemptedDelta: number
   ) {
     super("ENOSPC", op, path);
     this.name = "FsQuotaError";
@@ -94,14 +94,14 @@ export class FsWriteConflictError extends FsError {
     /** Hex sha256 of the stored file; `null` when absent or not a file. */
     public readonly currentHash: string | null,
     /** What is stored at the path; `null` when nothing is. */
-    public readonly currentType: NodeType | null,
+    public readonly currentType: NodeType | null
   ) {
     super(
       "ECONFLICT",
       reason === "not-a-file"
         ? "not a regular file, write"
         : "file changed since base, write",
-      path,
+      path
     );
     this.name = "FsWriteConflictError";
   }
@@ -116,7 +116,7 @@ export class FsBaseUnavailableError extends FsError {
   constructor(
     path: string,
     /** The hex sha256 the caller named as its base. */
-    public readonly baseHash: string,
+    public readonly baseHash: string
   ) {
     super("ENOBASE", "base content no longer stored, write", path);
     this.name = "FsBaseUnavailableError";
@@ -209,7 +209,7 @@ export interface GrepMatch {
    * `onlyMatching`. Empty for a selected line under `invert`, as for a
    * context line with no match.
    */
-  parts?: Array<{ text: string; byteOffset?: number }>;
+  parts?: { text: string; byteOffset?: number }[];
 }
 
 /** One file of `grepCount()`. */
@@ -507,7 +507,7 @@ export type MergeResolution =
  * merge.
  */
 export type MergeResolver = (
-  conflict: MergeConflictInput,
+  conflict: MergeConflictInput
 ) =>
   | MergeResolution
   | null
