@@ -136,7 +136,7 @@ function predicates(
   ignoreCase: boolean,
   params: Params,
 ): {
-  content: () => string;
+  content: (expr?: string) => string;
   line: (expr: string) => string;
   probeWhere: () => string;
   probeCall: (limit: string) => string;
@@ -155,7 +155,7 @@ function predicates(
     const text = lazy(() => pattern.text, "text");
     const like = lazy(() => `%${escapeLike(pattern.text)}%`, "text");
     return {
-      content: () => `strpos(b.content, ${text()}) > 0`,
+      content: (expr = "b.content") => `strpos(${expr}, ${text()}) > 0`,
       line: (expr) => `strpos(${expr}, ${text()}) > 0`,
       // A sub-select, so the planner does not estimate the pattern:
       // ANALYZE skips values over 1 kB, and statistics drawn from small
@@ -168,7 +168,7 @@ function predicates(
   }
   const op = ignoreCase ? "~*" : "~";
   return {
-    content: () => `b.content ${op} ${are()}`,
+    content: (expr = "b.content") => `${expr} ${op} ${are()}`,
     line: (expr) => `${expr} ${op} ${are()}`,
     probeWhere: () => `b.content ${op} (SELECT ${are()})`,
     probeCall: (limit) =>
@@ -341,9 +341,23 @@ export async function grepQuery(
     const all = [...ctes, ...extra];
     return all.length > 0 ? `WITH ${all.join(",\n     ")}\n` : "";
   };
-  /** In the scan branch: a blob may hold a selected line, without -v. */
+  /**
+   * The whole content as lines: without the empty piece after a final
+   * newline, which is not a line, when an empty line would match (`^$`
+   * must not match "a\n"). Otherwise the content as is, not copied.
+   */
+  const wholeContent = () =>
+    `CASE WHEN ${pred.line("''::text")} AND right(b.content, 1) = E'\\n'
+          THEN left(b.content, -1) ELSE b.content END`;
+  /**
+   * In the scan branch: a blob may hold a selected line, without -v. A
+   * CASE, so the planner runs it after `workspace_id = $1` (as a bare
+   * operator it may test every tenant's blobs before the workspace).
+   */
   const blobMayMatch = () =>
-    opts.invert ? "true" : `octet_length(b.content) > 0 AND ${pred.content()}`;
+    opts.invert
+      ? "true"
+      : `CASE WHEN octet_length(b.content) > 0 THEN ${pred.content(wholeContent())} ELSE false END`;
   /** The blobs of the entries in scope, any version: a superset to scan. */
   const scopeBlobs = `SELECT e.blob_hash FROM fs_entries e
            WHERE e.workspace_id = $1 AND e.path <@ ANY (${scopes})`;
@@ -380,13 +394,16 @@ export async function grepQuery(
            WHERE b.workspace_id = $1
              AND b.hash IN (${scopeBlobs})
              AND ${blobMayMatch()}`;
+    // The matching blobs are computed once (MATERIALIZED) and tested by
+    // membership: the planner estimates the visible files at about one
+    // row, and as a join it would rescan the matches once per file.
     if (withMatch) {
-      return `${withCtes()}SELECT path::text AS path, ${cap()} > 0 AS v FROM (
+      return `${withCtes([`scan_matches AS MATERIALIZED (${scanMatches})`])}SELECT path::text AS path, ${cap()} > 0 AS v FROM (
          SELECT f.path FROM (${invFiles}) f WHERE ${inverted}
          UNION ALL
          SELECT v.path FROM (${files}) v
          WHERE NOT ${inverted}
-           AND v.blob_hash IN (${scanMatches})
+           AND (v.blob_hash IN (SELECT hash FROM scan_matches)) IS TRUE
        ) r
        ORDER BY path`;
     }
@@ -395,10 +412,9 @@ export async function grepQuery(
       : `SELECT hash FROM probe WHERE ${inverted}
          UNION ALL
          ${scanMatches} AND NOT ${inverted}`;
-    return `${withCtes()}SELECT v.path::text AS path,
-              ${cap()} > 0 AND m.hash IS NOT NULL AS v
+    return `${withCtes([`matches AS MATERIALIZED (${matches})`])}SELECT v.path::text AS path,
+              ${cap()} > 0 AND (v.blob_hash IN (SELECT hash FROM matches)) IS TRUE AS v
        FROM (${files}) v
-       LEFT JOIN (${matches}) m ON m.hash = v.blob_hash
        WHERE ${textFile("v.blob_hash")}
        ORDER BY v.path`;
   }
@@ -414,10 +430,17 @@ export async function grepQuery(
       contentOnly
         ? `SELECT b.hash, 1::bigint AS c FROM fs_blobs b
            WHERE b.workspace_id = $1 AND ${where} AND ${blobMayMatch()}`
-        : `SELECT b.hash,
-                  count(*) - CASE WHEN ${emptySelected()} AND right(b.content, 1) = E'\\n'
-                                  THEN 1 ELSE 0 END AS c
-           FROM fs_blobs b, string_to_table(b.content, E'\\n') AS l(line)
+        : // The phantom flag (the empty piece after a final newline, counted
+          // as a selected line) is computed per blob in the function scan,
+          // so it runs in the workers; at the aggregate it would run in
+          // the leader's Finalize.
+          `SELECT b.hash,
+                  count(*) - CASE WHEN bool_or(t.nl) THEN 1 ELSE 0 END AS c
+           FROM fs_blobs b,
+                unnest(ARRAY[CASE WHEN ${emptySelected()}
+                                  THEN right(b.content, 1) = E'\\n'
+                                  ELSE false END]) AS t(nl),
+                string_to_table(b.content, E'\\n') AS l(line)
            WHERE b.workspace_id = $1 AND ${where}
              AND ${blobMayMatch()}
              AND ${selectedOn("l.line")}
@@ -427,11 +450,14 @@ export async function grepQuery(
       : `${agg(`(b.hash IN (SELECT hash FROM probe)) IS TRUE AND ${inverted}`)}
          UNION ALL
          ${agg(`b.hash IN (${scopeBlobs}) AND NOT ${inverted}`)}`;
+    // Computed once (MATERIALIZED): the visible files are estimated at
+    // about one row, and the aggregate would otherwise be the inner side
+    // of a nested loop, re-run per file.
     const count = `least(coalesce(m.c, 0), ${cap()})`;
     const value = mode.kind === "count" ? count : `${count} > 0`;
-    return `${withCtes()}SELECT v.path::text AS path, ${value} AS v
+    return `${withCtes([`counts AS MATERIALIZED (${counts})`])}SELECT v.path::text AS path, ${value} AS v
        FROM (${files}) v
-       LEFT JOIN (${counts}) m ON m.hash = v.blob_hash
+       LEFT JOIN counts m ON m.hash = v.blob_hash
        WHERE ${textFile("v.blob_hash")}
        ORDER BY v.path`;
   }

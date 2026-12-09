@@ -212,26 +212,21 @@ export class FsStateBase {
   protected runInWorkspace<T>(
     client: SqlClient,
     fn: (tx: SqlClient) => Promise<T>,
-    opts: {
-      blobGuard?: boolean;
-      /** More transaction-local settings, set in the same statement. */
-      settings?: ReadonlyArray<readonly [string, string]>;
-    } = {},
+    opts: { blobGuard?: boolean } = {},
   ): Promise<T> {
     // A writable handle's transaction holds the blob guard shared from its
     // first statement to commit (see BLOB_GUARD_LOCK_KEY): taken before the
     // transaction reads anything, so a blob hash it reads stays stored until
     // it commits. Same statement as the settings, so no extra round trip.
     const guard = (opts.blobGuard ?? true) && this.permissions.write;
-    const extra = opts.settings ?? [];
     return client.transaction(async (tx) => {
       await tx.query(
         `SELECT
            set_config('app.workspace_id', $1, true),
-           set_config('statement_timeout', $2, true)${extra
-             .map((_, i) => `,\n           set_config($${3 + 2 * i}, $${4 + 2 * i}, true)`)
-             .join("")}${guard ? `\n         FROM ${blobGuardFrom("$1")}` : ""}`,
-        [this.workspaceId, String(this.statementTimeoutMs), ...extra.flat()],
+           set_config('statement_timeout', $2, true)${
+             guard ? `\n         FROM ${blobGuardFrom("$1")}` : ""
+           }`,
+        [this.workspaceId, String(this.statementTimeoutMs)],
       );
       return fn(tx);
     });
@@ -257,12 +252,11 @@ export class FsStateBase {
   }
 
   /**
-   * A read in its own transaction, its settings set by a statement of
-   * their own: unlike `withReadOnlyWorkspace`'s `set_config` CTE (a
-   * parallel-unsafe function in the statement), this leaves the planner
-   * free to run the read in parallel workers, which inherit the settings.
-   * `settings` are more transaction-local settings (planner knobs). In a
-   * transaction facade, `fn` runs in the open transaction as is.
+   * `withReadOnlyWorkspace` with more transaction-local settings (planner
+   * knobs) on every statement `fn` sends. The settings go in a statement
+   * of their own, so the read is free to run in parallel workers, which
+   * inherit them. In a transaction facade, `fn` runs in the open
+   * transaction as is.
    */
   protected async withParallelRead<T>(
     fn: (tx: SqlClient) => Promise<T>,
@@ -270,7 +264,9 @@ export class FsStateBase {
   ): Promise<T> {
     try {
       if (this.txClient) return await fn(this.txClient);
-      return await this.runInWorkspace(this.client, fn, { blobGuard: false, settings });
+      // Each statement carries the extra settings with the workspace ones:
+      // one round trip, and the statement is free to run in parallel.
+      return await fn(this.readClientWith(settings));
     } catch (e) {
       if (e instanceof SqlError && e.code === "25006") {
         throw readOnlyError(e);
@@ -327,22 +323,29 @@ export class FsStateBase {
   }
 
   private getReadOnlyClient(): SqlClient {
-    if (this.cachedReadOnlyClient) return this.cachedReadOnlyClient;
+    this.cachedReadOnlyClient ??= this.readClientWith([]);
+    return this.cachedReadOnlyClient;
+  }
+
+  /**
+   * A client whose every statement is a transaction of its own: a settings
+   * statement (workspace, timeout, `extra`), then the statement, sent
+   * together (`queryWithSettings`). A read-only handle adds
+   * `transaction_read_only`, which is what `readonlySqlClient` sets.
+   */
+  private readClientWith(extra: TxSettings): SqlClient {
     const guarded = this.client;
     const wire = this.wireClient;
-    // Each read is a transaction of its own: a settings statement, then the
-    // read. A read-only handle adds `transaction_read_only`, which is what
-    // `readonlySqlClient` sets, so every read takes this path.
     const settings: TxSettings = [
       ["app.workspace_id", this.workspaceId],
       ["statement_timeout", String(this.statementTimeoutMs)],
       ...(this.permissions.write ? [] : ([["transaction_read_only", "on"]] as const)),
+      ...extra,
     ];
-    this.cachedReadOnlyClient = {
+    return {
       query: (text, params = []) => queryWithSettings(wire, settings, text, params),
       transaction: guarded.transaction.bind(guarded),
     };
-    return this.cachedReadOnlyClient;
   }
 
   /**

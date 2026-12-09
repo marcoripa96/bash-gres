@@ -303,6 +303,29 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
       expect((await fs.grep("needle 1004")).map((h) => h.path)).toEqual(["/many/f01004.txt"]);
     });
 
+    it("does not take the end of a final newline for an empty line, in whole-file tests", async () => {
+      await fs.writeFile("/e/no-empty.txt", "a\n");
+      await fs.writeFile("/e/empty.txt", "a\n\nb\n");
+      const scope = { path: "/e" };
+      for (const pattern of ["^$", "^", "x*"]) {
+        const empty = pattern === "^$";
+        expect(await fs.grepFiles(pattern, scope), pattern).toEqual(
+          empty ? ["/e/empty.txt"] : ["/e/empty.txt", "/e/no-empty.txt"],
+        );
+        expect(await fs.grepFiles(pattern, { ...scope, withMatch: false }), pattern).toEqual(
+          empty ? ["/e/no-empty.txt"] : [],
+        );
+        expect(await fs.grepCount(pattern, { ...scope, maxPerFile: 1 }), pattern).toEqual([
+          { path: "/e/empty.txt", count: 1 },
+          { path: "/e/no-empty.txt", count: empty ? 0 : 1 },
+        ]);
+        expect(await fs.grepCount(pattern, scope), pattern).toEqual([
+          { path: "/e/empty.txt", count: empty ? 1 : 3 },
+          { path: "/e/no-empty.txt", count: empty ? 0 : 1 },
+        ]);
+      }
+    });
+
     it("never matches across a newline, in whole-file tests too", async () => {
       await fs.writeFile("/nl.txt", "a\nb\n");
       for (const pattern of ["a\\sb", "a\\Wb", "a[^[:digit:]]b", "a\\Db", "a[[:space:]]b", "a[[:cntrl:]x]b"]) {
