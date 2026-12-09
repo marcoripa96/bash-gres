@@ -6,7 +6,7 @@ import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
   settingsLiteralSql,
-  settingsStatement,
+  settingsStatements,
 } from "../../core/tx-settings.js";
 import type {
   SqlClient,
@@ -248,7 +248,8 @@ function isPostgresJs(raw: unknown): raw is PostgresJsLike {
  * BEGIN .. COMMIT started back to back with `.execute()` (queries are lazy,
  * and the first `.then()` would otherwise decide the wire order).
  * With prepared statements (Bun's default) BEGIN and COMMIT go as tagged
- * queries, which Bun pipelines with the two statements between them: one
+ * queries, which Bun pipelines with the statements between them (settings,
+ * the version-row lock when VERSION_LOCK_SETTING asks for it, query): one
  * round trip. `unsafe("BEGIN")` is a simple-protocol message, which Bun
  * does not pipeline.
  */
@@ -260,11 +261,15 @@ async function bunQueryWithSettings(
 ): Promise<unknown> {
   const r = await sql.reserve();
   const run = (q: BunQuery): Promise<unknown> => Promise.resolve(q.execute());
-  const s = settingsStatement(settings);
   const head =
     sql.options?.prepare === false
       ? [run(r.unsafe(`BEGIN; ${settingsLiteralSql(settings)}`))]
-      : [run(r`BEGIN`), run(r.unsafe(s.text, s.params))];
+      : [
+          run(r`BEGIN`),
+          ...settingsStatements(settings).map((s) =>
+            run(r.unsafe(s.text, s.params))
+          ),
+        ];
   const query = run(r.unsafe(text, values));
   const commit = run(
     sql.options?.prepare === false ? r.unsafe("COMMIT") : r`COMMIT`
@@ -339,15 +344,16 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
         }
         // Any other driver: one Drizzle transaction, both statements started
         // before either is awaited (pipelined where the driver does that).
-        const s = settingsStatement(settings);
         const result: unknown = await db.transaction(async (tx) => {
-          const set = Promise.resolve(tx.execute(buildQuery(s.text, s.params)));
+          const head = settingsStatements(settings).map((s) =>
+            Promise.resolve(tx.execute(buildQuery(s.text, s.params)))
+          );
           const query = Promise.resolve(tx.execute(buildQuery(text, params)));
-          const settled = await Promise.allSettled([set, query]);
+          const settled = await Promise.allSettled([...head, query]);
           for (const one of settled) {
             if (one.status === "rejected") throw one.reason;
           }
-          return (settled[1] as PromiseFulfilledResult<unknown>).value;
+          return (settled.at(-1) as PromiseFulfilledResult<unknown>).value;
         });
         return normalizeResult<T>(result);
       } catch (error: unknown) {

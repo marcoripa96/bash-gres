@@ -14,7 +14,11 @@ import { normalizePath } from "../../path-encoding.js";
 import { readonlySqlClient } from "../../readonly.js";
 import { runIoSqlClient, sandboxHintSqlClient } from "../../run-io.js";
 import { traceMethods, traceSqlClient } from "../../trace.js";
-import { queryWithSettings } from "../../tx-settings.js";
+import {
+  BLOB_GUARD_SETTING,
+  VERSION_LOCK_SETTING,
+  queryWithSettings,
+} from "../../tx-settings.js";
 import type {
   PgFileSystemOptions,
   SqlClient,
@@ -115,6 +119,10 @@ export class FsStateBase {
   protected originInstance: this | null = null;
   /** Lazily-built `statementClient()`. */
   private cachedStatementClient: SqlClient | null = null;
+  private cachedLockedWriteClient: {
+    versionId: number;
+    client: SqlClient;
+  } | null = null;
 
   constructor(options: PgFileSystemOptions) {
     if (options.version !== undefined && options.versionId !== undefined) {
@@ -334,6 +342,46 @@ export class FsStateBase {
   protected statementClient(): SqlClient {
     this.cachedStatementClient ??= this.readClientWith([]);
     return this.cachedStatementClient;
+  }
+
+  /**
+   * The client for a one-statement write to `versionId` (the `tryFused*`
+   * mutations): its statements see current rows, because the version row is
+   * locked FOR NO KEY UPDATE before their snapshot and every write to the
+   * version bumps that row. Outside a transaction facade, a `statementClient`
+   * whose settings statement also takes the blob guard shared
+   * (BLOB_GUARD_SETTING) and is followed by the row lock
+   * (VERSION_LOCK_SETTING), all sent with the statement. In a facade (whose
+   * first statement took the blob guard), the lock as a statement of its own
+   * in the open transaction, then the statement. Writable handles only.
+   */
+  protected lockedWriteClient(versionId: number): SqlClient {
+    const tx = this.txClient;
+    if (tx) {
+      const ws = this.workspaceId;
+      return {
+        query: async (text, params = []) => {
+          await tx.query(
+            `SELECT 1 FROM fs_versions
+             WHERE workspace_id = $1 AND id = $2
+             FOR NO KEY UPDATE`,
+            [ws, versionId]
+          );
+          return tx.query(text, params);
+        },
+        transaction: tx.transaction.bind(tx),
+      };
+    }
+    if (this.cachedLockedWriteClient?.versionId !== versionId) {
+      this.cachedLockedWriteClient = {
+        versionId,
+        client: this.readClientWith([
+          [BLOB_GUARD_SETTING, this.workspaceId],
+          [VERSION_LOCK_SETTING, String(versionId)],
+        ]),
+      };
+    }
+    return this.cachedLockedWriteClient.client;
   }
 
   /**

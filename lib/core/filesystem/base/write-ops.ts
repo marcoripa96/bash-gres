@@ -1351,13 +1351,13 @@ export class FsWriteOpsBase extends FsVisibilityBase {
     }
   }
 
-  private decrementCachedNodeCount(): void {
+  protected decrementCachedNodeCount(): void {
     if (this.cachedNodeCount !== null && this.cachedNodeCount > 0) {
       this.cachedNodeCount--;
     }
   }
 
-  private tryOptimisticNodeCountIncrement(): boolean {
+  protected tryOptimisticNodeCountIncrement(): boolean {
     if (
       this.cachedNodeCount !== null &&
       this.cachedNodeCount + NODE_COUNT_HEADROOM < this.maxFiles

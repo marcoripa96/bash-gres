@@ -3,7 +3,7 @@ import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
   settingsLiteralSql,
-  settingsStatement,
+  settingsStatements,
 } from "../../core/tx-settings.js";
 import type {
   SqlClient,
@@ -191,9 +191,10 @@ interface PgResult {
 
 /**
  * [settings][query] as one transaction on a pooled client.
- * Pipelining client (pg >= 8.23, `pipeline: true`): BEGIN, settings, query
- * and COMMIT leave in one write. Otherwise: `BEGIN; settings` as one
- * simple-protocol message, the query, then COMMIT behind the result.
+ * Pipelining client (pg >= 8.23, `pipeline: true`): BEGIN, settings (and
+ * the version-row lock, VERSION_LOCK_SETTING), query and COMMIT leave in
+ * one write. Otherwise: `BEGIN; settings[; lock]` as one simple-protocol
+ * message, the query, then COMMIT behind the result.
  */
 export async function nodePgQueryWithSettings(
   pool: NodePgPool,
@@ -205,15 +206,17 @@ export async function nodePgQueryWithSettings(
   const release = (): void => c.release();
   const drop = (e: Error): void => c.release(e);
   if (c.pipeline === true) {
-    const s = settingsStatement(settings);
-    const head = [c.query("BEGIN"), c.query(s.text, s.params)];
+    const head = [
+      c.query("BEGIN"),
+      ...settingsStatements(settings).map((s) => c.query(s.text, s.params)),
+    ];
     const query = c.query(text, params as unknown[]);
     void c.query("COMMIT").then(release, drop);
     const settled = await Promise.allSettled([...head, query]);
     for (const one of settled) {
       if (one.status === "rejected") throw one.reason;
     }
-    return (settled[2] as PromiseFulfilledResult<PgResult>).value;
+    return (settled.at(-1) as PromiseFulfilledResult<PgResult>).value;
   }
   try {
     await c.query(`BEGIN; ${settingsLiteralSql(settings)}`);

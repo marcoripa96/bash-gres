@@ -76,7 +76,7 @@ function clampGrepCount(value: number | undefined, fallback: number): number {
   return Math.min(Math.max(1, Math.floor(value)), GREP_MAX_LIMIT);
 }
 import { chunkMarkdown } from "./chunking.js";
-import { FsWriteOpsBase } from "./filesystem/base/write-ops.js";
+import { FsFusedWritesBase } from "./filesystem/base/fused-writes.js";
 import {
   VERSION_LOCKED_CTE,
   type BumpedRow,
@@ -147,7 +147,7 @@ const DEV_NULL_STAT: Readonly<FsStat> = {
   mtime: new Date(0),
 };
 
-export class PgFileSystem extends FsWriteOpsBase {
+export class PgFileSystem extends FsFusedWritesBase {
   [filesystemOpsContext](): FilesystemOpsContext<this> {
     const self = this;
     return {
@@ -1219,11 +1219,26 @@ export class PgFileSystem extends FsWriteOpsBase {
     }
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "open", path);
+    if (await this.tryFusedAppend(internal, content)) {
+      return;
+    }
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
       // The mkdir below locks the version row and the write then checks the
       // quota: take the quota lock first, in writeFile's order.
       await this.lockWorkspaceQuota(tx);
+      // Lock the version row before reading the file: every write to the
+      // version bumps that row, so a concurrent append commits before the
+      // read below (fresh snapshot) or waits for this one. Without it two
+      // appends read the same content and one is lost. The fused path
+      // (tryFusedAppend) takes the same lock ahead of its statement
+      // (lockedWriteClient).
+      await tx.query(
+        `SELECT 1 FROM fs_versions
+         WHERE workspace_id = $1 AND id = $2
+         FOR NO KEY UPDATE`,
+        [this.workspaceId, versionId]
+      );
       const parent = parentPath(internal);
       if (parent !== "/") {
         await this.internalMkdir(tx, versionId, parent, { recursive: true });
@@ -1364,6 +1379,9 @@ export class PgFileSystem extends FsWriteOpsBase {
   async mkdir(path: string, options?: MkdirOptions): Promise<void> {
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "mkdir", path);
+    if (!options?.versioned && (await this.tryFusedMkdir(internal, options))) {
+      return;
+    }
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
       if (options?.versioned) {
@@ -1420,6 +1438,12 @@ export class PgFileSystem extends FsWriteOpsBase {
   async rm(path: string, options?: RmOptions): Promise<void> {
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "rm", path);
+    if (
+      options?.deleteVersionRoot !== true &&
+      (await this.tryFusedRm(internal, options))
+    ) {
+      return;
+    }
     return this.withWorkspace(async (tx) => {
       const deleteVersionRoot = options?.deleteVersionRoot === true;
       if (deleteVersionRoot && !options?.recursive) {
@@ -1508,6 +1532,9 @@ export class PgFileSystem extends FsWriteOpsBase {
     const srcInternal = this.guardRead(src);
     const destInternal = this.guardWrite(dest);
     this.guardExcludedWrite(destInternal, "cp", dest);
+    if (await this.tryFusedCp(srcInternal, destInternal, options)) {
+      return;
+    }
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
       await this.internalCp(tx, versionId, srcInternal, destInternal, options);
@@ -1519,6 +1546,9 @@ export class PgFileSystem extends FsWriteOpsBase {
     const destInternal = this.guardWrite(dest);
     this.guardExcludedWrite(srcInternal, "mv", src);
     this.guardExcludedWrite(destInternal, "mv", dest);
+    if (await this.tryFusedMv(srcInternal, destInternal)) {
+      return;
+    }
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
       const srcPath = srcInternal;

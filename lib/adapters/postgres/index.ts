@@ -5,7 +5,7 @@ import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
   settingsLiteralSql,
-  settingsStatement,
+  settingsStatements,
 } from "../../core/tx-settings.js";
 import type {
   SqlClient,
@@ -278,21 +278,22 @@ export async function postgresJsQueryWithSettings(
   params: SqlParam[],
   prepare: boolean
 ): Promise<Record<string, unknown>[] & { count: number }> {
-  const s = settingsStatement(settings);
+  const head = settingsStatements(settings);
   if (typeof sql.batch === "function") {
     const rs = await sql.batch([
-      sql.unsafe(s.text, s.params, { prepare }),
+      ...head.map((s) => sql.unsafe(s.text, s.params, { prepare })),
       sql.unsafe(text, params as unknown[], { prepare }),
     ]);
-    return rs[1]!;
+    return rs.at(-1)!;
   }
   const r = await sql.reserve();
   // Unprepared, a parameterized statement costs a Describe round trip and
-  // holds the pipeline: send the settings in BEGIN's simple-protocol message.
-  const head = prepare
+  // holds the pipeline: send the settings (and the version-row lock) in
+  // BEGIN's simple-protocol message.
+  const started = prepare
     ? [
         r.unsafe("BEGIN").execute(),
-        r.unsafe(s.text, s.params, { prepare }).execute(),
+        ...head.map((s) => r.unsafe(s.text, s.params, { prepare }).execute()),
       ]
     : [r.unsafe(`BEGIN; ${settingsLiteralSql(settings)}`).execute()];
   const query = r.unsafe(text, params as unknown[], { prepare }).execute();
@@ -300,7 +301,7 @@ export async function postgresJsQueryWithSettings(
   // released before this resolves: postgres.js 3.x `sql.end()` never returns
   // when a reserved connection is released after it was called.
   const commit = r.unsafe("COMMIT").execute();
-  const settled = await Promise.allSettled([...head, query, commit]);
+  const settled = await Promise.allSettled([...started, query, commit]);
   r.release();
   settled.pop();
   for (const one of settled) {

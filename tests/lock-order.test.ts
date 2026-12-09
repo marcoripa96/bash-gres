@@ -9,6 +9,7 @@ import {
 
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { setup } from "../lib/core/setup.js";
+import type { TraceEvent } from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
@@ -59,12 +60,21 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
   /**
    * Runs `write` on the merge's destination while the merge holds it (its
    * resolver is waiting), then lets the merge finish. Both must succeed, the
-   * merge first.
+   * merge first. `prepare` runs on the writer before the merge starts.
    */
   async function writeDuringMerge(
-    write: (writer: PgFileSystem) => Promise<unknown>
+    write: (writer: PgFileSystem) => Promise<unknown>,
+    prepare?: (writer: PgFileSystem) => Promise<unknown>,
+    trace?: (e: TraceEvent) => void
   ): Promise<PgFileSystem> {
     const chat = await diverged();
+    const writer = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "chat",
+      trace,
+    });
+    await prepare?.(writer);
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     let resolverCalled!: () => void;
@@ -80,11 +90,6 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
       })
       .then(() => order.push("merge"));
     await called;
-    const writer = new PgFileSystem({
-      db: client,
-      workspaceId: WS,
-      version: "chat",
-    });
     const writing = write(writer).then(() => order.push("write"));
     await new Promise((r) => setTimeout(r, 150));
     expect(order).toEqual([]);
@@ -168,6 +173,71 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
     });
     expect(ours).toBe("merged\n");
     expect(await chat.readFile("/dir/doc.md")).toBe("merged\nfrom writer\n");
+  });
+
+  it("one-statement mutations wait for the merge, then read what it wrote", async () => {
+    let statements = 0;
+    const chat = await writeDuringMerge(
+      async (w) => {
+        statements = 0;
+        await w.mkdir("/dir/sub/deep", { recursive: true });
+        await w.cp("/dir/q.sql", "/dir/sub/q.sql");
+        await w.mv("/dir/doc.md", "/dir/sub/doc.md");
+        await w.appendFile("/dir/sub/doc.md", "appended\n");
+        await w.rm("/dir/q.sql");
+      },
+      // A write caches the version id and node count: fused paths first.
+      (w) => w.writeFile("/warm", ""),
+      (e) => {
+        if (e.type === "query") statements++;
+      }
+    );
+    // One statement each: none fell back after reading a stale row.
+    expect(statements).toBe(5);
+    expect(await chat.readFile("/dir/sub/q.sql")).toBe("merged\n");
+    expect(await chat.readFile("/dir/sub/doc.md")).toBe("merged\nappended\n");
+    expect(await chat.exists("/dir/q.sql")).toBe(false);
+    expect(await chat.exists("/dir/doc.md")).toBe(false);
+  });
+
+  it("a one-statement mutation waits for a transaction holding the version row, then sees its write", async () => {
+    const fs = new PgFileSystem({ db: client, workspaceId: WS });
+    await fs.init();
+    await fs.writeFile("/log", "a\n");
+    let statements = 0;
+    const other = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      trace: (e) => {
+        if (e.type === "query") statements++;
+      },
+    });
+    // A write caches the version id and node count: fused paths open.
+    await other.writeFile("/warm", "");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let wrote!: () => void;
+    const written = new Promise<void>((r) => (wrote = r));
+    const order: string[] = [];
+    const holder = fs
+      .transaction(async (tx) => {
+        await tx.appendFile("/log", "tx\n");
+        wrote();
+        await gate;
+      })
+      .then(() => order.push("tx"));
+    await written;
+    statements = 0;
+    const appending = other
+      .appendFile("/log", "other\n")
+      .then(() => order.push("append"));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(order).toEqual([]);
+    release();
+    await Promise.all([holder, appending]);
+    expect(order).toEqual(["tx", "append"]);
+    expect(statements).toBe(1);
+    expect(await fs.readFile("/log")).toBe("a\ntx\nother\n");
   });
 
   it("setup() run from several connections at once does not deadlock", async () => {
