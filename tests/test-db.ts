@@ -21,12 +21,22 @@ export const TEST_WORKERS = Math.max(
   Number(process.env["TEST_WORKERS"] ?? Math.min(os.availableParallelism(), 4))
 );
 
-/** This worker's suffix (`w1`, `w2`, ...), for names shared across the server: databases, roles. */
-export const WORKER_TAG = `w${process.env["BUN_TEST_WORKER_ID"] || "1"}`;
-
 export function databaseName(url: string): string {
   return decodeURIComponent(new URL(url).pathname.slice(1));
 }
+
+const WORKER_ID = `w${process.env["BUN_TEST_WORKER_ID"] || "1"}`;
+
+/**
+ * This worker's tag for names shared across the server (roles, extra
+ * databases): the worker id, plus the base database's name when it is not
+ * the default, so two suites run on one server with different
+ * `TEST_DATABASE_URL`s never share a role.
+ */
+export const WORKER_TAG =
+  databaseName(BASE_TEST_DB_URL) === "bashgres_test"
+    ? WORKER_ID
+    : `${databaseName(BASE_TEST_DB_URL).replace(/^bashgres_/u, "")}_${WORKER_ID}`;
 
 export function withDatabase(url: string, database: string): string {
   const u = new URL(url);
@@ -43,5 +53,5 @@ export function workerDatabase(tag: string): string {
 /** This worker's database. */
 export const TEST_DB_URL = withDatabase(
   BASE_TEST_DB_URL,
-  workerDatabase(WORKER_TAG)
+  workerDatabase(WORKER_ID)
 );
