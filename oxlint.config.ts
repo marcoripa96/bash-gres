@@ -8,6 +8,12 @@ export default defineConfig({
   },
   rules: {
     "sort-keys": "off",
+    // SQL statements run one after another on purpose (one connection,
+    // lock order, a transaction's statements).
+    "no-await-in-loop": "off",
+    "no-plusplus": "off",
+    // At driver and row boundaries where the value is known present.
+    "typescript/no-non-null-assertion": "off",
   },
   ignorePatterns: [
     ...core.ignorePatterns,
