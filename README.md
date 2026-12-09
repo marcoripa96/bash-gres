@@ -38,11 +38,12 @@ npm install drizzle-orm just-bash
 import postgres from "postgres"
 import { Bash } from "just-bash"
 import { setup, PgFileSystem } from "bash-gres/postgres"
+import { trustedIo } from "bash-gres/just-bash"
 
 const sql = postgres("postgres://localhost:5432/myapp")
 await setup(sql)
 
-const fs = new PgFileSystem({ db: sql, workspaceId: "workspace-1" })
+const fs = new PgFileSystem({ db: sql, workspaceId: "workspace-1", runIo: trustedIo })
 const bash = new Bash({ fs })
 
 await bash.exec("mkdir -p /project/src")
@@ -50,6 +51,12 @@ await bash.exec('echo "hello world" > /project/src/index.ts')
 await bash.exec("cat /project/src/index.ts")
 // { exitCode: 0, stdout: "hello world\n", stderr: "" }
 ```
+
+**`runIo: trustedIo`** is needed whenever the filesystem runs inside a `Bash`.
+While a script runs, just-bash's defense in depth (on by default) blocks
+timers and `process.env`, and the database drivers use both; `trustedIo`
+runs each database call as trusted host code
+(`DefenseInDepthBox.runTrustedAsync`). Outside just-bash, leave it out.
 
 ### With node-postgres (pg)
 
@@ -61,7 +68,7 @@ import { setup, PgFileSystem } from "bash-gres/node-postgres"
 const pool = new pg.Pool({ connectionString: "postgres://localhost:5432/myapp" })
 await setup(pool)
 
-const fs = new PgFileSystem({ db: pool, workspaceId: "workspace-1" })
+const fs = new PgFileSystem({ db: pool, workspaceId: "workspace-1", runIo: trustedIo })
 const bash = new Bash({ fs })
 ```
 
@@ -77,6 +84,16 @@ const db = drizzle({ client: sql })
 
 await setup(db)
 
+const fs = new PgFileSystem({ db, workspaceId: "workspace-1" })
+```
+
+On Bun, `drizzle-orm/bun-sql` over Bun's own client works the same way:
+
+```ts
+import { SQL } from "bun"
+import { drizzle } from "drizzle-orm/bun-sql"
+
+const db = drizzle({ client: new SQL("postgres://localhost:5432/myapp") })
 const fs = new PgFileSystem({ db, workspaceId: "workspace-1" })
 ```
 
@@ -579,25 +596,28 @@ early. The index does not serve a database role subject to row-level
 security (`LIKE` and `~` are not leakproof, so Postgres will not use them
 in an index scan under a policy): such a role greps by reading the scope.
 
-**In just-bash**, `createGrepCommand()` replaces the session's `grep` with
+**In just-bash**, `createGrepCommand({ fs })` replaces the session's `grep` with
 one that runs on these calls: `-r`, named files and globs, `-c -l -L -o -v
 -n -b -h -H -m -q -s -w -x -i -A -B -C`, `-e`, `-E -F -G`, `--include`,
 `--exclude`, `--exclude-dir`. Output matches GNU grep's (the tests run
 GNU grep's own test cases against both). It hands anything else (stdin,
 `-P`, `-f`, `-z`, `--color=always`, paths on a non-PgFileSystem mount of a
-`MountableFs`) to just-bash's built-in grep.
+`MountableFs`) to just-bash's built-in grep. Give it the session's
+filesystem (the `PgFileSystem`, or the `MountableFs` over them): with
+just-bash's defense in depth on, commands see the filesystem through a
+wrapper that hides what it is.
 
 ```ts
 import { createGrepCommand } from "bash-gres/just-bash"
 
-const bash = new Bash({ fs, customCommands: [createGrepCommand()] })
+const bash = new Bash({ fs, customCommands: [createGrepCommand({ fs })] })
 await bash.exec("grep -rn -C1 'TODO' src docs")
 ```
 
 ## Requirements
 
 - PostgreSQL 15+ with the `ltree` extension
-- Node.js 18+
+- Node.js 18+ or Bun
 - Optional: `pg_textsearch` for BM25 full-text search
 - Optional: `pgvector` for semantic/hybrid search
 - Optional: `pg_trgm` and `btree_gin` for indexed grep
@@ -609,16 +629,18 @@ bash-gres                PgFileSystem, setup(), search, types
 bash-gres/postgres       postgres.js adapter (setup, PgFileSystem, createPostgresClient)
 bash-gres/node-postgres  node-postgres (pg) adapter (setup, PgFileSystem, createNodePgClient)
 bash-gres/drizzle        Drizzle adapter (setup, PgFileSystem, createDrizzleClient, createSchema)
-bash-gres/just-bash      createSemgrepCommand (semantic grep for just-bash sessions)
+bash-gres/just-bash      trustedIo, createGrepCommand, createSemgrepCommand (just-bash sessions)
 ```
 
 ## Development
 
 ```sh
-docker compose up -d   # start postgres on localhost:5434
-TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5434/bashgres_test npm test
-npm run typecheck      # type check
-npm run build          # compile to dist/
+bun install
+bun run test:db        # in-memory Postgres for the tests (127.0.0.1:5435)
+bun run test           # every adapter, Drizzle over Bun SQL included
+bun run typecheck      # bun check
+bun run check          # lint + format check (bun run fix applies fixes)
+bun run build          # compile to dist/
 ```
 
 ## Docs
