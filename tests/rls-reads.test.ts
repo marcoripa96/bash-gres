@@ -142,6 +142,15 @@ describe("reads under row-level security", () => {
       expect((await reader.readdir("/docs")).sort()).toEqual(["a.md", "b.md"]);
       expect(await reader.readFiles(["/docs/a.md", "/docs/b.md"])).toEqual(["alpha\n", "beta\n"]);
 
+      // The one-statement write paths (warm caches) under the policy too.
+      await fs.writeFile("/docs/a.md", "alpha 2\n");
+      const based = await fs.writeFileWithBase("/docs/b.md", "beta 2\n", { base: { content: "beta\n" } });
+      expect(based.outcome).toBe("written");
+      const fresh = new PgFileSystem({ db: client, workspaceId: ws });
+      expect(await fresh.readFiles(["/docs/a.md", "/docs/b.md"])).toEqual(["alpha 2\n", "beta 2\n"]);
+      await fs.writeFile("/docs/a.md", "alpha\n");
+      await fs.writeFile("/docs/b.md", "beta\n");
+
       const readOnly = new PgFileSystem({
         db: client,
         workspaceId: ws,

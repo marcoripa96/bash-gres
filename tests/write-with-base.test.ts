@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test"
 import { drizzle } from "drizzle-orm/postgres-js";
 import { TEST_ADAPTERS, createTestSql, resetWorkspace } from "./helpers.js";
 import { ensureSetup } from "./global-setup.js";
+import { queryWithSettings } from "../lib/core/tx-settings.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { createDrizzleClient } from "../lib/adapters/drizzle/adapter.js";
 import {
@@ -25,7 +26,10 @@ function gate(): { wait: Promise<void>; open: () => void } {
   return { wait, open };
 }
 
-/** Counts statements; a transaction counts as BEGIN + COMMIT. */
+/**
+ * Counts statements; a transaction counts as BEGIN + COMMIT, a statement
+ * sent with its settings (`queryWithSettings`) as one.
+ */
 function counting(inner: SqlClient, counter: { n: number }): SqlClient {
   return {
     query: (text: string, params?: SqlParam[]) => {
@@ -35,6 +39,10 @@ function counting(inner: SqlClient, counter: { n: number }): SqlClient {
     transaction: (fn) => {
       counter.n += 2;
       return inner.transaction((tx) => fn(counting(tx, counter)));
+    },
+    queryWithSettings: (settings, text, params) => {
+      counter.n++;
+      return queryWithSettings(inner, settings, text, params);
     },
   };
 }

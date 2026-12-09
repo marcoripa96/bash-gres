@@ -37,8 +37,9 @@ export class FsStateBase {
   /**
    * The adapter's client before the read-only wrapper (tracing included).
    * Same as `client` on a writable instance. A read-only instance sends
-   * plain reads here (see `getReadOnlyClient`) and everything else through
-   * `client`, so writes still hit a READ ONLY transaction.
+   * single statements here, with their settings (see `statementClient`),
+   * and transactions through `client`, so they still hit a READ ONLY
+   * transaction.
    */
   private wireClient: SqlClient;
   /**
@@ -110,14 +111,8 @@ export class FsStateBase {
    * instance rather than the transient facade.
    */
   protected originInstance: this | null = null;
-  /**
-   * Lazily-built `SqlClient` that auto-injects `set_config('app.workspace_id',...)`
-   * and `set_config('statement_timeout',...)` as a CTE on every read query.
-   * Lets single-statement reads bypass the BEGIN/SET/COMMIT triplet — the
-   * `set_config(local=true)` calls take effect inside the implicit per-statement
-   * transaction so RLS and the timeout are still honored.
-   */
-  private cachedReadOnlyClient: SqlClient | null = null;
+  /** Lazily-built `statementClient()`. */
+  private cachedStatementClient: SqlClient | null = null;
 
   constructor(options: PgFileSystemOptions) {
     if (options.version !== undefined && options.versionId !== undefined) {
@@ -313,7 +308,7 @@ export class FsStateBase {
       if (this.txClient) {
         return await fn(this.txClient);
       }
-      return await fn(this.getReadOnlyClient());
+      return await fn(this.statementClient());
     } catch (e) {
       if (e instanceof SqlError && e.code === "25006") {
         throw readOnlyError(e);
@@ -322,9 +317,15 @@ export class FsStateBase {
     }
   }
 
-  private getReadOnlyClient(): SqlClient {
-    this.cachedReadOnlyClient ??= this.readClientWith([]);
-    return this.cachedReadOnlyClient;
+  /**
+   * The client for a statement that runs alone, outside a transaction:
+   * each statement is a transaction of its own with the workspace and
+   * timeout settings sent ahead of it (`readClientWith`). Single-statement
+   * reads and the one-statement write fast paths use it.
+   */
+  protected statementClient(): SqlClient {
+    this.cachedStatementClient ??= this.readClientWith([]);
+    return this.cachedStatementClient;
   }
 
   /**

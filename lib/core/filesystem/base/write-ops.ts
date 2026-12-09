@@ -864,7 +864,8 @@ export class FsWriteOpsBase extends FsVisibilityBase {
       return null;
     }
     return {
-      client: this.txClient ?? this.client,
+      // Outside a transaction the statement carries its settings.
+      client: this.txClient ?? this.statementClient(),
       versionId: this.cachedVersionId,
       statementTimeoutMs: this.statementTimeoutMs,
     };
@@ -967,7 +968,9 @@ export class FsWriteOpsBase extends FsVisibilityBase {
     const binaryData = isText ? null : (content as Uint8Array);
 
     try {
-      const result = await this.client.query<FusedWriteRow>(
+      // The statement runs alone, so it goes with its settings; its `_ws`
+      // CTE still takes the blob guard before anything is read.
+      const result = await this.statementClient().query<FusedWriteRow>(
         `WITH _ws AS MATERIALIZED (
            SELECT
              set_config('app.workspace_id', $10, true) AS ws,
