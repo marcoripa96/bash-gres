@@ -217,7 +217,6 @@ export class PgFileSystem extends FsFusedWritesBase {
         self.buildMountClause(pathExpr, nextParamIdx),
       withWorkspace: (fn) => self.withWorkspace(fn),
       withVersionOp: (opts, fn) => self.withVersionOp(opts, fn),
-      withWorkspaceUnguarded: (fn) => self.withWorkspaceUnguarded(fn),
       get inTransaction() {
         return self.txClient !== null;
       },

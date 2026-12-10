@@ -104,8 +104,6 @@ export interface FilesystemOpsContext<TFs> {
     opts: VersionOpOptions,
     fn: (client: SqlClient) => Promise<T>
   ) => Promise<T>;
-  /** A workspace transaction without the shared blob guard (collector only). */
-  withWorkspaceUnguarded: <T>(fn: (tx: SqlClient) => Promise<T>) => Promise<T>;
   /** `true` on an fs.transaction() facade. */
   readonly inTransaction: boolean;
   withReadOnlyWorkspace: <T>(fn: (tx: SqlClient) => Promise<T>) => Promise<T>;

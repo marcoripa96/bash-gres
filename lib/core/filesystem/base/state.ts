@@ -218,14 +218,13 @@ export class FsStateBase {
    */
   protected runInWorkspace<T>(
     client: SqlClient,
-    fn: (tx: SqlClient) => Promise<T>,
-    opts: { blobGuard?: boolean } = {}
+    fn: (tx: SqlClient) => Promise<T>
   ): Promise<T> {
     // A writable handle's transaction holds the blob guard shared from its
     // first statement to commit (see BLOB_GUARD_LOCK_KEY): taken before the
     // transaction reads anything, so a blob hash it reads stays stored until
     // it commits. Same statement as the settings, so no extra round trip.
-    const guard = (opts.blobGuard ?? true) && this.permissions.write;
+    const guard = this.permissions.write;
     return client.transaction(async (tx) => {
       // A handle that has not resolved its version looks it up in the same
       // statement, after the settings (RLS reads them).
@@ -245,25 +244,6 @@ export class FsStateBase {
       lookup?.apply(r.rows[0]);
       return fn(tx);
     });
-  }
-
-  /**
-   * A workspace transaction without the shared blob guard, for
-   * `collectOrphanBlobs`, which takes the guard exclusive itself (holding it
-   * shared too would make two concurrent collectors exclude each other
-   * forever). Maps SQLSTATE 25006 like `withWorkspace`.
-   */
-  protected async withWorkspaceUnguarded<T>(
-    fn: (tx: SqlClient) => Promise<T>
-  ): Promise<T> {
-    try {
-      return await this.runInWorkspace(this.client, fn, { blobGuard: false });
-    } catch (error) {
-      if (error instanceof SqlError && error.code === "25006") {
-        throw readOnlyError(error);
-      }
-      throw error;
-    }
   }
 
   /**
