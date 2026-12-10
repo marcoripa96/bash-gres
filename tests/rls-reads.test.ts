@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
 
 import { drizzle } from "drizzle-orm/postgres-js";
-import pg from "pg";
+import { Pool } from "pg";
 import postgres from "postgres";
 
 import { createDrizzleClient } from "../lib/adapters/drizzle/adapter.js";
@@ -71,7 +71,7 @@ const ADAPTERS: [string, Factory][] = [
   [
     "node-postgres",
     () => {
-      const pool = new pg.Pool({ connectionString: roleUrl(), pipeline: true });
+      const pool = new Pool({ connectionString: roleUrl(), pipeline: true });
       return { client: createNodePgClient(pool), teardown: () => pool.end() };
     },
   ],

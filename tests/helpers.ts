@@ -1,17 +1,17 @@
 import { drizzle } from "drizzle-orm/postgres-js";
-import pg from "pg";
+import { Pool } from "pg";
 import postgres from "postgres";
 
 import { createDrizzleClient } from "../lib/adapters/drizzle/adapter.js";
 import { createNodePgClient } from "../lib/adapters/node-postgres/index.js";
 import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import type { SqlClient } from "../lib/core/types.js";
+import { TEST_DB_URL } from "./test-db.js";
 
 // Re-export for convenience
 export type { SqlClient };
 
 export { TEST_DB_URL, WORKER_TAG } from "./test-db.js";
-import { TEST_DB_URL } from "./test-db.js";
 
 export interface TestClient {
   client: SqlClient;
@@ -68,7 +68,7 @@ export function bunSqlTestClient(url: string): TestClient | null {
 }
 
 function createNodePgTestClient(): TestClient {
-  const pool = new pg.Pool({ connectionString: TEST_DB_URL, pipeline: true });
+  const pool = new Pool({ connectionString: TEST_DB_URL, pipeline: true });
   const client = createNodePgClient(pool);
   return { client, teardown: () => pool.end() };
 }

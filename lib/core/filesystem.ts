@@ -1,4 +1,47 @@
+import { chunkMarkdown } from "./chunking.js";
+import { FsFusedWritesBase } from "./filesystem/base/fused-writes.js";
+import {
+  mapDirChildToDirent,
+  mapDirChildToStatEntry,
+  statFromEntry,
+} from "./filesystem/base/visibility.js";
+import { rethrowMissingChunkTable } from "./filesystem/base/write-ops.js";
+import { VERSION_LOCKED_CTE } from "./filesystem/internals/bump-version.js";
+import type { BumpedRow } from "./filesystem/internals/bump-version.js";
+import { Coalescer } from "./filesystem/internals/coalescer.js";
+import { TOMBSTONE } from "./filesystem/internals/constants.js";
 import { blobLookup } from "./filesystem/internals/entry-shapes.js";
+import {
+  encodeBasenameForLtree,
+  globToRegex,
+  globLiteralPrefix,
+  analyzeGlobPattern,
+} from "./filesystem/internals/glob.js";
+import {
+  checkReadRow,
+  fetchReadRows,
+  rowBytes,
+  rowText,
+  symlinkLoopError,
+  UNBOUNDED,
+} from "./filesystem/internals/read-rows.js";
+import type {
+  ChunkRow,
+  EntryRow,
+  FileReadRow,
+} from "./filesystem/internals/rows.js";
+import { fetchSymlinkChain } from "./filesystem/internals/symlink-chain.js";
+import type { ChainHops } from "./filesystem/internals/symlink-chain.js";
+import { versionIdSql } from "./filesystem/internals/version-sql.js";
+import type { VersionIdParam } from "./filesystem/internals/version-sql.js";
+import { filesystemOpsContext } from "./filesystem/ops/context.js";
+import type { FilesystemOpsContext } from "./filesystem/ops/context.js";
+import {
+  deleteVersionById,
+  installFilesystemOps,
+  removeVersionRoot,
+} from "./filesystem/ops/index.js";
+import type { FilesystemOpsApi } from "./filesystem/ops/index.js";
 import { compileGrepPattern, GrepPatternError } from "./grep-pattern.js";
 import {
   grepQuery,
@@ -6,6 +49,23 @@ import {
   GREP_PROBE_FUNCTION,
 } from "./grep.js";
 import type { GrepLineRow, GrepMode } from "./grep.js";
+import {
+  pathToLtree,
+  ltreeToPath,
+  ltreeFileName,
+  isDevNull,
+  normalizePath,
+  parentPath,
+  fileName,
+} from "./path-encoding.js";
+import {
+  chunkTextSearch,
+  chunkSemanticSearch,
+  chunkHybridSearch,
+  validateEmbedding,
+  visibleEntriesSql,
+} from "./search.js";
+import type { ChunkSearchOpts } from "./search.js";
 import { PROBE_FUNCTION_CHECK_SETTING } from "./tx-settings.js";
 import type {
   SqlClient,
@@ -76,66 +136,6 @@ function clampGrepCount(value: number | undefined, fallback: number): number {
   }
   return Math.min(Math.max(1, Math.floor(value)), GREP_MAX_LIMIT);
 }
-import { chunkMarkdown } from "./chunking.js";
-import { FsFusedWritesBase } from "./filesystem/base/fused-writes.js";
-import {
-  mapDirChildToDirent,
-  mapDirChildToStatEntry,
-  statFromEntry,
-} from "./filesystem/base/visibility.js";
-import { rethrowMissingChunkTable } from "./filesystem/base/write-ops.js";
-import { VERSION_LOCKED_CTE } from "./filesystem/internals/bump-version.js";
-import type { BumpedRow } from "./filesystem/internals/bump-version.js";
-import { Coalescer } from "./filesystem/internals/coalescer.js";
-import { TOMBSTONE } from "./filesystem/internals/constants.js";
-import {
-  encodeBasenameForLtree,
-  globToRegex,
-  globLiteralPrefix,
-  analyzeGlobPattern,
-} from "./filesystem/internals/glob.js";
-import {
-  checkReadRow,
-  fetchReadRows,
-  rowBytes,
-  rowText,
-  symlinkLoopError,
-  UNBOUNDED,
-} from "./filesystem/internals/read-rows.js";
-import type {
-  ChunkRow,
-  EntryRow,
-  FileReadRow,
-} from "./filesystem/internals/rows.js";
-import { fetchSymlinkChain } from "./filesystem/internals/symlink-chain.js";
-import type { ChainHops } from "./filesystem/internals/symlink-chain.js";
-import { versionIdSql } from "./filesystem/internals/version-sql.js";
-import type { VersionIdParam } from "./filesystem/internals/version-sql.js";
-import { filesystemOpsContext } from "./filesystem/ops/context.js";
-import type { FilesystemOpsContext } from "./filesystem/ops/context.js";
-import {
-  deleteVersionById,
-  installFilesystemOps,
-  removeVersionRoot,
-} from "./filesystem/ops/index.js";
-import type { FilesystemOpsApi } from "./filesystem/ops/index.js";
-import {
-  pathToLtree,
-  ltreeToPath,
-  ltreeFileName,
-  isDevNull,
-  normalizePath,
-  parentPath,
-  fileName,
-} from "./path-encoding.js";
-import {
-  chunkTextSearch,
-  chunkSemanticSearch,
-  chunkHybridSearch,
-  validateEmbedding,
-  visibleEntriesSql,
-} from "./search.js";
-import type { ChunkSearchOpts } from "./search.js";
 
 /**
  * just-bash discards `2>/dev/null` itself but sends `> /dev/null`,

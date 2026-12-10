@@ -13,7 +13,7 @@
 import { SQL } from "bun";
 import { drizzle as drizzleBun } from "drizzle-orm/bun-sql";
 import { drizzle as drizzlePg } from "drizzle-orm/postgres-js";
-import pg from "pg";
+import { Pool } from "pg";
 import postgres from "postgres";
 
 import { createDrizzleClient } from "../lib/adapters/drizzle/adapter.js";
@@ -134,7 +134,7 @@ const ADAPTERS: Record<string, (url: string) => Adapter> = {
     };
   },
   "node-postgres": (url) => {
-    const pool = new pg.Pool({ connectionString: url, pipeline: true });
+    const pool = new Pool({ connectionString: url, pipeline: true });
     return {
       name: "node-postgres",
       client: createNodePgClient(pool),

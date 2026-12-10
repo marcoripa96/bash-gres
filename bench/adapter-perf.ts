@@ -18,7 +18,7 @@ import { writeFileSync, appendFileSync, existsSync } from "node:fs";
 import { hrtime } from "node:process";
 
 import { drizzle } from "drizzle-orm/postgres-js";
-import pg from "pg";
+import { Pool } from "pg";
 import postgresLib from "postgres";
 
 import { createDrizzleClient } from "../lib/adapters/drizzle/adapter.js";
@@ -54,7 +54,7 @@ async function makePostgresAdapter(): Promise<AdapterHandle> {
 }
 
 async function makeNodePgAdapter(): Promise<AdapterHandle> {
-  const pool = new pg.Pool({ connectionString: TEST_DB_URL, pipeline: true });
+  const pool = new Pool({ connectionString: TEST_DB_URL, pipeline: true });
   return {
     name: "node-postgres",
     client: createNodePgClient(pool),

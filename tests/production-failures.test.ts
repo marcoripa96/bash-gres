@@ -7,7 +7,7 @@ import {
   beforeEach,
 } from "bun:test";
 
-import pg from "pg";
+import { Pool } from "pg";
 import type postgres from "postgres";
 
 import { createNodePgClient } from "../lib/adapters/node-postgres/index.js";
@@ -282,16 +282,16 @@ describe("production failure modes", () => {
   // --------------------------------------------------------------------------
 
   describe("DB disconnect mid-transaction", () => {
-    // Backed by node-postgres because pg.Pool handles a killed PoolClient
+    // Backed by node-postgres because Pool handles a killed PoolClient
     // cleanly (release(true) discards the bad client). postgres.js leaves a
     // null-socket race after pg_terminate_backend that surfaces as an
     // unhandled error on the next event-loop tick.
     const ws = "ws-disconnect";
-    let pool: pg.Pool;
+    let pool: Pool;
     let pgClient: SqlClient;
 
     beforeAll(async () => {
-      pool = new pg.Pool({ connectionString: TEST_DB_URL });
+      pool = new Pool({ connectionString: TEST_DB_URL });
       // pg_terminate_backend causes the underlying pg.Client to emit 'error'
       // asynchronously after the in-flight query has already rejected. The
       // pool only listens on idle clients, so without this the event surfaces

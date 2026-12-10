@@ -7,7 +7,7 @@ import {
   beforeEach,
 } from "bun:test";
 
-import pg from "pg";
+import { Pool } from "pg";
 
 import { TEST_DB_URL } from "../../../tests/test-db.js";
 import { PgFileSystem } from "../../core/filesystem.js";
@@ -17,7 +17,7 @@ import { createNodePgClient } from "./index.js";
 const WORKSPACE_ID = "node-pg-adapter-test";
 
 describe("node-postgres adapter", () => {
-  const pool = new pg.Pool({ connectionString: TEST_DB_URL });
+  const pool = new Pool({ connectionString: TEST_DB_URL });
   const client = createNodePgClient(pool);
 
   beforeAll(async () => {
