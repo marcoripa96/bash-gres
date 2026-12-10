@@ -24,9 +24,16 @@ export default defineConfig({
     "no-plusplus": "off",
     // At driver and row boundaries where the value is known present.
     "typescript/no-non-null-assertion": "off",
-    // `toSorted` is ES2023: the README supports Node.js 18, which lacks it,
-    // and tsconfig targets ES2022. Raising the floor is a separate decision.
+    // `toSorted` / `toReversed` are ES2023: the README supports Node.js 18,
+    // which lacks them, and tsconfig targets ES2022. Raising the floor is a
+    // separate decision.
     "unicorn/no-array-sort": "off",
+    "unicorn/no-array-reverse": "off",
+    // Nearly every hit implements an async contract (IFileSystem methods,
+    // ops, SqlClient fakes, `embed` callbacks) and returns a promise without
+    // awaiting. Dropping `async` turns a synchronous throw into an exception
+    // at the call instead of a rejection.
+    "require-await": "off",
   },
   overrides: [
     {
