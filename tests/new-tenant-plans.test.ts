@@ -258,7 +258,9 @@ describe("plans for a workspace the statistics do not know", () => {
     log.length = 0;
     await run();
     for (const e of log) {
-      expect(e.buffers, e.sql).toBeLessThan(PER_FILE * scale + 200);
+      // Fixed headroom for catalog and index-root reads, which vary with
+      // concurrent load; a collapse reads about a thousand times the bound.
+      expect(e.buffers, e.sql).toBeLessThan(PER_FILE * scale + 1000);
       expect(e.joinFiltered, e.sql).toBeLessThan(
         FILTERED_PER_FILE * scale + 200
       );
