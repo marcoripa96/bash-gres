@@ -35,26 +35,26 @@ export const versionDiffStream = op(async function* versionDiffStream(
     resolveParentVersionId(ctx, tx, versionId)
   );
 
+  const batch = (from: string | null) =>
+    ctx.withReadOnlyWorkspace(async (tx) => {
+      const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
+      return fetchVersionChanges(
+        ctx,
+        tx,
+        versionId,
+        parentVersionId,
+        scopeLtree,
+        {
+          cursor: from,
+          limit: batchSize,
+        },
+        false,
+        diffContentMode(opts)
+      );
+    });
   let cursor: string | null = null;
   while (true) {
-    const { entries, lastLtree } = await ctx.withReadOnlyWorkspace(
-      async (tx) => {
-        const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
-        return fetchVersionChanges(
-          ctx,
-          tx,
-          versionId,
-          parentVersionId,
-          scopeLtree,
-          {
-            cursor,
-            limit: batchSize,
-          },
-          false,
-          diffContentMode(opts)
-        );
-      }
-    );
+    const { entries, lastLtree } = await batch(cursor);
     for (const entry of entries) {
       yield entry;
     }

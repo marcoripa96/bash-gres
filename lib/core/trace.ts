@@ -35,6 +35,10 @@ const currentOp = new AsyncLocalStorage<OpFrame>();
 const now = performance.now.bind(performance);
 let nextOpId = 1;
 
+function newOpId(): number {
+  return nextOpId++;
+}
+
 /** Public methods reported as `op` events. Sync helpers are left out. */
 const TRACED_METHODS = [
   "init",
@@ -214,7 +218,7 @@ export function traceMethods(target: object, sink: TraceSink): void {
     record[name] = function traced(this: unknown, ...args: unknown[]) {
       const parent = currentOp.getStore() ?? null;
       const frame: OpFrame = {
-        id: nextOpId++,
+        id: newOpId(),
         name,
         parent,
         queries: 0,

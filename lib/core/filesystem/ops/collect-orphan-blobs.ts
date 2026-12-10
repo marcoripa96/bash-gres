@@ -99,6 +99,7 @@ export const collectOrphanBlobs = op(
     let after: Uint8Array = new Uint8Array(0);
 
     for (;;) {
+      const from: Uint8Array = after;
       const found = await ctx.withReadOnlyWorkspace((tx) =>
         tx.query<{ hash: Uint8Array }>(
           `SELECT b.hash FROM fs_blobs b
@@ -107,7 +108,7 @@ export const collectOrphanBlobs = op(
            AND ${orphanSql("$3")}
          ORDER BY b.hash
          LIMIT $4`,
-          [ctx.workspaceId, after, minAgeMs, batchSize]
+          [ctx.workspaceId, from, minAgeMs, batchSize]
         )
       );
       const hashes = found.rows.map((r) => r.hash);

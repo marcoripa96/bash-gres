@@ -107,6 +107,9 @@ export default defineConfig({
         // hoisting an await out of `expect(await a()).toBe((await b()).x)`
         // would reorder the calls.
         "unicorn/no-await-expression-member": "off",
+        // Cases generated in a loop read the suite's fixtures (`client`,
+        // `fs`) that beforeAll assigns; that late binding is the point.
+        "no-loop-func": "off",
       },
     },
     {
@@ -114,7 +117,11 @@ export default defineConfig({
       // scripts, `onnotice: () => {}` silences the driver and
       // `.catch(() => {})` ignores an expected failure.
       files: ["tests/**", "bench/**", "scripts/**"],
-      rules: { "no-empty-function": "off" },
+      rules: {
+        "no-empty-function": "off",
+        // A bench's timing loop closes over its live statement counter.
+        "no-loop-func": "off",
+      },
     },
     {
       // `settleOne` passes both handlers to one `then`: a `catch` after it

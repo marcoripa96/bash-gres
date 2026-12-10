@@ -31,26 +31,26 @@ export const diffStream = op(async function* diffStream(
   const batchSize = Math.max(1, Math.min(requested, DIFF_MAX_BATCH_SIZE));
 
   const contentMode = diffContentMode(opts);
+  const batch = (from: string | null) =>
+    ctx.withReadOnlyWorkspace(async (tx) => {
+      // The label lookup first: on a new handle it resolves (and caches) this
+      // handle's version in the same statement.
+      const theirId = await ctx.requireVersionIdByLabel(tx, other);
+      const ourId = await ctx.getCurrentVersionId(tx);
+      const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
+      return fetchDiff(
+        ctx,
+        tx,
+        ourId,
+        theirId,
+        scopeLtree,
+        { cursor: from, limit: batchSize },
+        contentMode
+      );
+    });
   let cursor: string | null = null;
   while (true) {
-    const { entries, lastLtree } = await ctx.withReadOnlyWorkspace(
-      async (tx) => {
-        // The label lookup first: on a new handle it resolves (and caches) this
-        // handle's version in the same statement.
-        const theirId = await ctx.requireVersionIdByLabel(tx, other);
-        const ourId = await ctx.getCurrentVersionId(tx);
-        const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
-        return fetchDiff(
-          ctx,
-          tx,
-          ourId,
-          theirId,
-          scopeLtree,
-          { cursor, limit: batchSize },
-          contentMode
-        );
-      }
-    );
+    const { entries, lastLtree } = await batch(cursor);
     for (const entry of entries) {
       yield entry;
     }
