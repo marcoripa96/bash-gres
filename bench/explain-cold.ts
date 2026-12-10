@@ -8,6 +8,7 @@ import postgres from "postgres";
 import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { setup } from "../lib/core/setup.js";
+import { settingsStatements } from "../lib/core/tx-settings.js";
 import type { SqlClient, SqlParam, TxSettings } from "../lib/core/types.js";
 
 const DB = process.env["EXPLAIN_DB"] ?? "bashgres_explain_cold";
@@ -132,7 +133,12 @@ async function explain(c: Captured): Promise<{ ms: number; plan: string }> {
   let out = { ms: 0, plan: "" };
   await sql
     .begin(async (tx) => {
+      // The statements sent ahead of it (settings, and the version statement
+      // that sets a new handle's version id), so it plans as it runs.
       await tx.unsafe(`SELECT set_config('app.workspace_id', 'ws', true)`);
+      for (const s of c.settings ? settingsStatements(c.settings) : []) {
+        await tx.unsafe(s.text, s.params);
+      }
       await tx.unsafe(`SET LOCAL plan_cache_mode = force_generic_plan`);
       await tx.unsafe(`PREPARE explain_me AS ${c.text}`);
       const rows = await tx.unsafe(
@@ -164,25 +170,44 @@ const scanKinds = (plan: string) =>
       ].map((m) => `${m[1]} ${m[2]}`)
     ),
   ]
-    .filter((s) => !/fs_version_roots|fs_versions|__bg_|^CTE Scan/u.test(s))
+    .filter((s) => !/fs_version_roots|fs_versions|^CTE Scan/u.test(s))
     .sort()
     .join("; ");
 
+// The plan's nodes and conditions, without what one execution measured.
+const shape = (plan: string) =>
+  plan
+    .split("\n")
+    .filter(
+      (l) =>
+        !/^(Planning|Execution)|^\s*(Rows Removed|Heap Fetches|Heap Blocks|Buffers|Batches|Memory|Sort Method|Worker)/u.test(
+          l
+        )
+    )
+    .map((l) =>
+      l
+        .replace(/\s*\(actual[^)]*\)/gu, "")
+        .replace(/\s*\(never executed\)/gu, "")
+    )
+    .join("\n");
+
 console.log(`stats=${STATS} files=${FILES}\n`);
 console.log(
-  "| op | cold ms | warm ms | same scans | cold-only scans |\n|---|---|---|---|---|"
+  "| op | cold ms | warm ms | same text | same plan | same scans | cold-only scans |\n|---|---|---|---|---|---|---|"
 );
 for (const [name, op] of OPS) {
   const results: { ms: number; plan: string }[] = [];
+  const texts: string[] = [];
   for (const warm of [false, true]) {
     const fs = new PgFileSystem({ db: capturing, workspaceId: "ws" });
     if (warm) await fs.stat("/docs");
     captured = [];
     await op(fs, warm ? 1 : 0);
-    // The statement that does the work: the last one sent (cold: the rewritten one).
+    // The statement that does the work: the last one sent.
     const main = captured
       .filter((c) => !/^\s*SELECT\s+set_config/iu.test(c.text))
       .at(-1)!;
+    texts.push(main.text);
     // Run each twice; keep the second (warm buffers).
     await explain(main);
     results.push(await explain(main));
@@ -197,7 +222,7 @@ for (const [name, op] of OPS) {
     .split("; ")
     .filter((s) => s && !ws.split("; ").includes(s));
   console.log(
-    `| ${name} | ${cold.ms.toFixed(2)} | ${warm.ms.toFixed(2)} | ${cs === ws ? "yes" : "no"} | ${coldOnly.join("; ")} |`
+    `| ${name} | ${cold.ms.toFixed(2)} | ${warm.ms.toFixed(2)} | ${texts[0] === texts[1] ? "yes" : "no"} | ${shape(cold.plan) === shape(warm.plan) ? "yes" : "no"} | ${cs === ws ? "yes" : "no"} | ${coldOnly.join("; ")} |`
   );
   if (SHOW) console.log(`--- cold\n${cold.plan}\n--- warm\n${warm.plan}\n`);
 }
