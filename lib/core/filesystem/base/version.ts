@@ -711,12 +711,20 @@ export class FsVersionBase extends FsStateBase {
       return;
     }
     const sorted = [...new Set(versionIds)].sort((a, b) => a - b);
-    for (const id of sorted) {
+    if (sorted.length === 1) {
       await tx.query(`SELECT pg_advisory_xact_lock(hashtext($1), $2::int)`, [
         this.workspaceId,
-        id,
+        sorted[0]!,
       ]);
+      return;
     }
+    // One statement whatever the count: the aggregate takes the locks row by
+    // row, in the sorted subquery's order.
+    await tx.query(
+      `SELECT count(pg_advisory_xact_lock(hashtext($1), s.id))
+       FROM (SELECT unnest($2::int[]) AS id ORDER BY 1) s`,
+      [this.workspaceId, sorted]
+    );
   }
 
   /**

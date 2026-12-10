@@ -482,6 +482,20 @@ await R(
 );
 await R("sweepHistory", (fs) => fs.sweepHistory(), freshFork, true);
 await R(
+  "sweepHistory (4 more versions, 2 deleted)",
+  (fs) => fs.sweepHistory(),
+  async (p) => {
+    for (let i = 0; i < 4; i++) {
+      const l = await freshFork(p);
+      if (i % 2 === 0) {
+        await p.deleteVersion(l as string);
+      }
+    }
+    return freshFork(p);
+  },
+  true
+);
+await R(
   "collectOrphanBlobs (1 orphan)",
   (fs) => fs.collectOrphanBlobs({ minAgeMs: 0 }),
   async (p) => {
