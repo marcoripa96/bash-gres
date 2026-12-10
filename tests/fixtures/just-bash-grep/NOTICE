@@ -12,3 +12,10 @@ Each entry is a command, its files, and the stdout, stderr and exit status
 real bash and GNU grep printed for it. just-bash is licensed under the
 Apache License, Version 2.0; a copy is in LICENSE beside this file.
 tests/grep-just-bash-fixtures.test.ts replays them.
+
+unit.json holds the cases of just-bash's grep unit tests
+(packages/just-bash/src/commands/grep/*.test.ts at the same commit): each
+test's sessions (files, cwd) and steps (commands), with the output real GNU
+grep 3.11 printed for each step instead of upstream's expectations.
+scripts/record-just-bash-grep.ts extracts and records them (Docker);
+tests/grep-just-bash-unit.test.ts replays them.
