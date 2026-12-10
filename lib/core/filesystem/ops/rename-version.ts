@@ -153,17 +153,21 @@ export async function moveLabel<TFs>(
     throw mapVersionLabelUniqueViolation(error, newLabel);
   }
   switch (row.action) {
-    case "gone":
+    case "gone": {
       throw ctx.forgetVersionError();
-    case "taken":
+    }
+    case "taken": {
       throw new Error(
         `renameVersion: label '${newLabel}' is already used by another version. Pass { swap: true } to displace it.`
       );
-    case "swap":
+    }
+    case "swap": {
       return row.displaced_label === null
         ? { label: newLabel }
         : { label: newLabel, displacedLabel: row.displaced_label };
-    default:
+    }
+    default: {
       return { label: newLabel };
+    }
   }
 }

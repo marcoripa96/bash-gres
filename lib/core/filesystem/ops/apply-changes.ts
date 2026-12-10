@@ -629,22 +629,27 @@ export function applyError<TFs>(
 ): Error | null {
   const op = plan.opName;
   switch (res.status) {
-    case "gone":
+    case "gone": {
       return ctx.forgetVersionError();
-    case "nosource":
+    }
+    case "nosource": {
       return new Error(
         `Version '${plan.source}' does not exist in workspace '${ctx.workspaceId}'.`
       );
-    case "frozen":
+    }
+    case "frozen": {
       return new FsError("EPERM", "merge: destination version is frozen", "/");
-    case "scope":
+    }
+    case "scope": {
       return new FsError(
         "ENOTDIR",
         "merge: pathScope is not a visible directory in destination",
         ctx.toUserPath(scopeInternal)
       );
-    case "limit":
+    }
+    case "limit": {
       return nodeLimitError(ctx.maxFiles);
+    }
     case "parent": {
       const issue = res.issue!;
       const p = issue.internalPath;
@@ -665,9 +670,11 @@ export function applyError<TFs>(
     case "ok":
     case "hold":
     case "conflicts":
-    case "uptodate":
+    case "uptodate": {
       return null;
-    default:
+    }
+    default: {
       return new Error(`${op}: unexpected status '${res.status}'`);
+    }
   }
 }
