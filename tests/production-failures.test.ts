@@ -448,7 +448,7 @@ describe("production failure modes", () => {
 
       const tooBig = "x".repeat(TWELVE_MB + 1);
       await expect(fs.writeFile("/oversized.txt", tooBig)).rejects.toThrow(
-        /too large/i
+        /too large/iu
       );
 
       // Verify nothing was persisted under the file's parent.
@@ -469,7 +469,7 @@ describe("production failure modes", () => {
 
       // 9 bytes pushes us 1 byte over the limit.
       await expect(fs.appendFile("/grow.txt", "123456789")).rejects.toThrow(
-        /too large/i
+        /too large/iu
       );
 
       const stat = await fs.stat("/grow.txt");

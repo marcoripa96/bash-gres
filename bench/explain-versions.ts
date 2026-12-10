@@ -105,7 +105,7 @@ async function changed(fs: PgFileSystem, n: number): Promise<PgFileSystem> {
 type Op = [string, (tip: PgFileSystem) => Promise<() => Promise<unknown>>];
 
 const ONLY = process.env["BENCH_OPS"]
-  ? new RegExp(process.env["BENCH_OPS"])
+  ? new RegExp(process.env["BENCH_OPS"], "u")
   : null;
 const OPS: Op[] = [
   ["fork", async (tip) => () => tip.fork(label("f"))],

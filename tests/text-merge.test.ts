@@ -39,7 +39,7 @@ describe("createUnifiedDiff", () => {
     const before = lines(...Array.from({ length: 20 }, (_, i) => `l${i + 1}`));
     const after = before.replace("l2\n", "L2\n").replace("l19\n", "L19\n");
     const patch = createUnifiedDiff(before, after, { path: "/f", context: 1 });
-    expect(patch.match(/^@@/gm)).toHaveLength(2);
+    expect(patch.match(/^@@/gmu)).toHaveLength(2);
     expect(patch).toContain("@@ -1,3 +1,3 @@\n l1\n-l2\n+L2\n l3\n");
     expect(patch).toContain("@@ -18,3 +18,3 @@\n l18\n-l19\n+L19\n l20\n");
   });

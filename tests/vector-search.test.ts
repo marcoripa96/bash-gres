@@ -25,9 +25,9 @@ const WS = "vector-search-workspace";
 function vocabEmbed(text: string): number[] {
   const t = text.toLowerCase();
   return [
-    /ship|deliver/.test(t) ? 1 : 0.05,
-    /return|refund/.test(t) ? 1 : 0.05,
-    /widget/.test(t) ? 1 : 0.05,
+    /ship|deliver/u.test(t) ? 1 : 0.05,
+    /return|refund/u.test(t) ? 1 : 0.05,
+    /widget/u.test(t) ? 1 : 0.05,
   ];
 }
 
@@ -337,10 +337,10 @@ describe.each(TEST_ADAPTERS)(
     it("guards: embedder required, dimensions validated, setup stories on missing schema", async () => {
       const none = new PgFileSystem({ db: client, workspaceId: WS });
       await expect(none.hybridSearch("x")).rejects.toThrow(
-        /embedding provider/
+        /embedding provider/u
       );
       await expect(none.semanticSearch("x")).rejects.toThrow(
-        /embedding provider/
+        /embedding provider/u
       );
 
       const wrongDims = new PgFileSystem({
@@ -350,7 +350,7 @@ describe.each(TEST_ADAPTERS)(
         embeddingDimensions: 3,
       });
       await expect(wrongDims.hybridSearch("x")).rejects.toThrow(
-        /dimension mismatch/i
+        /dimension mismatch/iu
       );
 
       await fs.writeFile("/a.md", "## A\n\npricing info");
@@ -360,10 +360,10 @@ describe.each(TEST_ADAPTERS)(
         embed: async (texts) => texts.map(vocabEmbed),
       });
       await expect(noVector.hybridSearch("pricing")).rejects.toThrow(
-        /enableVectorSearch/
+        /enableVectorSearch/u
       );
       await expect(noVector.semanticSearch("pricing")).rejects.toThrow(
-        /enableVectorSearch/
+        /enableVectorSearch/u
       );
 
       const noFts = new PgFileSystem({
@@ -372,7 +372,7 @@ describe.each(TEST_ADAPTERS)(
         embed: async (texts) => texts.map(vocabEmbed),
       });
       await expect(noFts.hybridSearch("pricing")).rejects.toThrow(
-        /enableFullTextSearch/
+        /enableFullTextSearch/u
       );
     });
   }

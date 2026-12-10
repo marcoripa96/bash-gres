@@ -178,7 +178,7 @@ describe.each(TEST_ADAPTERS)("readFiles [%s]", (_name, factory) => {
       "/nope"
     );
     await expect(fs.readFiles(["/bad\0path", "/nope"])).rejects.toThrow(
-      /null bytes/
+      /null bytes/u
     );
   });
 

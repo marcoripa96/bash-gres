@@ -48,9 +48,9 @@ const PRICING = [
 function vocabEmbed(text: string): number[] {
   const t = text.toLowerCase();
   return [
-    /ship|deliver/.test(t) ? 1 : 0.05,
-    /price|cost|euro/.test(t) ? 1 : 0.05,
-    /widget/.test(t) ? 1 : 0.05,
+    /ship|deliver/u.test(t) ? 1 : 0.05,
+    /price|cost|euro/u.test(t) ? 1 : 0.05,
+    /widget/u.test(t) ? 1 : 0.05,
   ];
 }
 
@@ -70,7 +70,7 @@ function missingChunkTableClient(real: SqlClient): SqlClient {
 }
 
 /** One output line: path:start-end  [rank]  preview */
-const HIT_LINE = /^(\/[^:]+):(\d+)-(\d+) {2}\[\d+\.\d{4}\] {2}(.*)$/;
+const HIT_LINE = /^(\/[^:]+):(\d+)-(\d+) {2}\[\d+\.\d{4}\] {2}(.*)$/u;
 
 describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
   let client: SqlClient;

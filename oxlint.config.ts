@@ -51,6 +51,19 @@ export default defineConfig({
   },
   overrides: [
     {
+      // Regexes whose result the `u` flag would change: glob and exclude
+      // patterns compiled to `[^/]` and `.` (one code unit today, one code
+      // point with `u`, so `?` would match an astral character), and the
+      // read-only SQL check, where `iu` folds U+017F and U+212A into s and k.
+      // Literals elsewhere got `u` where the result is the same.
+      files: [
+        "lib/core/exclude.ts",
+        "lib/core/filesystem/internals/glob.ts",
+        "lib/core/readonly.ts",
+      ],
+      rules: { "require-unicode-regexp": "off" },
+    },
+    {
       // Structural interfaces that driver objects (pg Pool, postgres.js
       // Sql, Drizzle db) and users' SqlClient implementations must match.
       // Method signatures are bivariant in their parameters; property

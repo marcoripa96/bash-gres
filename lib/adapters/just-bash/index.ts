@@ -103,7 +103,7 @@ function parseArgs(args: string[]): ParsedArgs | { error: string } {
     const arg = args[i]!;
     if (!flagsDone && arg === "--") {
       flagsDone = true;
-    } else if (!flagsDone && (arg === "-k" || /^-k\d/.test(arg))) {
+    } else if (!flagsDone && (arg === "-k" || /^-k\d/u.test(arg))) {
       const raw = arg === "-k" ? args[++i] : arg.slice(2);
       const n = Number(raw);
       if (!raw || !Number.isInteger(n) || n < 1) {

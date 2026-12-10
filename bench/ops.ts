@@ -432,7 +432,7 @@ const OPS: Op[] = [
 ].filter(
   (op) =>
     !process.env["BENCH_OPS"] ||
-    new RegExp(process.env["BENCH_OPS"]).test(op.name)
+    new RegExp(process.env["BENCH_OPS"], "u").test(op.name)
 );
 
 function median(xs: number[]): number {

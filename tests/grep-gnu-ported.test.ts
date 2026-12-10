@@ -132,7 +132,7 @@ const sq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
       "yesno",
       { "yesno.txt": yn },
       `grep -F -n -b ${o.replaceAll(",", " ")} yes yesno.txt`.replaceAll(
-        /  +/g,
+        /  +/gu,
         " "
       )
     );
@@ -226,7 +226,7 @@ for (const input of ["\n", "abcd\n"]) {
         add(
           "empty-line",
           { in: "abc\n" },
-          `grep ${opt} -e ${sq(pat)} in`.replaceAll(/  +/g, " ")
+          `grep ${opt} -e ${sq(pat)} in`.replaceAll(/  +/gu, " ")
         );
       }
     }
@@ -323,7 +323,7 @@ function hasGnuGrep(): boolean {
   const r = spawnSync("grep", ["--version"], {
     env: { PATH: "/usr/bin:/bin" },
   });
-  return r.status === 0 && /GNU grep/.test(r.stdout.toString());
+  return r.status === 0 && /GNU grep/u.test(r.stdout.toString());
 }
 
 interface Run {

@@ -202,7 +202,7 @@ describe.each(TEST_ADAPTERS)(
         const { chat } = await diverged();
         await expect(
           chat.merge("main", { resolve: () => bad as never })
-        ).rejects.toThrow(/must return \{ content: string \| Uint8Array \}/);
+        ).rejects.toThrow(/must return \{ content: string \| Uint8Array \}/u);
         expect(await chat.readFile("/doc.md")).toBe("# Chat title\n\nbody\n");
         await resetWorkspace(client, WS);
       }
@@ -323,7 +323,7 @@ describe.each(TEST_ADAPTERS)(
       await root.mkdir("/artifacts/a2", { versioned: true });
       const other = await root.versioned("/artifacts/a2", { versionId: v1 });
       await expect(other.readFile("/app.jsx")).rejects.toThrow(
-        /does not exist in version root/
+        /does not exist in version root/u
       );
     });
   }

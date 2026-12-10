@@ -322,9 +322,9 @@ describe.each(TEST_ADAPTERS)("collectOrphanBlobs [%s]", (_name, factory) => {
     });
     await expect(
       fs.transaction((tx) => tx.collectOrphanBlobs({ minAgeMs: 0 }))
-    ).rejects.toThrow(/cannot run inside a transaction/);
+    ).rejects.toThrow(/cannot run inside a transaction/u);
     await expect(fs.collectOrphanBlobs({ minAgeMs: -1 })).rejects.toThrow(
-      /minAgeMs/
+      /minAgeMs/u
     );
     expect(await blobHashes()).toHaveLength(2);
   });
@@ -355,7 +355,7 @@ describe("collectOrphanBlobs in a caller's transaction", () => {
         workspaceId: WS,
       });
       await expect(inTx.collectOrphanBlobs({ minAgeMs: 0 })).rejects.toThrow(
-        /cannot run inside a transaction/
+        /cannot run inside a transaction/u
       );
     });
     // Outside the transaction the same client works.

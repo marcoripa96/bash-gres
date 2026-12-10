@@ -95,7 +95,9 @@ async function measure(
 }
 const none: Setup = async () => {};
 console.log("| op | cold handle | warm handle |\n|---|---|---|");
-const only = process.env["RT_ONLY"] ? new RegExp(process.env["RT_ONLY"]) : null;
+const only = process.env["RT_ONLY"]
+  ? new RegExp(process.env["RT_ONLY"], "u")
+  : null;
 const R = async (
   n: string,
   op: (fs: PgFileSystem) => Promise<unknown>,

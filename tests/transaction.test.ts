@@ -75,7 +75,7 @@ describe.each(TEST_ADAPTERS)(
             await tx.writeFile("/keep.txt", "should not overwrite");
             throw new Error("boom");
           })
-        ).rejects.toThrow(/boom/);
+        ).rejects.toThrow(/boom/u);
 
         expect(await fs.exists("/throwaway.txt")).toBe(false);
         expect(await fs.readFile("/keep.txt")).toBe("keep");
@@ -95,7 +95,7 @@ describe.each(TEST_ADAPTERS)(
             await tx.writeFile("/dir/inner.txt", "v");
             throw new Error("rollback");
           })
-        ).rejects.toThrow(/rollback/);
+        ).rejects.toThrow(/rollback/u);
 
         expect(await fs.exists("/dir")).toBe(false);
         expect(await fs.exists("/dir/inner.txt")).toBe(false);
@@ -115,7 +115,7 @@ describe.each(TEST_ADAPTERS)(
             });
             throw new Error("rollback both");
           })
-        ).rejects.toThrow(/rollback both/);
+        ).rejects.toThrow(/rollback both/u);
 
         expect(await fs.exists("/outer.txt")).toBe(false);
         expect(await fs.exists("/inner.txt")).toBe(false);

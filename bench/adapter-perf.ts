@@ -134,7 +134,7 @@ async function resetWorkspace(client: SqlClient, ws: string) {
 }
 
 async function runWorkload(handle: AdapterHandle): Promise<Sample[]> {
-  const ws = `bench-adapter-${handle.name.replaceAll(/[^a-z0-9]/gi, "-")}`;
+  const ws = `bench-adapter-${handle.name.replaceAll(/[^a-z0-9]/giu, "-")}`;
   await resetWorkspace(handle.client, ws);
 
   const fs = new PgFileSystem({

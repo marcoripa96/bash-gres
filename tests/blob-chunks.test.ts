@@ -154,10 +154,10 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
       await fs.readFileChunks("/content/about.md")
     );
     await expect(fs.readFileChunks("/content")).rejects.toThrow(
-      /EISDIR|directory/
+      /EISDIR|directory/u
     );
     await expect(fs.readFileChunks("/nope.md")).rejects.toThrow(
-      /ENOENT|no such/
+      /ENOENT|no such/u
     );
   });
 
@@ -185,10 +185,10 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
       db: missingChunkTableClient(client),
       workspaceId: WS,
     });
-    await expect(old.readFileChunks("/nope.md")).rejects.toThrow(/ENOENT/);
-    await expect(old.readFileChunks("/content")).rejects.toThrow(/EISDIR/);
+    await expect(old.readFileChunks("/nope.md")).rejects.toThrow(/ENOENT/u);
+    await expect(old.readFileChunks("/content")).rejects.toThrow(/EISDIR/u);
     await expect(old.readFileChunks("/content/about.md")).rejects.toThrow(
-      /fs_blob_chunks table does not exist.*re-run setup\(\)/
+      /fs_blob_chunks table does not exist.*re-run setup\(\)/u
     );
   });
 
@@ -301,7 +301,7 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
 
     it("requires the chunking option and write permission", async () => {
       const plain = new PgFileSystem({ db: client, workspaceId: WS });
-      await expect(plain.backfillChunks()).rejects.toThrow(/chunking/);
+      await expect(plain.backfillChunks()).rejects.toThrow(/chunking/u);
 
       const readonly = new PgFileSystem({
         db: client,
@@ -310,7 +310,7 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
         permissions: { read: true, write: false },
       });
       await expect(readonly.backfillChunks()).rejects.toThrow(
-        /EPERM|read-only/
+        /EPERM|read-only/u
       );
     });
   });

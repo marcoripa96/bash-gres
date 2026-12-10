@@ -266,7 +266,7 @@ function parseBase(base: WriteBase | undefined): ParsedBase {
   }
   if (base !== undefined && typeof base === "object") {
     if ("hash" in base && typeof base.hash === "string") {
-      if (!/^[0-9a-fA-F]{64}$/.test(base.hash)) {
+      if (!/^[0-9a-fA-F]{64}$/u.test(base.hash)) {
         throw new Error(
           `${OP}: base.hash must be a hex sha256 (64 hex digits)`
         );

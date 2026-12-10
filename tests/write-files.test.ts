@@ -219,14 +219,14 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
         { path: "/d/c", content: "c" },
         { path: "/d/e", content: "e" },
       ])
-    ).rejects.toThrow(/Node limit reached/);
+    ).rejects.toThrow(/Node limit reached/u);
     expect(await fs.exists("/d")).toBe(false);
     // Root + /one + /d + 2 files = 5.
     await fs.writeFiles([
       { path: "/d/a", content: "a" },
       { path: "/d/b", content: "b" },
     ]);
-    await expect(fs.writeFile("/more", "m")).rejects.toThrow(/Node limit/);
+    await expect(fs.writeFile("/more", "m")).rejects.toThrow(/Node limit/u);
   });
 
   it("enforces the workspace byte quota, counting shared content once", async () => {
@@ -362,10 +362,10 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
         { path: "/a", content: "ok" },
         { path: "/b", content: "too big" },
       ])
-    ).rejects.toThrow(/File too large/);
+    ).rejects.toThrow(/File too large/u);
     await expect(
       fs.writeFiles([{ path: "/a/b/c/d", content: "x" }])
-    ).rejects.toThrow(/Path too deep/);
+    ).rejects.toThrow(/Path too deep/u);
     expect(await fs.exists("/a")).toBe(false);
   });
 

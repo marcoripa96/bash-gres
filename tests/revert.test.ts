@@ -237,7 +237,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
       version: "main",
     });
     await main.init();
-    await expect(main.revert("")).rejects.toThrow(/non-empty/);
+    await expect(main.revert("")).rejects.toThrow(/non-empty/u);
   });
 
   it("rejects reverting to current label", async () => {
@@ -247,7 +247,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
       version: "main",
     });
     await main.init();
-    await expect(main.revert("main")).rejects.toThrow(/differ from current/);
+    await expect(main.revert("main")).rejects.toThrow(/differ from current/u);
   });
 
   it("rejects unknown target label", async () => {
@@ -257,7 +257,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.revert [%s]", (_name, factory) => {
       version: "main",
     });
     await main.init();
-    await expect(main.revert("nope")).rejects.toThrow(/does not exist/);
+    await expect(main.revert("nope")).rejects.toThrow(/does not exist/u);
   });
 
   // -- Read-only -----------------------------------------------------------

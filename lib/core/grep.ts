@@ -102,7 +102,7 @@ class Params {
 }
 
 function escapeLike(text: string): string {
-  return text.replaceAll(/[\\%_]/g, (c) => `\\${c}`);
+  return text.replaceAll(/[\\%_]/gu, (c) => `\\${c}`);
 }
 
 /** The pattern as one ARE, newline-sensitive. */
@@ -113,7 +113,7 @@ function areSource(pattern: CompiledGrepPattern): string {
   // A literal: every ASCII punctuation char escaped, which ARE reads as itself.
   return (
     GREP_ARE_PREFIX +
-    pattern.text.replaceAll(/[!-/:-@[-`{-~]/g, (c) => `\\${c}`)
+    pattern.text.replaceAll(/[!-/:-@[-`{-~]/gu, (c) => `\\${c}`)
   );
 }
 

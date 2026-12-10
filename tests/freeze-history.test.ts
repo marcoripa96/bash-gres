@@ -271,7 +271,7 @@ describe.each(TEST_ADAPTERS)(
         const chat = await main.fork("chat");
         await expect(
           chat.promoteTo("main", { materialize: true })
-        ).rejects.toThrow(/retain/);
+        ).rejects.toThrow(/retain/u);
       });
 
       it("freezes on promote under discard retention too", async () => {

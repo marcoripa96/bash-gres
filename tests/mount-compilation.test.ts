@@ -340,8 +340,8 @@ describe.each(TEST_ADAPTERS)("mount SQL [%s]", (_name, factory) => {
         );
         return r.rows.map((row) => row["QUERY PLAN"]).join("\n");
       });
-      expect(plan).toMatch(/hashed SubPlan/);
-      expect(plan).not.toMatch(/[=] ANY/);
+      expect(plan).toMatch(/hashed SubPlan/u);
+      expect(plan).not.toMatch(/[=] ANY/u);
     }
   });
 
@@ -390,7 +390,7 @@ describe.each(TEST_ADAPTERS)("mount SQL [%s]", (_name, factory) => {
     ]);
     expect(await view.readFile("/clients/c4045/notes.md")).toBe("c4045\n");
     await expect(view.readFile("/clients/c4046/notes.md")).rejects.toThrow(
-      /ENOENT/
+      /ENOENT/u
     );
     await expect(view.writeFile("/clients/c1/x.md", "x")).rejects.toThrow();
     expect(await view.exists("/private")).toBe(false);

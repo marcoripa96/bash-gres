@@ -120,7 +120,7 @@ describe.each(TEST_ADAPTERS)("trace [%s]", (_name, factory) => {
   });
 
   it("reports errors on both the op and the failing call", async () => {
-    await expect(fs.readFile("/missing.txt")).rejects.toThrow(/ENOENT/);
+    await expect(fs.readFile("/missing.txt")).rejects.toThrow(/ENOENT/u);
     const [op] = ops(events);
     expect(op!.name).toBe("readFile");
     expect(op!.error).toBeDefined();

@@ -506,7 +506,7 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       });
       await fs.init();
       await expect(fs.listHistory({ cursor: "not-a-cursor" })).rejects.toThrow(
-        /invalid cursor/
+        /invalid cursor/u
       );
     });
   });
@@ -685,7 +685,7 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
         version: "v0",
       });
       await fs.init();
-      await expect(fs.versionDiff(999_999)).rejects.toThrow(/not found/);
+      await expect(fs.versionDiff(999_999)).rejects.toThrow(/not found/u);
     });
 
     describe("includeContent", () => {
@@ -908,7 +908,7 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       const v2 = await v1.fork("v2");
       await v2.fork("v3");
 
-      await expect(v1.deleteVersion("v2")).rejects.toThrow(/descendants/);
+      await expect(v1.deleteVersion("v2")).rejects.toThrow(/descendants/u);
     });
   });
 
@@ -1405,7 +1405,7 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
           // Detach committed nothing yet; throw to roll back.
           throw new Error("boom");
         })
-      ).rejects.toThrow(/boom/);
+      ).rejects.toThrow(/boom/u);
 
       // Graph fully restored.
       expect(await getParentId(WS, "v2")).toBe(parentBefore);

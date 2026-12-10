@@ -240,7 +240,7 @@ describe.each(TEST_ADAPTERS)("workspace usage [%s]", (_name, factory) => {
     }
 
     await expect(limited.writeFile(`/over.txt`, "y")).rejects.toThrow(
-      /Node limit reached/
+      /Node limit reached/u
     );
     await expect(limited.exists(`/over.txt`)).resolves.toBe(false);
 
@@ -286,7 +286,7 @@ describe.each(TEST_ADAPTERS)("workspace usage [%s]", (_name, factory) => {
 
     // One past the limit should still be refused.
     await expect(limited.writeFile(`/over.txt`, "y")).rejects.toThrow(
-      /Node limit reached/
+      /Node limit reached/u
     );
     await expect(limited.exists(`/over.txt`)).resolves.toBe(false);
   });
@@ -298,6 +298,6 @@ describe.each(TEST_ADAPTERS)("workspace usage [%s]", (_name, factory) => {
       version: "missing",
     });
 
-    await expect(missing.getUsage()).rejects.toThrow(/does not exist/);
+    await expect(missing.getUsage()).rejects.toThrow(/does not exist/u);
   });
 });

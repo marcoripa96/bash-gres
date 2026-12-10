@@ -166,7 +166,7 @@ describe.each(TEST_ADAPTERS)(
 
         expect(sqls.length).toBeGreaterThan(0);
         expect(
-          sqls.filter((s) => /SET TRANSACTION READ ONLY/i.test(s))
+          sqls.filter((s) => /SET TRANSACTION READ ONLY/iu.test(s))
         ).toEqual([]);
       });
 

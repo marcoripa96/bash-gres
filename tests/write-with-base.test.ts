@@ -203,13 +203,13 @@ describe.each(TEST_ADAPTERS)("writeFileWithBase [%s]", (_name, factory) => {
       await fs.writeFile("/doc.md", "ab");
       await expect(
         fs.writeFileWithBase("/doc.md", "too long", { base: { content: "ab" } })
-      ).rejects.toThrow(/File too large/);
+      ).rejects.toThrow(/File too large/u);
       await expect(
         fs.writeFileWithBase("/doc.md", "x", {
           base: { content: "zz" },
           resolve: () => ({ content: "too long" }),
         })
-      ).rejects.toThrow(/File too large/);
+      ).rejects.toThrow(/File too large/u);
       expect(await fs.readFile("/doc.md")).toBe("ab");
     });
   });
@@ -301,7 +301,7 @@ describe.each(TEST_ADAPTERS)("writeFileWithBase [%s]", (_name, factory) => {
           resolve: () => ({ text: "x" }),
         })
       ).rejects.toThrow(
-        /writeFileWithBase: resolver for '\/doc.md' must return/
+        /writeFileWithBase: resolver for '\/doc.md' must return/u
       );
       expect(await fs.readFile("/doc.md")).toBe("ours");
     });
@@ -601,7 +601,7 @@ describe.each(TEST_ADAPTERS)("writeFileWithBase [%s]", (_name, factory) => {
       ]) {
         await expect(call()).rejects.toMatchObject({
           code: "EPERM",
-          message: expect.stringMatching(/version is frozen/),
+          message: expect.stringMatching(/version is frozen/u),
         });
       }
       expect(await main.readFile("/doc.md")).toBe("v1");

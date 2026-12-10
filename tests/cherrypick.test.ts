@@ -250,7 +250,7 @@ describe.each(TEST_ADAPTERS)(
       });
       await main.init();
       await main.fork("exp");
-      await expect(main.cherryPick("exp", [])).rejects.toThrow(/non-empty/);
+      await expect(main.cherryPick("exp", [])).rejects.toThrow(/non-empty/u);
     });
 
     it("rejects empty source label", async () => {
@@ -260,7 +260,7 @@ describe.each(TEST_ADAPTERS)(
         version: "main",
       });
       await main.init();
-      await expect(main.cherryPick("", ["/x"])).rejects.toThrow(/non-empty/);
+      await expect(main.cherryPick("", ["/x"])).rejects.toThrow(/non-empty/u);
     });
 
     it("rejects cherry-picking from current label", async () => {
@@ -271,7 +271,7 @@ describe.each(TEST_ADAPTERS)(
       });
       await main.init();
       await expect(main.cherryPick("main", ["/x"])).rejects.toThrow(
-        /differ from current/
+        /differ from current/u
       );
     });
 
@@ -283,7 +283,7 @@ describe.each(TEST_ADAPTERS)(
       });
       await main.init();
       await expect(main.cherryPick("nope", ["/x"])).rejects.toThrow(
-        /does not exist/
+        /does not exist/u
       );
     });
 

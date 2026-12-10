@@ -144,7 +144,7 @@ function hasGnuGrep(): boolean {
   const r = spawnSync("grep", ["--version"], {
     env: { PATH: "/usr/bin:/bin" },
   });
-  return r.status === 0 && /GNU grep/.test(r.stdout.toString());
+  return r.status === 0 && /GNU grep/u.test(r.stdout.toString());
 }
 
 interface Run {
@@ -315,7 +315,7 @@ describe("grep command", () => {
         expect(normalize(r.stdout, r.stderr, r.exitCode).lines).toEqual(
           normalize(p.stdout, p.stderr, p.exitCode).lines
         );
-        expect(r.stdout).toMatch(/^\/?pg\/repo\//m);
+        expect(r.stdout).toMatch(/^\/?pg\/repo\//mu);
       }
       expect(spy.mock.calls.map((c) => c[1]?.path)).toEqual([
         ["/repo/src"],

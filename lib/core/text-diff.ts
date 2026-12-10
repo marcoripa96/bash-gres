@@ -256,7 +256,7 @@ export function createUnifiedDiff(
   const a = splitLines(before ?? "");
   const b = splitLines(after ?? "");
   const ops = editScript(a, b);
-  const rel = opts.path.replace(/^\/+/, "");
+  const rel = opts.path.replace(/^\/+/u, "");
   const header =
     `--- ${before === null ? "/dev/null" : `a/${rel}`}\n` +
     `+++ ${after === null ? "/dev/null" : `b/${rel}`}\n`;

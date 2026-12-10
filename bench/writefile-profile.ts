@@ -32,7 +32,7 @@ function instrument(inner: SqlClient, samples: Sample[]): SqlClient {
       const r = await inner.query<T>(text, params);
       const ms = Number(hrtime.bigint() - t0) / 1_000_000;
       samples.push({
-        text: text.replaceAll(/\s+/g, " ").trim().slice(0, 80),
+        text: text.replaceAll(/\s+/gu, " ").trim().slice(0, 80),
         ms,
       });
       return r;

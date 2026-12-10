@@ -154,7 +154,7 @@ function matchingClose(source: string, open: number): number {
     while (i < source.length && source[i] !== "]") {
       if (source[i] === "\\") {
         i++;
-      } else if (source[i] === "[" && /[:=.]/.test(source[i + 1] ?? "")) {
+      } else if (source[i] === "[" && /[:=.]/u.test(source[i + 1] ?? "")) {
         i = source.indexOf(`${source[i + 1]}]`, i + 2) + 1;
       }
       i++;
@@ -190,7 +190,7 @@ export class GrepPatternError extends Error {
 /** ASCII punctuation: what a backslash makes literal in ARE. A backslash
  *  before a letter or digit is an escape in ARE, and before a non-ASCII
  *  letter an error, so only these get one. */
-const ARE_PUNCT = /[!-/:-@[-`{-~]/;
+const ARE_PUNCT = /[!-/:-@[-`{-~]/u;
 
 function literalChar(c: string): string {
   return ARE_PUNCT.test(c) ? `\\${c}` : c;
@@ -248,11 +248,11 @@ function convertBracket(
       // newline-excluding lookahead in front. Negated ones never do.
       const mayHoldNewline =
         !text.startsWith("[^") &&
-        (/\[:(space|cntrl):\]/.test(text) ||
+        (/\[:(space|cntrl):\]/u.test(text) ||
           [...text].some((ch) => ch <= "\n"));
       return { text: mayHoldNewline ? `(?:(?!\\n)${text})` : text, end: i + 1 };
     }
-    if (c === "[" && /[:=.]/.test(pattern[i + 1] ?? "")) {
+    if (c === "[" && /[:=.]/u.test(pattern[i + 1] ?? "")) {
       const kind = pattern[i + 1]!;
       const close = pattern.indexOf(`${kind}]`, i + 2);
       if (close === -1) {
@@ -326,7 +326,7 @@ function convertPosix(pattern: string, extended: boolean): string {
     const closeToken = extended ? "}" : "\\}";
     const close = pattern.indexOf(closeToken, open + 1);
     const body = close === -1 ? null : pattern.slice(open + 1, close);
-    const m = body === null ? null : /^(\d*)(,(\d*))?$/.exec(body);
+    const m = body === null ? null : /^(\d*)(,(\d*))?$/u.exec(body);
     if (body === "" || (m && m[1] === "" && m[2] === undefined)) {
       throw new GrepPatternError("Invalid content of \\{\\}");
     }
@@ -391,7 +391,7 @@ function convertPosix(pattern: string, extended: boolean): string {
           quantify(bound.text);
           i = bound.end;
         }
-      } else if (/[1-9]/.test(n)) {
+      } else if (/[1-9]/u.test(n)) {
         atom(`\\${n}`);
       } else if (n === "`" || n === "'") {
         // GNU's buffer anchors; a grep subject is one line.
@@ -499,7 +499,7 @@ function convertPosix(pattern: string, extended: boolean): string {
 
 /** True when an ERE/BRE source has no operator at all: plain text. */
 function isPlainText(pattern: string, extended: boolean): boolean {
-  const special = extended ? /[\\[.*+?^${}()|]/ : /[\\[.*^$]/;
+  const special = extended ? /[\\[.*+?^${}()|]/u : /[\\[.*^$]/u;
   return !special.test(pattern);
 }
 

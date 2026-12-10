@@ -53,7 +53,7 @@ const now = performance.now.bind(performance);
 async function fakeEmbed(texts: string[]): Promise<number[][]> {
   return texts.map((text) => {
     const v = new Array<number>(dims).fill(0);
-    for (const word of text.toLowerCase().split(/\W+/)) {
+    for (const word of text.toLowerCase().split(/\W+/u)) {
       if (!word) {
         continue;
       }
@@ -95,7 +95,7 @@ async function seed(options: PgFileSystemOptions): Promise<number> {
       const full = join(dir, name);
       if (statSync(full).isDirectory()) {
         walk(full);
-      } else if (/\.(ts|md|json)$/.test(name)) {
+      } else if (/\.(ts|md|json)$/u.test(name)) {
         files.push(full);
       }
     }

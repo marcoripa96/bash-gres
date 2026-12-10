@@ -252,7 +252,7 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
       workspaceId: WS,
     });
     await expect(old.textSearch("shipping")).rejects.toThrow(
-      /fs_blob_chunks table does not exist.*setup\(\)/s
+      /fs_blob_chunks table does not exist.*setup\(\)/su
     );
   });
 
@@ -274,7 +274,7 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
     };
     const old = new PgFileSystem({ db: noFts, workspaceId: WS });
     await expect(old.textSearch("shipping")).rejects.toThrow(
-      /enableFullTextSearch/
+      /enableFullTextSearch/u
     );
   });
 

@@ -100,7 +100,7 @@ async function main() {
 
   const deletes: number[] = [];
   const collector = new PgFileSystem({
-    db: timing(a, /DELETE FROM fs_blobs/, deletes),
+    db: timing(a, /DELETE FROM fs_blobs/u, deletes),
     workspaceId: ws,
   });
   const during: number[] = [];

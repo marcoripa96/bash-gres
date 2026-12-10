@@ -334,16 +334,16 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     await fs.init();
     await fs.writeFile("/a.md", PAGE("2026-01-01"));
     await expect(fs.indexChunkEmbeddings()).rejects.toThrow(
-      /dimension mismatch/i
+      /dimension mismatch/iu
     );
 
     const short = makeFs(async () => [[1, 2, 3]]); // one vector for N texts
-    await expect(short.indexChunkEmbeddings()).rejects.toThrow(/vectors for/);
+    await expect(short.indexChunkEmbeddings()).rejects.toThrow(/vectors for/u);
   });
 
   it("guards: requires the embedder, write permission, and the cache table", async () => {
     const none = makeFs(undefined);
-    await expect(none.indexChunkEmbeddings()).rejects.toThrow(/embed/);
+    await expect(none.indexChunkEmbeddings()).rejects.toThrow(/embed/u);
 
     const readonly = new PgFileSystem({
       db: client,
@@ -352,7 +352,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
       permissions: { read: true, write: false },
     });
     await expect(readonly.indexChunkEmbeddings()).rejects.toThrow(
-      /EPERM|read-only/
+      /EPERM|read-only/u
     );
 
     const fs = makeFs(fakeEmbedder().embed);
@@ -364,7 +364,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
       embed: async (t) => t.map(() => [0, 0, 0]),
     });
     await expect(old.indexChunkEmbeddings()).rejects.toThrow(
-      /enableVectorSearch/
+      /enableVectorSearch/u
     );
   });
 });

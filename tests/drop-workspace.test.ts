@@ -37,7 +37,7 @@ const TABLES = [
   "fs_chunk_embeddings",
 ] as const;
 
-const GONE = /does not exist in workspace/;
+const GONE = /does not exist in workspace/u;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -286,7 +286,7 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
         ]);
         await dropWorkspace(tx, WS);
       })
-    ).rejects.toThrow(/scoped to another workspace/);
+    ).rejects.toThrow(/scoped to another workspace/u);
     expect(await rowCounts(client, WS)).toEqual(before);
   });
 
@@ -299,13 +299,13 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
           await tx.query(`SET TRANSACTION ISOLATION LEVEL ${level}`);
           await dropWorkspace(tx, WS);
         })
-      ).rejects.toThrow(/needs READ COMMITTED/);
+      ).rejects.toThrow(/needs READ COMMITTED/u);
     }
     expect(await rowCounts(client, WS)).toEqual(before);
   });
 
   it("rejects an empty workspace id", async () => {
-    await expect(dropWorkspace(client, "")).rejects.toThrow(/non-empty/);
+    await expect(dropWorkspace(client, "")).rejects.toThrow(/non-empty/u);
   });
 
   it("a handle open on the dropped workspace reads nothing, writes nothing, and init() recreates it empty", async () => {
@@ -624,7 +624,7 @@ describe("dropWorkspace against concurrent writers", () => {
 
       for (const e of errors) {
         const msg = messageOf(e);
-        expect(msg).not.toMatch(/deadlock/i);
+        expect(msg).not.toMatch(/deadlock/iu);
         const expected =
           GONE.test(msg) ||
           // A versioned-folder handle, once it has forgotten its version,
@@ -715,7 +715,7 @@ describe("dropWorkspace under RLS", () => {
         ]);
         await dropWorkspace(tx, WS);
       })
-    ).rejects.toThrow(/scoped to another workspace/);
+    ).rejects.toThrow(/scoped to another workspace/u);
     expect(await rowCounts(client, WS)).toEqual(before);
   });
 

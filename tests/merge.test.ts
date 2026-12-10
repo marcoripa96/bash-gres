@@ -148,9 +148,9 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
       expect(result.skipped).toEqual([]);
       expect(result.conflicts).toHaveLength(1);
       expect(result.conflicts[0]!.path).toBe("/a.txt");
-      expect(result.conflicts[0]!.base?.blobHash).toMatch(/^[0-9a-f]{64}$/);
-      expect(result.conflicts[0]!.ours?.blobHash).toMatch(/^[0-9a-f]{64}$/);
-      expect(result.conflicts[0]!.theirs?.blobHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(result.conflicts[0]!.base?.blobHash).toMatch(/^[0-9a-f]{64}$/u);
+      expect(result.conflicts[0]!.ours?.blobHash).toMatch(/^[0-9a-f]{64}$/u);
+      expect(result.conflicts[0]!.theirs?.blobHash).toMatch(/^[0-9a-f]{64}$/u);
       // Destination unchanged.
       expect(await b1.readFile("/a.txt")).toBe("Y");
     });
@@ -395,7 +395,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
 
       // /a.txt is a file, not a directory, in destination.
       await expect(main.merge("exp", { pathScope: "/a.txt" })).rejects.toThrow(
-        /pathScope/
+        /pathScope/u
       );
     });
   });
@@ -434,7 +434,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
         version: "main",
       });
       await main.init();
-      await expect(main.merge("")).rejects.toThrow(/non-empty/);
+      await expect(main.merge("")).rejects.toThrow(/non-empty/u);
     });
 
     it("rejects merging the current label into itself", async () => {
@@ -444,7 +444,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
         version: "main",
       });
       await main.init();
-      await expect(main.merge("main")).rejects.toThrow(/differ from current/);
+      await expect(main.merge("main")).rejects.toThrow(/differ from current/u);
     });
 
     it("rejects unknown source label", async () => {
@@ -454,7 +454,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
         version: "main",
       });
       await main.init();
-      await expect(main.merge("nope")).rejects.toThrow(/does not exist/);
+      await expect(main.merge("nope")).rejects.toThrow(/does not exist/u);
     });
   });
 });

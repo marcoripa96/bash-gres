@@ -98,7 +98,7 @@ describe.each(TEST_ADAPTERS)(
         const child = await fs.fork("exp");
 
         await expect(child.renameVersion("main")).rejects.toThrow(
-          /already used by another version/
+          /already used by another version/u
         );
         // No mutation happened.
         expect(child.version).toBe("exp");
@@ -125,7 +125,7 @@ describe.each(TEST_ADAPTERS)(
 
         expect(result.label).toBe("main");
         expect(result.displacedLabel).toBeDefined();
-        expect(result.displacedLabel).toMatch(/^main-prev-\d{14}-\d+$/);
+        expect(result.displacedLabel).toMatch(/^main-prev-\d{14}-\d+$/u);
         expect(child.version).toBe("main");
 
         // ID for "exp" is now the displaced label; child's original ID is now "main".
@@ -159,7 +159,7 @@ describe.each(TEST_ADAPTERS)(
             expect(tx.version).toBe("renamed");
             throw new Error("rollback");
           })
-        ).rejects.toThrow(/rollback/);
+        ).rejects.toThrow(/rollback/u);
 
         // Outer instance's label is untouched after rollback.
         expect(fs.version).toBe("main");
@@ -192,7 +192,7 @@ describe.each(TEST_ADAPTERS)(
           version: "main",
         });
         await fs.init();
-        await expect(fs.renameVersion("")).rejects.toThrow(/non-empty/);
+        await expect(fs.renameVersion("")).rejects.toThrow(/non-empty/u);
       });
     });
 
@@ -266,7 +266,7 @@ describe.each(TEST_ADAPTERS)(
         const history = (await exp.listHistory({ includeChanges: true }))
           .entries;
         expect(history[0]!.version).toBe("main");
-        expect(history[0]!.parentVersion).toMatch(/^main-prev-\d{14}-\d+$/);
+        expect(history[0]!.parentVersion).toMatch(/^main-prev-\d{14}-\d+$/u);
         expect(
           history[0]!.changes.map((entry) => `${entry.change}:${entry.path}`)
         ).toEqual(["added:/extra.txt"]);

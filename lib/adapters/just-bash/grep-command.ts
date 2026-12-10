@@ -171,7 +171,7 @@ const VALUE_OPTIONS: Record<string, (p: ParsedGrep, v: string) => boolean> = {
   ),
   // GNU strips trailing slashes from --exclude-dir.
   "exclude-dir": (p, v) => (
-    p.excludeDir.push(fnmatchRegex(v.replace(/(.)\/+$/, "$1"))),
+    p.excludeDir.push(fnmatchRegex(v.replace(/(.)\/+$/u, "$1"))),
     true
   ),
 };
@@ -241,7 +241,7 @@ function longName(given: string): string | null {
 }
 
 function setCount(raw: string, set: (n: number) => void): boolean {
-  if (!/^\d+$/.test(raw)) {
+  if (!/^\d+$/u.test(raw)) {
     return false;
   }
   set(Number(raw));
@@ -316,7 +316,7 @@ export function parseGrepArgs(args: string[]): ParsedGrep | null {
       let digits = "";
       for (let j = 1; j < arg.length; j++) {
         const c = arg[j]!;
-        if (/\d/.test(c)) {
+        if (/\d/u.test(c)) {
           digits += c;
           continue;
         }
@@ -800,7 +800,7 @@ function skippedOperand(
   operand: string,
   isDir: boolean
 ): boolean {
-  const name = operand.replace(/(.)\/+$/, "$1");
+  const name = operand.replace(/(.)\/+$/u, "$1");
   if (isDir) {
     return p.excludeDir.some((r) => suffixMatch(r, name));
   }
@@ -879,7 +879,7 @@ function fnmatchRegex(glob: string): RegExp {
       }
       let cls = "";
       for (let j = 0; j < body.length; j++) {
-        const m = /^\[:(\w+):\]/.exec(body.slice(j));
+        const m = /^\[:(\w+):\]/u.exec(body.slice(j));
         if (m) {
           cls += POSIX_CLASSES[m[1]!] ?? "";
           j += m[0].length - 1;
@@ -923,5 +923,5 @@ function bracketEnd(glob: string, start: number): number {
 }
 
 function escapeRe(c: string): string {
-  return c.replaceAll(/[.*+?^${}()|[\]\\/-]/g, (m) => `\\${m}`);
+  return c.replaceAll(/[.*+?^${}()|[\]\\/-]/gu, (m) => `\\${m}`);
 }

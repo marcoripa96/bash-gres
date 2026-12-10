@@ -9,7 +9,7 @@ export function encodeLabel(name: string): string {
     if (char === "\0") {
       throw new Error("Filenames cannot contain null bytes");
     }
-    if (/[A-Za-z0-9-]/.test(char)) {
+    if (/[A-Za-z0-9-]/u.test(char)) {
       result += char;
     } else {
       const hex = char
@@ -29,7 +29,7 @@ export function encodeLabel(name: string): string {
 }
 
 export function decodeLabel(label: string): string {
-  return label.replaceAll(/_x([0-9A-Fa-f]{2,6})_/g, (_match, hex) => {
+  return label.replaceAll(/_x([0-9A-Fa-f]{2,6})_/gu, (_match, hex) => {
     const code = Number.parseInt(hex, 16);
     if (code === 0) {
       return _match;

@@ -51,7 +51,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
       expect(diff[0]!.change).toBe("added");
       expect(diff[0]!.before).toBeNull();
       expect(diff[0]!.after?.type).toBe("file");
-      expect(diff[0]!.after?.blobHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(diff[0]!.after?.blobHash).toMatch(/^[0-9a-f]{64}$/u);
     });
 
     it("reports a removed file as before=current's entry, after=null", async () => {
@@ -234,13 +234,15 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
     it("rejects diff against an unknown version", async () => {
       const fs = new PgFileSystem({ db: client, workspaceId: WS });
       await fs.init();
-      await expect(fs.diff("does-not-exist")).rejects.toThrow(/does not exist/);
+      await expect(fs.diff("does-not-exist")).rejects.toThrow(
+        /does not exist/u
+      );
     });
 
     it("rejects an empty `other` label", async () => {
       const fs = new PgFileSystem({ db: client, workspaceId: WS });
       await fs.init();
-      await expect(fs.diff("")).rejects.toThrow(/non-empty/);
+      await expect(fs.diff("")).rejects.toThrow(/non-empty/u);
     });
   });
 
@@ -332,7 +334,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
     it("rejects an empty `other` label", async () => {
       const fs = new PgFileSystem({ db: client, workspaceId: WS });
       await fs.init();
-      await expect(fs.diffCount("")).rejects.toThrow(/non-empty/);
+      await expect(fs.diffCount("")).rejects.toThrow(/non-empty/u);
     });
   });
 

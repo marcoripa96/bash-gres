@@ -1532,7 +1532,7 @@ export function rethrowMissingChunkTable(e: unknown): never {
   if (
     e instanceof SqlError &&
     e.code === "42P01" &&
-    /fs_blob_chunks/.test(e.message)
+    /fs_blob_chunks/u.test(e.message)
   ) {
     throw new Error(
       "the fs_blob_chunks table does not exist in this database — " +

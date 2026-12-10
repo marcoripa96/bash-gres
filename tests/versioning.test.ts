@@ -54,7 +54,7 @@ describe.each(TEST_ADAPTERS)(
               workspaceId: "version-workspace",
               version: "",
             })
-        ).toThrow(/non-empty/);
+        ).toThrow(/non-empty/u);
       });
     });
 
@@ -170,7 +170,7 @@ describe.each(TEST_ADAPTERS)(
           version: "v1",
         });
         await v1.init();
-        await expect(v1.fork("v1")).rejects.toThrow(/differ from current/);
+        await expect(v1.fork("v1")).rejects.toThrow(/differ from current/u);
       });
 
       it("rejects forking to an existing version", async () => {
@@ -186,7 +186,7 @@ describe.each(TEST_ADAPTERS)(
         });
         await v1.init();
         await v2.init();
-        await expect(v1.fork("v2")).rejects.toThrow(/already exists/);
+        await expect(v1.fork("v2")).rejects.toThrow(/already exists/u);
       });
     });
 
@@ -234,7 +234,9 @@ describe.each(TEST_ADAPTERS)(
           version: "v1",
         });
         await v1.init();
-        await expect(v1.deleteVersion("v1")).rejects.toThrow(/current version/);
+        await expect(v1.deleteVersion("v1")).rejects.toThrow(
+          /current version/u
+        );
       });
     });
 

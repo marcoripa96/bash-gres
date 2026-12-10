@@ -977,7 +977,7 @@ export class PgFileSystem extends FsFusedWritesBase {
       if (
         error instanceof SqlError &&
         error.code === "42P01" &&
-        /fs_blob_chunks/.test(error.message)
+        /fs_blob_chunks/u.test(error.message)
       ) {
         return { entry: await this.resolveEntry(tx, internal), chunks: null };
       }
@@ -2046,7 +2046,7 @@ export class PgFileSystem extends FsFusedWritesBase {
         if (
           error instanceof SqlError &&
           error.code === "42P01" &&
-          /fs_chunk_embeddings/.test(error.message)
+          /fs_chunk_embeddings/u.test(error.message)
         ) {
           rethrowMissingEmbeddingTable(error);
         }
@@ -2354,7 +2354,7 @@ function rethrowMissingEmbeddingTable(e: unknown): never {
   if (
     e instanceof SqlError &&
     e.code === "42P01" &&
-    /fs_chunk_embeddings/.test(e.message)
+    /fs_chunk_embeddings/u.test(e.message)
   ) {
     throw new Error(
       "the fs_chunk_embeddings table does not exist in this database — " +

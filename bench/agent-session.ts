@@ -65,7 +65,7 @@ const COMMANDS = [
 const WORKSPACE = "bench-agent-session";
 const SEED_DIRS = ["lib", "tests", "bench", "examples"];
 const SEED_FILES = ["README.md", "CLAUDE.md", "package.json", "FOLLOWUPS.md"];
-const SEED_EXT = /\.(ts|md|json|sql|yml)$/;
+const SEED_EXT = /\.(ts|md|json|sql|yml)$/u;
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(name);
