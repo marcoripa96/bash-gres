@@ -18,8 +18,8 @@ export function pgArrayLiteral(arr: readonly unknown[]): string {
 }
 
 /** `params` with every array as `pgArrayLiteral` text (the input when none is). */
-export function arraysAsLiterals<T>(params: readonly T[]): (T | string)[] {
+export function arraysAsLiterals<T>(params: T[]): (T | string)[] {
   return params.some((p) => Array.isArray(p))
     ? params.map((p) => (Array.isArray(p) ? pgArrayLiteral(p) : p))
-    : (params as T[]);
+    : params;
 }

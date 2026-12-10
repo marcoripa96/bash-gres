@@ -13,19 +13,14 @@ export function runIoSqlClient(client: SqlClient, runIo: RunIo): SqlClient {
     transaction: <U>(fn: (tx: SqlClient) => Promise<U>) =>
       runIo(() => client.transaction((tx) => fn(runIoSqlClient(tx, runIo)))),
   };
-  const withSettings = client.queryWithSettings;
+  const withSettings = client.queryWithSettings?.bind(client);
   if (withSettings) {
     wrapped.queryWithSettings = <T = Record<string, unknown>>(
       settings: TxSettings,
       text: string,
       params?: SqlParam[]
     ): Promise<QueryResult<T>> =>
-      runIo(
-        () =>
-          withSettings.call(client, settings, text, params) as Promise<
-            QueryResult<T>
-          >
-      );
+      runIo(() => withSettings<T>(settings, text, params));
   }
   return wrapped;
 }
@@ -63,18 +58,13 @@ export function sandboxHintSqlClient(client: SqlClient): SqlClient {
     transaction: (fn) =>
       hint(client.transaction((tx) => fn(sandboxHintSqlClient(tx)))),
   };
-  const withSettings = client.queryWithSettings;
+  const withSettings = client.queryWithSettings?.bind(client);
   if (withSettings) {
     wrapped.queryWithSettings = <T = Record<string, unknown>>(
       settings: TxSettings,
       text: string,
       params?: SqlParam[]
-    ): Promise<QueryResult<T>> =>
-      hint(
-        withSettings.call(client, settings, text, params) as Promise<
-          QueryResult<T>
-        >
-      );
+    ): Promise<QueryResult<T>> => hint(withSettings<T>(settings, text, params));
   }
   return wrapped;
 }
