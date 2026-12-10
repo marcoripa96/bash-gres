@@ -145,6 +145,33 @@ describe.each(TEST_ADAPTERS)(
       expect(await fs.exists("/d2")).toBe(false);
     });
 
+    it("writeFile recreates a parent another handle removed", async () => {
+      const counter = { statements: 0, transactions: 0 };
+      const h = new PgFileSystem({
+        db: counting(client, counter),
+        workspaceId: WS,
+      });
+      await h.writeFile("/k/a/one", "1");
+      await h.writeFile("/k/a/two", "2");
+      await fs.rm("/k", { recursive: true });
+      counter.statements = 0;
+      counter.transactions = 0;
+      // The parent it wrote into is gone: the short form finds it missing,
+      // the full form creates it.
+      await h.writeFile("/k/a/three", "3");
+      expect(counter).toEqual({ statements: 2, transactions: 0 });
+      expect(await fs.readdir("/k/a")).toEqual(["three"]);
+      counter.statements = 0;
+      await h.writeFile("/k/a/four", "4");
+      expect(counter).toEqual({ statements: 1, transactions: 0 });
+      await fs.rm("/k", { recursive: true });
+      await fs.writeFile("/k", "now a file");
+      await expect(h.writeFile("/k/a/five", "5")).rejects.toMatchObject({
+        code: "ENOTDIR",
+        message: expect.stringContaining("mkdir"),
+      });
+    });
+
     it("moves a directory subtree and tombstones the source", async () => {
       await fs.mv("/d", "/moved");
       expect((await fs.walk("/moved")).map((w) => w.path)).toEqual([

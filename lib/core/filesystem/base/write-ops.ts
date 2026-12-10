@@ -1371,6 +1371,8 @@ export class FsWriteOpsBase extends FsVisibilityBase {
           if (currentCount + copied.files > this.maxFiles) {
             throw nodeLimitError(this.maxFiles);
           }
+          // The count is known: later copies can take the one-statement path.
+          this.cachedNodeCount = currentCount + copied.total;
         }
         await this.copyVisibleSubtreeEntries(tx, versionId, src, dest, true);
         return;
@@ -1393,6 +1395,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
             if (currentCount + copied.files > this.maxFiles) {
               throw nodeLimitError(this.maxFiles);
             }
+            this.cachedNodeCount = currentCount + copied.total;
           }
           await this.copyVisibleSubtreeEntries(tx, versionId, src, dest, false);
           return;

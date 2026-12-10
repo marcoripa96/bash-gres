@@ -94,6 +94,12 @@ function rowPath(ltree: string | null, fallback: string): string {
   return ltree ? ltreeToPath(ltree) : fallback;
 }
 
+interface FusedWriteFileRow extends FusedRow {
+  inserted: boolean | null;
+  bad_path: string | null;
+  quota_current: number | string | null;
+}
+
 /** What `tryFusedWriteFiles` wrote: internal paths. */
 export interface FusedWriteFilesResult {
   created: string[];
@@ -399,16 +405,27 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
   // -- writeFile --------------------------------------------------------------
 
   /**
+   * Directories this handle's one-statement writeFile saw as directories
+   * (internal paths): a write into one of them sends the statement without
+   * the ancestor lookups (less to plan). Only a hint: the statement still
+   * checks the parent, and a parent that is gone since costs one more
+   * statement, the full form.
+   */
+  private readonly knownDirs = new Set<string>();
+
+  /**
    * `writeFile` in one statement: the blob, the entry (mode 0644) and, when
    * the parent is missing, every missing directory above it, as the
    * transactional path's `mkdir -p` of the parent does. The ancestors are
-   * looked up only when the parent is not a visible directory. Under
-   * `maxWorkspaceBytes` the quota lock is taken ahead of the version row
-   * (`lockedWriteClient(.., true)`) and the quota check comes first, as in
-   * `internalWriteFile`. Throws every error that path throws for a status;
-   * With `chunking`, the chunk rows go in the same statement (`chunksCte`).
-   * `false` when the transactional path must run (a transaction facade,
-   * the node count near `maxFiles`, too many chunk rows).
+   * looked up only when the parent is not a visible directory, and are not
+   * in the statement at all when the parent is a known directory
+   * (`knownDirs`). Under `maxWorkspaceBytes` the quota lock is taken ahead
+   * of the version row (`lockedWriteClient(.., true)`) and the quota check
+   * comes first, as in `internalWriteFile`. With `chunking`, the chunk rows
+   * go in the same statement (`chunksCte`). Throws every error that path
+   * throws for a status; `false` when the transactional path must run (a
+   * transaction facade, the node count near `maxFiles`, too many chunk
+   * rows).
    */
   protected async tryFusedWriteFile(
     path: string,
@@ -439,119 +456,32 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     if (!this.tryOptimisticNodeCountIncrement()) {
       return false;
     }
-    const ws = this.workspaceId;
-    const hash = sha256(bytes);
-    const params: SqlParam[] = [
-      ws,
-      target.versionId,
-      pathToLtree(parent, ws),
-      pathToLtree(path, ws),
-      hash,
-      isText ? content : null,
-      isText ? null : content,
-      sizeBytes,
-      FILE_MODE,
-      ancestors.map((a) => pathToLtree(a, ws)),
-    ];
-    let quotaCtes = "";
-    let quotaCheck = "";
-    let quotaColumn = "NULL::bigint AS quota_current";
-    if (quota !== undefined) {
-      params.push(quota);
-      quotaCtes = `quota AS MATERIALIZED (
-           SELECT COALESCE(SUM(size_bytes), 0) AS current
-           FROM fs_blobs WHERE workspace_id = $1
-         ),
-         quota_new AS MATERIALIZED (
-           SELECT NOT EXISTS (
-             SELECT 1 FROM fs_blobs WHERE workspace_id = $1 AND hash = $5
-           ) AS v
-         ),`;
-      quotaCheck = `WHEN (SELECT v FROM quota_new)
-               AND (SELECT current FROM quota) + $8::bigint > $11::bigint
-             THEN 'quota'`;
-      quotaColumn = "(SELECT current FROM quota) AS quota_current";
-    }
-    const chunks = this.chunksCte(params, [
-      { hash, text: isText ? content : null },
-    ]);
-    if (chunks === null) {
-      this.decrementCachedNodeCount();
-      return false;
-    }
-    let row: FusedRow & {
-      inserted: boolean | null;
-      bad_path: string | null;
-      quota_current: number | string | null;
-    };
+    let row: FusedWriteFileRow;
     try {
-      row = await this.runFusedChunked(
-        target.client,
-        `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree, $4::ltree]")},
-         pt AS MATERIALIZED (
-           SELECT (SELECT node_type FROM live WHERE path = $3::ltree) AS p,
-                  (SELECT node_type FROM live WHERE path = $4::ltree) AS t
-         ),
-         ${FsFusedWritesBase.lookupCtes(
-           "$10::ltree[]",
-           "a_",
-           "(SELECT p FROM pt) IS NULL"
-         )},
-         ${FsFusedWritesBase.mkdirPCtes(
-           "$10::ltree[]",
-           "a_",
-           "(SELECT p FROM pt) IS NULL"
-         )},
-         ${quotaCtes}
-         validation AS MATERIALIZED (
-           SELECT CASE
-             ${quotaCheck}
-             WHEN p = 'directory' THEN
-               CASE WHEN t = 'directory' THEN 'eisdir' ELSE 'ok' END
-             WHEN p IS NOT NULL THEN 'enotdir'
-             WHEN cardinality($10::ltree[]) = 0 THEN 'enoent'
-             WHEN EXISTS (SELECT 1 FROM bad) THEN 'mkdir_enotdir'
-             WHEN t = 'directory' THEN 'refused'
-             ELSE 'ok'
-           END AS status
-           FROM pt
-         ),
-         ${FsFusedWritesBase.BUMP_OK},
-         ${VERSION_LOCKED_CTE},
-         blob_upsert AS (
-           INSERT INTO fs_blobs (workspace_id, hash, content, binary_data, size_bytes)
-           SELECT $1, $5, $6, $7, $8
-           FROM version_locked WHERE bumped > 0
-           ON CONFLICT (workspace_id, hash) DO NOTHING
-           RETURNING 1
-         ),
-         ${chunks}
-         dirs_written AS (
-           INSERT INTO fs_entries
-             (workspace_id, version_id, path, blob_hash, node_type,
-              symlink_target, mode, size_bytes, mtime)
-           SELECT $1, $2, c.path, NULL, 'directory', NULL, ${DIR_MODE}, 0, now()
-           FROM comp c CROSS JOIN version_locked
-           WHERE version_locked.bumped > 0 AND c.node_type IS NULL
-           ${FsFusedWritesBase.UPSERT_ENTRY}
-         ),
-         entry_upsert AS (
-           INSERT INTO fs_entries
-             (workspace_id, version_id, path, blob_hash, node_type,
-              symlink_target, mode, size_bytes, mtime)
-           SELECT $1, $2, $4::ltree, $5, 'file', NULL, $9, $8, now()
-           FROM version_locked WHERE bumped > 0
-           ${FsFusedWritesBase.UPSERT_ENTRY}
-           RETURNING (xmax = 0) AS inserted
-         )
-         SELECT validation.status,
-                (SELECT inserted FROM entry_upsert) AS inserted,
-                (SELECT path::text FROM bad) AS bad_path,
-                ${quotaColumn},
-                ${FsFusedWritesBase.TAIL}
-         FROM validation CROSS JOIN version_locked`,
-        params
+      const hash = sha256(bytes);
+      const blob = { hash, isText, content, sizeBytes };
+      const known = parent === "/" || this.knownDirs.has(parent);
+      const first = await this.fusedWriteFileStatement(
+        target,
+        path,
+        blob,
+        known ? null : ancestors
       );
+      if (first === null) {
+        this.decrementCachedNodeCount();
+        return false;
+      }
+      row = first;
+      if (row.status === "missing") {
+        // The known parent is gone: the form that creates it.
+        this.knownDirs.delete(parent);
+        row = (await this.fusedWriteFileStatement(
+          target,
+          path,
+          blob,
+          ancestors
+        ))!;
+      }
     } catch (error) {
       this.decrementCachedNodeCount();
       throw error;
@@ -560,7 +490,12 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       this.decrementCachedNodeCount();
     }
     if (row.status === "ok") {
-      return this.wrote(row);
+      this.wrote(row);
+      if (this.knownDirs.size >= 1024) {
+        this.knownDirs.clear();
+      }
+      this.knownDirs.add(parent);
+      return true;
     }
     // The fast path always reported a refusal on a dropped version itself.
     if (row.version_exists === false) {
@@ -600,6 +535,136 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
         return false;
       }
     }
+  }
+
+  /**
+   * The writeFile statement. `ancestors` (the parent's components): the
+   * full form, which creates a missing parent; `null`: the parent is
+   * expected to be a directory, and status 'missing' reports it is not
+   * there (nothing written). `null` when the chunk rows do not fit.
+   */
+  private async fusedWriteFileStatement(
+    target: { client: SqlClient; versionId: number },
+    path: string,
+    blob: {
+      hash: Uint8Array;
+      isText: boolean;
+      content: string | Uint8Array;
+      sizeBytes: number;
+    },
+    ancestors: string[] | null
+  ): Promise<FusedWriteFileRow | null> {
+    const ws = this.workspaceId;
+    const quota = this.maxWorkspaceBytes;
+    const parent = parentPath(path);
+    const params: SqlParam[] = [
+      ws,
+      target.versionId,
+      pathToLtree(parent, ws),
+      pathToLtree(path, ws),
+      blob.hash,
+      blob.isText ? blob.content : null,
+      blob.isText ? null : blob.content,
+      blob.sizeBytes,
+      FILE_MODE,
+    ];
+    let missingParent = `WHEN p IS NULL THEN '${parent === "/" ? "enoent" : "missing"}'`;
+    let ancestorCtes = "";
+    let dirsWritten = "";
+    let badColumn = "NULL::text AS bad_path";
+    if (ancestors !== null) {
+      params.push(ancestors.map((a) => pathToLtree(a, ws)));
+      const anc = `$${params.length}::ltree[]`;
+      const gate = "(SELECT p FROM pt) IS NULL";
+      ancestorCtes = `${FsFusedWritesBase.lookupCtes(anc, "a_", gate)},
+         ${FsFusedWritesBase.mkdirPCtes(anc, "a_", gate)},`;
+      missingParent = `WHEN cardinality(${anc}) = 0 THEN 'enoent'
+             WHEN EXISTS (SELECT 1 FROM bad) THEN 'mkdir_enotdir'
+             WHEN t = 'directory' THEN 'refused'`;
+      dirsWritten = `dirs_written AS (
+           INSERT INTO fs_entries
+             (workspace_id, version_id, path, blob_hash, node_type,
+              symlink_target, mode, size_bytes, mtime)
+           SELECT $1, $2, c.path, NULL, 'directory', NULL, ${DIR_MODE}, 0, now()
+           FROM comp c CROSS JOIN version_locked
+           WHERE version_locked.bumped > 0 AND c.node_type IS NULL
+           ${FsFusedWritesBase.UPSERT_ENTRY}
+         ),`;
+      badColumn = "(SELECT path::text FROM bad) AS bad_path";
+    }
+    let quotaCtes = "";
+    let quotaCheck = "";
+    let quotaColumn = "NULL::bigint AS quota_current";
+    if (quota !== undefined) {
+      params.push(quota);
+      quotaCtes = `quota AS MATERIALIZED (
+           SELECT COALESCE(SUM(size_bytes), 0) AS current
+           FROM fs_blobs WHERE workspace_id = $1
+         ),
+         quota_new AS MATERIALIZED (
+           SELECT NOT EXISTS (
+             SELECT 1 FROM fs_blobs WHERE workspace_id = $1 AND hash = $5
+           ) AS v
+         ),`;
+      quotaCheck = `WHEN (SELECT v FROM quota_new)
+               AND (SELECT current FROM quota) + $8::bigint > $${params.length}::bigint
+             THEN 'quota'`;
+      quotaColumn = "(SELECT current FROM quota) AS quota_current";
+    }
+    const chunks = this.chunksCte(params, [
+      { hash: blob.hash, text: blob.isText ? (blob.content as string) : null },
+    ]);
+    if (chunks === null) {
+      return null;
+    }
+    return this.runFusedChunked<FusedWriteFileRow>(
+      target.client,
+      `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree, $4::ltree]")},
+       pt AS MATERIALIZED (
+         SELECT (SELECT node_type FROM live WHERE path = $3::ltree) AS p,
+                (SELECT node_type FROM live WHERE path = $4::ltree) AS t
+       ),
+       ${ancestorCtes}
+       ${quotaCtes}
+       validation AS MATERIALIZED (
+         SELECT CASE
+           ${quotaCheck}
+           WHEN p = 'directory' THEN
+             CASE WHEN t = 'directory' THEN 'eisdir' ELSE 'ok' END
+           WHEN p IS NOT NULL THEN 'enotdir'
+           ${missingParent}
+           ELSE 'ok'
+         END AS status
+         FROM pt
+       ),
+       ${FsFusedWritesBase.BUMP_OK},
+       ${VERSION_LOCKED_CTE},
+       blob_upsert AS (
+         INSERT INTO fs_blobs (workspace_id, hash, content, binary_data, size_bytes)
+         SELECT $1, $5, $6, $7, $8
+         FROM version_locked WHERE bumped > 0
+         ON CONFLICT (workspace_id, hash) DO NOTHING
+         RETURNING 1
+       ),
+       ${chunks}
+       ${dirsWritten}
+       entry_upsert AS (
+         INSERT INTO fs_entries
+           (workspace_id, version_id, path, blob_hash, node_type,
+            symlink_target, mode, size_bytes, mtime)
+         SELECT $1, $2, $4::ltree, $5, 'file', NULL, $9, $8, now()
+         FROM version_locked WHERE bumped > 0
+         ${FsFusedWritesBase.UPSERT_ENTRY}
+         RETURNING (xmax = 0) AS inserted
+       )
+       SELECT validation.status,
+              (SELECT inserted FROM entry_upsert) AS inserted,
+              ${badColumn},
+              ${quotaColumn},
+              ${FsFusedWritesBase.TAIL}
+       FROM validation CROSS JOIN version_locked`,
+      params
+    );
   }
 
   // -- writeFiles -------------------------------------------------------------
