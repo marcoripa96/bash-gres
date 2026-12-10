@@ -119,10 +119,13 @@ function areSource(pattern: CompiledGrepPattern): string {
 
 /**
  * How the statement finds matching blobs through the trigram index:
- * `"inline"` queries `fs_blobs` itself; `"function"` calls `fs_grep_probe`,
- * which `setup()` creates for roles under row-level security (there the
- * index cannot serve `LIKE` / `~`, which are not leakproof); `"none"`
- * skips the index (no index, a pattern it cannot narrow, or `-v`).
+ * `"inline"` queries `fs_blobs` itself, and under row-level security skips
+ * the index (it cannot serve `LIKE` / `~`, which are not leakproof);
+ * `"function"`, for a database that has `fs_grep_probe`, does the same
+ * without row-level security and calls the function under it, picked at
+ * run time (`row_security_active`) so the statement does not depend on
+ * the role; `"none"` skips the index (no index, a pattern it cannot
+ * narrow, or `-v`).
  */
 export type GrepProbe = "inline" | "function" | "none";
 
@@ -347,21 +350,28 @@ export async function grepQuery(
        ORDER BY path
      )`,
     ];
+    // With the function, one-time filters on row_security_active pick
+    // the function (under row-level security) or the inline scan; the
+    // branch not taken is never run.
+    const withFunction = probe === "function";
     ctes.push(
-      probe === "function"
-        ? `probe AS MATERIALIZED (
-       SELECT h AS hash FROM ${pred.probeCall(`${limit} + 1`)} AS h
-     ),
-     probe_size AS MATERIALIZED (SELECT count(*) AS n FROM probe)`
-        : `matching_blobs AS MATERIALIZED (
+      `matching_blobs AS MATERIALIZED (
        -- Planned without the LIMIT below: under a LIMIT the planner
        -- expects a seq scan to find the rows early and skips the index.
        -- A CTE is read on demand, so the probe still stops the scan.
        SELECT b.hash FROM fs_blobs b
-       WHERE b.workspace_id = $1 AND ${pred.probeWhere()}
+       WHERE ${withFunction ? "NOT row_security_active('fs_blobs') AND " : ""}b.workspace_id = $1 AND ${pred.probeWhere()}
      ),
-     probe AS MATERIALIZED (
-       SELECT hash FROM matching_blobs LIMIT ${limit} + 1
+     probe AS MATERIALIZED (${
+       withFunction
+         ? `
+       (SELECT h AS hash FROM ${pred.probeCall(`${limit} + 1`)} AS h
+        WHERE row_security_active('fs_blobs'))
+       UNION ALL
+       (SELECT hash FROM matching_blobs LIMIT ${limit} + 1)`
+         : `
+       SELECT hash FROM matching_blobs LIMIT ${limit} + 1`
+     }
      ),
      probe_size AS MATERIALIZED (SELECT count(*) AS n FROM probe)`,
       `grep_mode AS MATERIALIZED (
@@ -371,12 +381,12 @@ export async function grepQuery(
                 WHERE indexrelid = to_regclass('${GREP_TRGM_INDEX}')
                   AND indisvalid
               )${
-                probe === "inline"
-                  ? `
+                withFunction
+                  ? ""
+                  : `
               -- Under row-level security the index cannot serve the
               -- pattern: the probe would read every blob of the workspace.
               AND NOT row_security_active('fs_blobs')`
-                  : ""
               }
          THEN (SELECT n FROM probe_size) <= ${limit}
          ELSE false

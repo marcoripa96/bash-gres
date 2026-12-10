@@ -6,8 +6,10 @@ import {
   type GrepLineRow,
   type GrepMode,
 } from "./grep.js";
+import { PROBE_FUNCTION_CHECK_SETTING } from "./tx-settings.js";
 import type {
   SqlClient,
+  TxSettings,
   FsStat,
   DirentEntry,
   DirentStatEntry,
@@ -36,33 +38,25 @@ import { FsError, SqlError } from "./types.js";
 const GREP_DEFAULT_LIMIT = 1000;
 const GREP_MAX_LIMIT = 100_000;
 
-/**
- * Per client: whether the trigram probe function exists and whether
- * row-level security applies to the client's role on fs_blobs. Looked up
- * once (one statement); a statement that finds the function gone drops
- * the entry and looks again.
- */
-const grepAccessCache = new WeakMap<
-  SqlClient,
-  Promise<{ probeFunction: boolean; rls: boolean }>
->();
+/** The probe function's signature, as `to_regprocedure` takes it. */
+const GREP_PROBE_SIGNATURE = `${GREP_PROBE_FUNCTION}(text,text,integer)`;
 
-function grepAccess(
-  key: SqlClient,
-  tx: SqlClient
-): Promise<{ probeFunction: boolean; rls: boolean }> {
-  let access = grepAccessCache.get(key);
-  if (!access) {
-    access = tx
-      .query<{ fn: boolean; rls: boolean }>(
-        `SELECT to_regprocedure('${GREP_PROBE_FUNCTION}(text,text,integer)') IS NOT NULL AS fn,
-                row_security_active('fs_blobs') AS rls`
-      )
-      .then((r) => ({ probeFunction: r.rows[0]!.fn, rls: r.rows[0]!.rls }));
-    grepAccessCache.set(key, access);
-    access.catch(() => grepAccessCache.delete(key));
-  }
-  return access;
+/**
+ * Per database client (the `db` a handle was built on, shared by every
+ * handle and transaction facade on it): whether the trigram probe function
+ * exists. Absent until known. Outside a transaction, a grep that does not
+ * know asks in its own settings statement (PROBE_FUNCTION_CHECK_SETTING)
+ * and runs inline meanwhile; in a transaction facade, it looks it up in a
+ * statement first. Row-level security is not cached: the statement tests
+ * it at run time (`row_security_active`), so roles may differ per
+ * connection. A statement that finds the function gone records false.
+ */
+const grepProbeFunctionCache = new WeakMap<object, boolean>();
+
+function rawClientKey(db: unknown): object | null {
+  return (typeof db === "object" && db !== null) || typeof db === "function"
+    ? (db as object)
+    : null;
 }
 
 /** Context lines: GNU accepts any count; past the cap, the file is the limit anyway. */
@@ -2074,15 +2068,45 @@ export class PgFileSystem extends FsFusedWritesBase {
       this.guardRead(p);
     }
     const internal = userPaths.map((p) => this.toInternalPath(p));
+    const cacheKey = rawClientKey(this.rawDb);
+    const inTransaction = this.txClient !== null;
     const run = async (
-      tx: SqlClient,
-      retried: boolean
+      tx: SqlClient
     ): Promise<GrepLineRow[] | GrepCount[] | string[]> => {
       const versionId = await this.versionIdParam(tx);
-      const access = await grepAccess(this.client, tx);
-      let rows;
+      let probeFunction = cacheKey
+        ? grepProbeFunctionCache.get(cacheKey)
+        : undefined;
+      if (probeFunction === undefined && inTransaction) {
+        // In an open transaction a statement naming a missing function
+        // would abort it, and there is no settings statement to ask in.
+        const r = await tx.query<{ fn: boolean }>(
+          `SELECT to_regprocedure($1) IS NOT NULL AS fn`,
+          [GREP_PROBE_SIGNATURE]
+        );
+        probeFunction = r.rows[0]?.fn === true;
+        if (cacheKey) {
+          grepProbeFunctionCache.set(cacheKey, probeFunction);
+        }
+      }
+      // Its own settings statement reports whether the function exists
+      // (`probe_fn`, PROBE_FUNCTION_CHECK_SETTING) when not known yet.
+      const client: SqlClient =
+        probeFunction === undefined
+          ? {
+              query: async <T>(text: string, params?: SqlParam[]) => {
+                const r = await tx.query<T>(text, params);
+                const fn = r.settingsRow?.["probe_fn"];
+                if (cacheKey && typeof fn === "boolean") {
+                  grepProbeFunctionCache.set(cacheKey, fn);
+                }
+                return r;
+              },
+              transaction: tx.transaction.bind(tx),
+            }
+          : tx;
       try {
-        rows = await grepQuery(tx, this.workspaceId, versionId, compiled, {
+        return await grepQuery(client, this.workspaceId, versionId, compiled, {
           paths: internal,
           ignoreCase: opts?.ignoreCase ?? false,
           invert: opts?.invert ?? false,
@@ -2091,22 +2115,36 @@ export class PgFileSystem extends FsFusedWritesBase {
           mode,
           excludes: this.excludes,
           mounts: this.mounts,
-          // Under row-level security the index serves only through the
-          // SECURITY DEFINER probe; without it, inline (the statement
-          // checks row_security_active itself and scans).
-          probe: access.rls && access.probeFunction ? "function" : "inline",
+          // With the SECURITY DEFINER probe function, the statement calls
+          // it under row-level security (where the index cannot serve the
+          // pattern inline); without it, it scans there.
+          probe: probeFunction === true ? "function" : "inline",
         });
       } catch (error) {
         if (error instanceof SqlError && error.code === "2201B") {
           throw new GrepPatternError(error.message);
         }
-        // The probe function is gone since it was looked up: look again.
-        if (error instanceof SqlError && error.code === "42883" && !retried) {
-          grepAccessCache.delete(this.client);
-          return run(tx, true);
+        if (
+          error instanceof SqlError &&
+          error.code === "42883" &&
+          probeFunction === true
+        ) {
+          // The probe function is gone since it was found.
+          if (cacheKey) {
+            grepProbeFunctionCache.set(cacheKey, false);
+          }
+          if (!inTransaction) {
+            // Each statement ran in a transaction of its own: run again
+            // in a new one, inline.
+            return run(tx);
+          }
         }
         throw error;
       }
+    };
+    const toUser = (
+      rows: GrepLineRow[] | GrepCount[] | string[]
+    ): GrepLineRow[] | GrepCount[] | string[] => {
       if (mode.kind === "files") {
         return (rows as string[]).map((p) => this.toUserPath(p));
       }
@@ -2115,12 +2153,21 @@ export class PgFileSystem extends FsFusedWritesBase {
         path: this.toUserPath(r.path),
       })) as GrepLineRow[] | GrepCount[];
     };
+    const probeCheck: TxSettings =
+      cacheKey && grepProbeFunctionCache.get(cacheKey) === undefined
+        ? [[PROBE_FUNCTION_CHECK_SETTING, GREP_PROBE_SIGNATURE]]
+        : [];
     // Lines: one serial statement in path order, which a LIMIT ends early.
     // Counts and file lists read every file in scope: in a transaction of
     // their own, so the planner may spread the matching over workers.
-    return mode.kind === "lines"
-      ? this.withReadOnlyWorkspace((tx) => run(tx, false))
-      : this.withParallelRead((tx) => run(tx, false), GREP_PARALLEL_SETTINGS);
+    return toUser(
+      await this.withParallelRead(
+        run,
+        mode.kind === "lines"
+          ? probeCheck
+          : [...GREP_PARALLEL_SETTINGS, ...probeCheck]
+      )
+    );
   }
 
   // -- Public API: Glob -------------------------------------------------------

@@ -64,6 +64,16 @@ export const BLOB_GUARD_HELD_SETTING = "bash_gres.blob_guard_held";
 export const WRITE_SETTING = "bash_gres.write";
 
 /**
+ * Pseudo-setting: its value names a function signature (`fs_grep_probe(...)`)
+ * whose existence every statement the settings send ahead of the query
+ * reports, as the column `probe_fn` (`to_regprocedure(value) IS NOT NULL`),
+ * so it comes back in `settingsRow` with the query's own round trip. Set as
+ * a harmless custom GUC as well. grep learns from it whether it may name the
+ * function in its next statements.
+ */
+export const PROBE_FUNCTION_CHECK_SETTING = "bash_gres.probe_function";
+
+/**
  * Settings that carry the handle's version and version root ids to the
  * statement sent with the settings when the handle has not resolved them (a
  * new handle). That statement names its version through `versionIdSql`
@@ -124,6 +134,14 @@ function guardTryItem(
   return i < 0
     ? ""
     : `, set_config('${BLOB_GUARD_HELD_SETTING}', pg_try_advisory_xact_lock(hashtext(${value(i)}), ${BLOB_GUARD_LOCK_KEY})::text, true)`;
+}
+
+/** The probe function check (PROBE_FUNCTION_CHECK_SETTING) as a select-list item, or "". */
+function probeItem(settings: TxSettings, value: (i: number) => string): string {
+  const i = settings.findIndex(
+    ([name]) => name === PROBE_FUNCTION_CHECK_SETTING
+  );
+  return i < 0 ? "" : `, to_regprocedure(${value(i)}) IS NOT NULL AS probe_fn`;
 }
 
 function guardFrom(settings: TxSettings, value: (i: number) => string): string {
@@ -233,8 +251,8 @@ function splitVersionStatement(settings: TxSettings): {
   throw new Error("invalid version statement settings");
 }
 
-const lockSql = (workspace: string, versionId: string): string =>
-  `SELECT 1 FROM fs_versions WHERE workspace_id = ${workspace} AND id = ${versionId} FOR NO KEY UPDATE`;
+const lockSql = (workspace: string, versionId: string, probe: string): string =>
+  `SELECT 1${probe} FROM fs_versions WHERE workspace_id = ${workspace} AND id = ${versionId} FOR NO KEY UPDATE`;
 
 /**
  * The version statement of a handle that has not resolved its version (see
@@ -245,7 +263,8 @@ function resolveSql(
   r: ResolveStatement,
   workspace: string,
   root: string,
-  key: string
+  key: string,
+  probe: string
 ): string {
   const match =
     r.by === "label" ? `label = ${key} AND deleted_at IS NULL` : `id = ${key}`;
@@ -259,7 +278,7 @@ function resolveSql(
 )
 SELECT ids.root_id, ids.version_id, ids.label,
        set_config('${VERSION_ROOT_ID_SETTING}', COALESCE(ids.root_id::text, ''), true) AS root_setting,
-       set_config('${VERSION_ID_SETTING}', COALESCE(ids.version_id::text, ''), true) AS version_setting
+       set_config('${VERSION_ID_SETTING}', COALESCE(ids.version_id::text, ''), true) AS version_setting${probe}
 FROM (SELECT (SELECT id FROM r) AS root_id, (SELECT id FROM v) AS version_id,
              (SELECT label FROM v) AS label) AS ids`;
 }
@@ -279,14 +298,21 @@ export function settingsStatements(settings: TxSettings): SettingsStatement[] {
         .join(", ")}${quotaItem(set, (i) => `$${2 * i + 2}`)}${guardTryItem(
         set,
         (i) => `$${2 * i + 2}`
-      )}${guardFrom(set, (i) => `$${2 * i + 2}`)}`,
+      )}${probeItem(set, (i) => `$${2 * i + 2}`)}${guardFrom(
+        set,
+        (i) => `$${2 * i + 2}`
+      )}`,
       params: set.flat(),
     },
   ];
+  // The probe check goes in the version statement too: settingsRow is the
+  // last statement's row.
+  const probeAt = (n: number) => probeItem(set, () => `$${n}`);
+  const probeParam = probeAt(1) === "" ? [] : [probeValue(set)];
   if (version?.kind === "lock") {
     statements.push({
-      text: lockSql("$1", "$2::bigint"),
-      params: [version.workspace, version.versionId],
+      text: lockSql("$1", "$2::bigint", probeAt(3)),
+      params: [version.workspace, version.versionId, ...probeParam],
     });
   } else if (version) {
     statements.push({
@@ -294,12 +320,18 @@ export function settingsStatements(settings: TxSettings): SettingsStatement[] {
         version,
         "$1",
         "$2",
-        version.by === "label" ? "$3::text" : "$3::bigint"
+        version.by === "label" ? "$3::text" : "$3::bigint",
+        probeAt(4)
       ),
-      params: [version.workspace, version.root, version.key],
+      params: [version.workspace, version.root, version.key, ...probeParam],
     });
   }
   return statements;
+}
+
+/** The value of PROBE_FUNCTION_CHECK_SETTING in `set` (present). */
+function probeValue(set: TxSettings): string {
+  return set.find(([name]) => name === PROBE_FUNCTION_CHECK_SETTING)![1];
 }
 
 const hex = (s: string): string =>
@@ -317,21 +349,23 @@ const hex = (s: string): string =>
 export function settingsLiteralSql(settings: TxSettings): string {
   const { set, version } = splitVersionStatement(settings);
   const lit = (s: string) => `convert_from(decode('${hex(s)}', 'hex'), 'UTF8')`;
+  const value = (i: number) => lit(set[i]![1]);
+  const probe = probeItem(set, value);
   const text = `SELECT ${set
-    .map(([name, value]) => `set_config(${lit(name)}, ${lit(value)}, true)`)
-    .join(", ")}${quotaItem(set, (i) => lit(set[i]![1]))}${guardTryItem(
-    set,
-    (i) => lit(set[i]![1])
-  )}${guardFrom(set, (i) => lit(set[i]![1]))}`;
+    .map(([name, v]) => `set_config(${lit(name)}, ${lit(v)}, true)`)
+    .join(
+      ", "
+    )}${quotaItem(set, value)}${guardTryItem(set, value)}${probe}${guardFrom(set, value)}`;
   if (version?.kind === "lock") {
-    return `${text}; ${lockSql(lit(version.workspace), version.versionId)}`;
+    return `${text}; ${lockSql(lit(version.workspace), version.versionId, probe)}`;
   }
   if (version) {
     return `${text}; ${resolveSql(
       version,
       lit(version.workspace),
       lit(version.root),
-      version.by === "label" ? lit(version.key) : version.key
+      version.by === "label" ? lit(version.key) : version.key,
+      probe
     )}`;
   }
   return text;
