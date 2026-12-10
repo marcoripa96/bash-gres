@@ -200,6 +200,7 @@ export class PgFileSystem extends FsFusedWritesBase {
       buildMountClause: (pathExpr, nextParamIdx) =>
         self.buildMountClause(pathExpr, nextParamIdx),
       withWorkspace: (fn) => self.withWorkspace(fn),
+      withVersionOp: (opts, fn) => self.withVersionOp(opts, fn),
       withWorkspaceUnguarded: (fn) => self.withWorkspaceUnguarded(fn),
       get inTransaction() {
         return self.txClient !== null;
@@ -271,7 +272,7 @@ export class PgFileSystem extends FsFusedWritesBase {
         }
         return scoped;
       },
-      createForkedFilesystem: (newVersion) => {
+      createForkedFilesystem: (newVersion, ids) => {
         const Ctor = self.constructor as new (
           opts: PgFileSystemOptions
         ) => this;
@@ -284,6 +285,11 @@ export class PgFileSystem extends FsFusedWritesBase {
         });
         if (self.txClient) {
           child.txClient = self.txClient;
+        }
+        if (ids && !self.txClient) {
+          // Not in a facade: its transaction could still roll back.
+          child.cachedVersionId = ids.versionId;
+          child.cachedVersionRootId = ids.versionRootId;
         }
         return child;
       },

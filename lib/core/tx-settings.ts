@@ -39,6 +39,31 @@ export const VERSION_LOCK_SETTING = "bash_gres.lock_version";
 export const QUOTA_LOCK_SETTING = "bash_gres.quota_lock";
 
 /**
+ * Pseudo-setting: its value names a workspace whose blob guard the settings
+ * statement tries to take exclusive (`pg_try_advisory_xact_lock`, never
+ * waits), after the set_config calls; the outcome ('true' / 'false') goes
+ * to BLOB_GUARD_HELD_SETTING, transaction-locally. A statement sent with
+ * the settings that deletes blobs reads it: when 'true', no other write
+ * transaction in the workspace is open and none can start before it ends,
+ * so its snapshot (taken after the settings statement) sees every entry
+ * that could reference a blob. Also set as a harmless custom GUC.
+ */
+export const BLOB_GUARD_TRY_SETTING = "bash_gres.blob_guard_try";
+
+/** Where the settings statement puts BLOB_GUARD_TRY_SETTING's outcome. */
+export const BLOB_GUARD_HELD_SETTING = "bash_gres.blob_guard_held";
+
+/**
+ * Setting that marks a statement sent with its settings as a write that
+ * locks no version row (`fork`, `freeze`, `renameVersion`, ...; see
+ * `FsFusedWritesBase.versionOpClient`). Set as a harmless custom GUC; an
+ * adapter resolves such a statement after its COMMIT, as it does a write
+ * that locks its version row (`awaitsCommit`), so a read on another
+ * connection sees what it wrote.
+ */
+export const WRITE_SETTING = "bash_gres.write";
+
+/**
  * Settings that carry the handle's version and version root ids to the
  * statement sent with the settings when the handle has not resolved them (a
  * new handle). That statement names its version through `versionIdSql`
@@ -90,6 +115,17 @@ function quotaItem(settings: TxSettings, value: (i: number) => string): string {
     : `, pg_advisory_xact_lock(hashtext(${value(i)}), ${QUOTA_LOCK_KEY}) IS NULL`;
 }
 
+/** The exclusive try (BLOB_GUARD_TRY_SETTING) as a select-list item, or "". */
+function guardTryItem(
+  settings: TxSettings,
+  value: (i: number) => string
+): string {
+  const i = settings.findIndex(([name]) => name === BLOB_GUARD_TRY_SETTING);
+  return i < 0
+    ? ""
+    : `, set_config('${BLOB_GUARD_HELD_SETTING}', pg_try_advisory_xact_lock(hashtext(${value(i)}), ${BLOB_GUARD_LOCK_KEY})::text, true)`;
+}
+
 function guardFrom(settings: TxSettings, value: (i: number) => string): string {
   const i = settings.findIndex(([name]) => name === BLOB_GUARD_SETTING);
   return i === -1
@@ -106,6 +142,17 @@ export function locksVersionRow(settings: TxSettings): boolean {
   return settings.some(
     ([name]) =>
       name === VERSION_LOCK_SETTING || name === VERSION_RESOLVE_LOCK_SETTING
+  );
+}
+
+/**
+ * Whether `settings` belong to a write (`locksVersionRow`, or
+ * WRITE_SETTING): an adapter resolves the statement after its COMMIT.
+ */
+export function awaitsCommit(settings: TxSettings): boolean {
+  return (
+    locksVersionRow(settings) ||
+    settings.some(([name]) => name === WRITE_SETTING)
   );
 }
 
@@ -229,10 +276,10 @@ export function settingsStatements(settings: TxSettings): SettingsStatement[] {
     {
       text: `SELECT ${set
         .map((_, i) => `set_config($${2 * i + 1}, $${2 * i + 2}, true)`)
-        .join(", ")}${quotaItem(set, (i) => `$${2 * i + 2}`)}${guardFrom(
+        .join(", ")}${quotaItem(set, (i) => `$${2 * i + 2}`)}${guardTryItem(
         set,
         (i) => `$${2 * i + 2}`
-      )}`,
+      )}${guardFrom(set, (i) => `$${2 * i + 2}`)}`,
       params: set.flat(),
     },
   ];
@@ -272,9 +319,10 @@ export function settingsLiteralSql(settings: TxSettings): string {
   const lit = (s: string) => `convert_from(decode('${hex(s)}', 'hex'), 'UTF8')`;
   const text = `SELECT ${set
     .map(([name, value]) => `set_config(${lit(name)}, ${lit(value)}, true)`)
-    .join(", ")}${quotaItem(set, (i) => lit(set[i]![1]))}${guardFrom(set, (i) =>
-    lit(set[i]![1])
-  )}`;
+    .join(", ")}${quotaItem(set, (i) => lit(set[i]![1]))}${guardTryItem(
+    set,
+    (i) => lit(set[i]![1])
+  )}${guardFrom(set, (i) => lit(set[i]![1]))}`;
   if (version?.kind === "lock") {
     return `${text}; ${lockSql(lit(version.workspace), version.versionId)}`;
   }

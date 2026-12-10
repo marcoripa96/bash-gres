@@ -7,7 +7,7 @@ import { pgArrayLiteral } from "../../core/pg-array.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
   firstRow,
-  locksVersionRow,
+  awaitsCommit,
   settingsLiteralSql,
   settingsStatements,
 } from "../../core/tx-settings.js";
@@ -265,7 +265,7 @@ async function bunQueryWithSettings(
   for (const one of settled) {
     if (one.status === "rejected") throw one.reason;
   }
-  if (locksVersionRow(settings)) {
+  if (awaitsCommit(settings)) {
     await commit;
   }
   const [lastHead, value] = (

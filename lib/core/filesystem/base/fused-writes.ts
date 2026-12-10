@@ -1,5 +1,10 @@
 import { chunkMarkdown } from "../../chunking.js";
 import { ltreeToPath, parentPath, pathToLtree } from "../../path-encoding.js";
+import {
+  BLOB_GUARD_HELD_SETTING,
+  BLOB_GUARD_TRY_SETTING,
+  WRITE_SETTING,
+} from "../../tx-settings.js";
 import type {
   CpOptions,
   MkdirOptions,
@@ -7,6 +12,7 @@ import type {
   SqlParam,
 } from "../../types.js";
 import { FsError, FsQuotaError, SqlError } from "../../types.js";
+import { BLOB_GUARD_LOCK_KEY } from "../internals/blob-guard.js";
 import {
   VERSION_LOCKED_CTE,
   versionExistsColumn,
@@ -119,6 +125,13 @@ export interface FusedWriteFilesResult {
   directories: string[];
 }
 
+/** See `FsFusedWritesBase.versionOpClient`. */
+export interface VersionOpOptions {
+  lock?: boolean;
+  quota?: boolean;
+  tryBlobGuard?: boolean;
+}
+
 export class FsFusedWritesBase extends FsWriteOpsBase {
   private fusedTarget(
     quota = false
@@ -142,6 +155,81 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       client: this.lockedWriteClient(this.cachedVersionId, quota),
       versionId: this.cachedVersionId,
     };
+  }
+
+  /**
+   * The client for a version op that runs as one statement (`fork`,
+   * `freeze`, `renameVersion`, `deleteVersion`, `promoteTo`, `merge`, ...):
+   * outside a transaction facade, each statement is a transaction of its
+   * own, sent with its settings in one round trip (`queryWithSettings`).
+   * On a handle that has not resolved its version, the version statement
+   * resolves it in the same round trip: the op names its ids only through
+   * `versionIdParam` / `versionRootIdParam` and `versionIdSql` /
+   * `versionRootIdSql`.
+   *
+   * `lock`: the handle's version row is locked FOR NO KEY UPDATE by a
+   * statement sent ahead (after the shared blob guard and, with `quota` on
+   * a handle with `maxWorkspaceBytes`, the quota lock), so the op's
+   * snapshot comes after every write to it that committed and none commits
+   * until it ends (`lockedWriteClient`, `resolvingWriteClient`). Without:
+   * marked a write (WRITE_SETTING), so the adapter resolves it after its
+   * COMMIT. In a facade: the open transaction, with the quota lock taken
+   * once and the version row lock ahead of each statement.
+   *
+   * `tryBlobGuard` (not with `lock`): the blob guard is tried exclusive
+   * ahead of the statements (BLOB_GUARD_TRY_SETTING; in a facade, a
+   * statement of its own), and BLOB_GUARD_HELD_SETTING says whether it was
+   * taken, for a statement that deletes blobs (`blobGuardHeldSql`).
+   */
+  protected async versionOpClient(
+    opts: VersionOpOptions = {}
+  ): Promise<SqlClient> {
+    const tx = this.txClient;
+    if (tx) {
+      if (opts.tryBlobGuard) {
+        await tx.query(
+          `SELECT set_config('${BLOB_GUARD_HELD_SETTING}', pg_try_advisory_xact_lock(hashtext($1), ${BLOB_GUARD_LOCK_KEY})::text, true)`,
+          [this.workspaceId]
+        );
+      }
+      if (!opts.lock) {
+        return tx;
+      }
+      if (opts.quota) {
+        await this.lockWorkspaceQuota(tx);
+      }
+      return this.lockedWriteClient(await this.getCurrentVersionId(tx));
+    }
+    if (!opts.lock) {
+      return this.resolvingClient([
+        [WRITE_SETTING, "on"],
+        ...(opts.tryBlobGuard
+          ? ([[BLOB_GUARD_TRY_SETTING, this.workspaceId]] as const)
+          : []),
+      ]);
+    }
+    const quota = opts.quota === true && this.maxWorkspaceBytes !== undefined;
+    return this.cachedVersionId === null
+      ? this.resolvingWriteClient(quota)
+      : this.lockedWriteClient(this.cachedVersionId, quota);
+  }
+
+  /**
+   * Run a version op on `versionOpClient(opts)`, mapping SQLSTATE 25006
+   * (read-only handle, frozen version) to EPERM as `withWorkspace` does.
+   */
+  protected async withVersionOp<T>(
+    opts: VersionOpOptions,
+    fn: (client: SqlClient) => Promise<T>
+  ): Promise<T> {
+    try {
+      return await fn(await this.versionOpClient(opts));
+    } catch (error) {
+      if (error instanceof SqlError && error.code === "25006") {
+        throw readOnlyError(error);
+      }
+      throw error;
+    }
   }
 
   private async runFused<T>(

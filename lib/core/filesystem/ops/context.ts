@@ -1,4 +1,5 @@
 import type { RenameVersionResult, SqlClient, SqlParam } from "../../types.js";
+import type { VersionOpOptions } from "../base/fused-writes.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
 import type { PreparedBlob } from "../internals/hashes.js";
 import type { EntryRow } from "../internals/rows.js";
@@ -76,6 +77,14 @@ export interface FilesystemOpsContext<TFs> {
   ): { sql: string; params: SqlParam[] };
 
   withWorkspace<T>(fn: (tx: SqlClient) => Promise<T>): Promise<T>;
+  /**
+   * A version op as statements sent with their settings, one round trip
+   * each (see `FsFusedWritesBase.versionOpClient`); 25006 maps to EPERM.
+   */
+  withVersionOp<T>(
+    opts: VersionOpOptions,
+    fn: (client: SqlClient) => Promise<T>
+  ): Promise<T>;
   /** A workspace transaction without the shared blob guard (collector only). */
   withWorkspaceUnguarded<T>(fn: (tx: SqlClient) => Promise<T>): Promise<T>;
   /** `true` on an fs.transaction() facade. */
@@ -170,7 +179,11 @@ export interface FilesystemOpsContext<TFs> {
     versionRootId: number,
     versionId?: number
   ): TFs;
-  createForkedFilesystem(newVersion: string): TFs;
+  /** A handle on `newVersion`; `ids` caches its version and root ids. */
+  createForkedFilesystem(
+    newVersion: string,
+    ids?: { versionId: number; versionRootId: number }
+  ): TFs;
   setVersionLabelAfterRename(label: string): void;
 }
 

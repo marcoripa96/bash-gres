@@ -1,4 +1,4 @@
-// bun bench/round-trips.ts  (RT_DB names its database; dropped and recreated)
+// bun bench/round-trips.ts  (RT_DB names its database; dropped and recreated; RT_ONLY=regex picks ops)
 // Round trips per public op (postgres.js): a transaction counts BEGIN + COMMIT,
 // queryWithSettings counts 1 (pipelined). Warm = handle that already wrote.
 import postgres from "postgres";
@@ -54,7 +54,8 @@ async function measure(name: string, setupFn: Setup, op: (fs: PgFileSystem) => P
 }
 const none: Setup = async () => {};
 console.log("| op | cold handle | warm handle |\n|---|---|---|");
-const R = (n: string, op: (fs: PgFileSystem) => Promise<unknown>, s: Setup = none, retain = false) => measure(n, s, op, retain);
+const only = process.env["RT_ONLY"] ? new RegExp(process.env["RT_ONLY"]) : null;
+const R = async (n: string, op: (fs: PgFileSystem) => Promise<unknown>, s: Setup = none, retain = false) => { if (!only || only.test(n)) { await measure(n, s, op, retain); } };
 let seq = 0;
 const label = (p: string) => `${p}${seq++}`;
 /** A new fork of main with one write of its own; the handle opens it. */

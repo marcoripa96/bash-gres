@@ -3,7 +3,7 @@ import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
   firstRow,
-  locksVersionRow,
+  awaitsCommit,
   settingsLiteralSql,
   settingsStatements,
 } from "../../core/tx-settings.js";
@@ -206,9 +206,9 @@ interface PgResult {
  * read on another connection sees it and a failed COMMIT is reported; with
  * the pipeline its reply comes in the same round trip.
  */
-/** Settings of a one-statement write: they lock the version row. */
+/** Settings of a one-statement write (`awaitsCommit`). */
 function isWrite(settings: TxSettings): boolean {
-  return locksVersionRow(settings);
+  return awaitsCommit(settings);
 }
 
 export async function nodePgQueryWithSettings(

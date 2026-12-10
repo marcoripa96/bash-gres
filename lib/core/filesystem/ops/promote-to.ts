@@ -1,9 +1,7 @@
-import type { PromoteOptions, PromoteResult } from "../../types.js";
+import type { PromoteOptions, PromoteResult, SqlClient } from "../../types.js";
 import { op } from "./context.js";
-import { deleteVersionById } from "./delete-version-by-id.js";
-import { freezeVersion } from "./freeze.js";
 import { materializeVersion } from "./materialize.js";
-import { renameVersionInTransaction } from "./rename-version.js";
+import { moveLabel } from "./rename-version.js";
 
 /**
  * Promote the current version to a label. With `dropPrevious`, behave like
@@ -32,64 +30,35 @@ export const promoteTo = op(
       ctx.historyRetention === "retain" &&
       (dropPrevious || opts?.materialize)
     ) {
-      const result = await ctx.withWorkspace(async (sqlTx) => {
-        const currentId = await ctx.getCurrentVersionId(sqlTx);
-        if (opts?.materialize) {
-          await materializeVersion(ctx, sqlTx, currentId);
-        }
-        if (!dropPrevious) {
-          const renamed = await renameVersionInTransaction(
-            ctx,
-            sqlTx,
-            label,
-            true
-          );
-          if (opts?.freeze) {
-            await freezeVersion(ctx, sqlTx, currentId);
+      const move = (client: SqlClient) =>
+        moveLabel(ctx, client, label, {
+          swap: true,
+          dropDisplaced: dropPrevious,
+          freeze: opts?.freeze ?? false,
+        });
+      // Without materialize: one statement (label swap, soft delete of the
+      // displaced version, freeze), one round trip.
+      const renamed = opts?.materialize
+        ? await ctx.withWorkspace(async (sqlTx) => {
+            await materializeVersion(
+              ctx,
+              sqlTx,
+              await ctx.getCurrentVersionId(sqlTx)
+            );
+            return move(sqlTx);
+          })
+        : await ctx.withVersionOp({}, move);
+      ctx.setVersionLabelAfterRename(renamed.label);
+      return dropPrevious
+        ? {
+            label: renamed.label,
+            droppedPrevious: Boolean(renamed.displacedLabel),
           }
-          return {
+        : {
             label: renamed.label,
             displacedLabel: renamed.displacedLabel,
             droppedPrevious: false,
           };
-        }
-        const renamed = await renameVersionInTransaction(
-          ctx,
-          sqlTx,
-          label,
-          true
-        );
-        if (renamed.displacedLabel) {
-          const previous = await sqlTx.query<{ id: number }>(
-            `SELECT id FROM fs_versions
-             WHERE workspace_id = $1 AND version_root_id = $2 AND label = $3
-               AND deleted_at IS NULL
-             LIMIT 1`,
-            [
-              ctx.workspaceId,
-              await ctx.getVersionRootId(sqlTx),
-              renamed.displacedLabel,
-            ]
-          );
-          if (previous.rows.length > 0) {
-            await deleteVersionById(
-              ctx,
-              sqlTx,
-              Number(previous.rows[0]!.id),
-              "retain"
-            );
-          }
-        }
-        if (opts?.freeze) {
-          await freezeVersion(ctx, sqlTx, currentId);
-        }
-        return {
-          label: renamed.label,
-          droppedPrevious: Boolean(renamed.displacedLabel),
-        };
-      });
-      ctx.setVersionLabelAfterRename(result.label);
-      return result;
     }
 
     return ctx.transaction(async (tx) => {
