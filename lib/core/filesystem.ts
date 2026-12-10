@@ -174,6 +174,9 @@ export class PgFileSystem extends FsFusedWritesBase {
       get maxReadSize() {
         return self.maxReadSize;
       },
+      get blobsNeedUpkeep() {
+        return self.maxWorkspaceBytes !== undefined || self.chunking !== null;
+      },
       get maxSymlinkDepth() {
         return self.maxSymlinkDepth;
       },
@@ -218,6 +221,8 @@ export class PgFileSystem extends FsFusedWritesBase {
       findLCA: (tx, idA, idB) => self.findLCA(tx, idA, idB),
       globalVisibleCount: (tx, versionId) =>
         self.globalVisibleCount(tx, versionId),
+      visibleCountSql: (versionSql, params) =>
+        self.visibleCountSql(versionSql, params),
       fetchVisibleEntryMap: (tx, versionId, scopeLtree) =>
         self.fetchVisibleEntryMap(tx, versionId, scopeLtree),
       writeEntryShape: (tx, versionId, posixPath, shape) =>

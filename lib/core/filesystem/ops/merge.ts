@@ -1,4 +1,8 @@
-import { pathToLtree, normalizePath, parentPath } from "../../path-encoding.js";
+import {
+  ltreeToPath,
+  normalizePath,
+  pathToLtree,
+} from "../../path-encoding.js";
 import type {
   ConflictEntry,
   MergeOptions,
@@ -9,21 +13,25 @@ import type {
   MergeStrategy,
   SqlClient,
 } from "../../types.js";
-import { FsError } from "../../types.js";
-import { nodeLimitError } from "../internals/constants.js";
 import {
   blobText,
   entryShapeEqual,
   toMergeSide,
   toPublicEntryShape,
-  sortByInternalPath,
 } from "../internals/entry-shapes.js";
 import type {
   BlobColumns,
   InternalEntryShape,
 } from "../internals/entry-shapes.js";
-import { bytesKey, prepareBlob } from "../internals/hashes.js";
+import { prepareBlob } from "../internals/hashes.js";
 import type { PreparedBlob } from "../internals/hashes.js";
+import { applyError, runApply } from "./apply-changes.js";
+import type {
+  ApplyConflict,
+  ApplyPlan,
+  ApplyResult,
+  Settlement,
+} from "./apply-changes.js";
 import { op } from "./context.js";
 import { checkResolution } from "./resolution.js";
 
@@ -89,6 +97,13 @@ import { checkResolution } from "./resolution.js";
  * recorded: it could change after the merge. Nor is a fast-forward
  * (destination an ancestor of source), which would make a cycle.
  *
+ * Round trips: one statement (`runApply`), sent with its settings, when
+ * no conflict needs the resolver, whatever the size of the change. With a
+ * resolver and such a conflict: that statement wrote nothing; a
+ * transaction locks the destination row, runs it again, asks the resolver
+ * and runs it with the answers (BEGIN, settings, lock, two statements,
+ * COMMIT).
+ *
  * Implicit parent directories: when an applied non-null file or symlink
  * lands under a path whose ancestors are not visible in the destination,
  * those ancestors are copied from the source view (theirs preferred, then
@@ -119,325 +134,168 @@ export const merge = op(
       }
     }
 
-    return ctx.withWorkspace(async (tx) => {
-      const ourId = await ctx.getCurrentVersionId(tx);
-      const theirId = await ctx.requireVersionIdByLabel(tx, source);
-      const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
-      if (!dryRun) {
-        // The quota lock before the version row, in writeFile's order.
-        await ctx.lockWorkspaceQuota(tx);
-        // Lock the destination before reading it. Every write bumps this
-        // row, so a concurrent write either commits before the reads below
-        // or waits for the merge to commit, instead of being overwritten by
-        // a merge computed from a stale view (the resolver may be slow).
-        await tx.query(
-          `SELECT id FROM fs_versions
-           WHERE workspace_id = $1 AND id = $2
-           FOR UPDATE`,
-          [ctx.workspaceId, ourId]
-        );
-        await ctx.lockVersions(tx, [ourId]);
-      }
-      const frozen = await tx.query<{ id: number | string }>(
-        `SELECT id FROM fs_versions
-         WHERE workspace_id = $1 AND id = ANY($2::bigint[])
-           AND frozen_at IS NOT NULL`,
-        [ctx.workspaceId, [ourId, theirId]]
-      );
-      const frozenIds = new Set(frozen.rows.map((r) => Number(r.id)));
-      if (frozenIds.has(ourId) && !dryRun) {
-        throw new FsError("EPERM", "merge: destination version is frozen", "/");
-      }
+    const resolve = opts?.resolve;
+    const plan: ApplyPlan = {
+      mode: "merge",
+      opName: "merge",
+      source,
+      scopeLtree: pathToLtree(internalScope, ctx.workspaceId),
+      filters: pathFilters.map((f) => pathToLtree(f, ctx.workspaceId)),
+      strategy,
+      dryRun,
+      hold: resolve !== undefined,
+      wantTexts: resolve !== undefined || opts?.includeContent === true,
+      checkScope: internalScope !== "/",
+      recordMerge: pathFilters.length === 0 && scopeUser === "/",
+    };
 
-      // LCA & ancestor fast-path. If source is itself an ancestor of current,
-      // current already includes it via the live overlay, so there is nothing
-      // to apply. (If current is an ancestor of source, we still want to
-      // fast-forward, so we don't short-circuit on lcaId === ourId.)
-      const lcaId = await ctx.findLCA(tx, ourId, theirId);
-      if (lcaId === theirId) {
-        return { applied: [], conflicts: [], skipped: [], resolved: [] };
-      }
-
-      const oursMap = await ctx.fetchVisibleEntryMap(tx, ourId, scopeLtree);
-      const theirsMap = await ctx.fetchVisibleEntryMap(tx, theirId, scopeLtree);
-      const baseMap =
-        lcaId === null
-          ? new Map<string, InternalEntryShape>()
-          : await ctx.fetchVisibleEntryMap(tx, lcaId, scopeLtree);
-
-      // Validate scope visibility in destination — parent-dir expansion needs
-      // a known-good directory at the scope boundary so it never escapes.
-      // Root scope ("/") is always visible after init().
-      if (internalScope !== "/") {
-        const scopeOurs = oursMap.get(internalScope);
-        if (!scopeOurs || scopeOurs.type !== "directory") {
-          throw new FsError(
-            "ENOTDIR",
-            "merge: pathScope is not a visible directory in destination",
-            ctx.toUserPath(internalScope)
+    /**
+     * Ask the resolver about every conflict the statement held, run it
+     * again with the answers (and the resolved contents), until it no
+     * longer holds: a conflict whose sides changed in between is held
+     * again, with its new sides.
+     */
+    const settle = async (
+      client: SqlClient,
+      first: ApplyResult
+    ): Promise<ApplyResult> => {
+      let res = first;
+      let settled: Settlement[] = [];
+      for (let round = 0; res.status === "hold"; round++) {
+        if (round === MAX_RESOLVE_ROUNDS) {
+          throw new Error("merge: the source kept changing during the merge");
+        }
+        for (const c of res.conflicts) {
+          if (!c.resolvable || c.settled !== null) {
+            continue;
+          }
+          const p = pathToLtree(c.internalPath, ctx.workspaceId);
+          settled = settled.filter((s) => s.p !== p);
+          const answer = await askResolver(
+            resolve!,
+            ctx.toUserPath(c.internalPath),
+            c
+          );
+          if (answer === null) {
+            settled.push({
+              p,
+              sig: c.sig,
+              k: "decline",
+              shape: null,
+              blob: null,
+            });
+          } else if (entryShapeEqual(c.ours, answer.shape)) {
+            settled.push({ p, sig: c.sig, k: "skip", shape: null, blob: null });
+          } else {
+            if (answer.blob) {
+              ctx.validateWrite(
+                c.internalPath,
+                answer.blob.text ?? answer.blob.binary!
+              );
+            }
+            settled.push({ p, sig: c.sig, k: "write", ...answer });
+          }
+        }
+        const blobs = dryRun
+          ? []
+          : settled.flatMap((s) =>
+              s.k === "write" && s.blob ? [{ path: s.p, blob: s.blob }] : []
+            );
+        if (blobs.length > 0 && ctx.blobsNeedUpkeep) {
+          // Quota and chunk index: storeBlobs' statements, in the same
+          // transaction (a refused merge rolls them back).
+          await ctx.storeBlobs(
+            client,
+            blobs.map((b) => ({ userPath: ltreeToPath(b.path), blob: b.blob }))
           );
         }
-      }
-
-      // Candidate paths = union of all three maps, restricted by `paths`
-      // filter when provided. A user-supplied filter `f` matches candidate
-      // `c` iff `c === f` or `c` is a strict descendant of `f`. This treats
-      // directory-shaped filters as "the directory plus its visible subtree"
-      // without first deciding whether `f` is actually a directory in any
-      // particular side.
-      const candidatePaths = new Set<string>();
-      for (const p of oursMap.keys()) {
-        candidatePaths.add(p);
-      }
-      for (const p of theirsMap.keys()) {
-        candidatePaths.add(p);
-      }
-      for (const p of baseMap.keys()) {
-        candidatePaths.add(p);
-      }
-
-      let candidates: string[];
-      if (pathFilters.length > 0) {
-        candidates = [...candidatePaths].filter((c) =>
-          pathFilters.some(
-            (f) =>
-              c === f || (f === "/" ? c.startsWith("/") : c.startsWith(`${f}/`))
-          )
+        res = await runApply(
+          ctx,
+          client,
+          plan,
+          settled,
+          ctx.blobsNeedUpkeep ? [] : blobs.map((b) => b.blob)
         );
-      } else {
-        candidates = [...candidatePaths];
       }
-      candidates.sort();
+      return res;
+    };
 
-      const applied: string[] = [];
-      const skipped: string[] = [];
+    const finish = (res: ApplyResult): MergeResult => {
+      const error = applyError(ctx, plan, internalScope, res);
+      if (error) {
+        throw error;
+      }
+      if (res.status === "uptodate") {
+        return { applied: [], conflicts: [], skipped: [], resolved: [] };
+      }
+      const user = (p: string) => ctx.toUserPath(p);
+      const applied = [...res.apply, ...res.expanded].map(user);
+      const skipped = [...res.same, ...res.keep].map(user);
       const resolved: string[] = [];
       const conflicts: ConflictEntry[] = [];
-      const rawConflicts: ({ internalPath: string } & ConflictSides)[] = [];
-      // Resolver output waiting for its blob to be stored (after the
-      // strategy check, so a refused merge stores nothing).
-      const pendingBlobs: { internalPath: string; blob: PreparedBlob }[] = [];
-      const writes: {
-        internalPath: string;
-        shape: InternalEntryShape | null;
-      }[] = [];
-      const writePathSet = new Set<string>();
-
-      for (const internalPath of candidates) {
-        const ours = oursMap.get(internalPath) ?? null;
-        const theirs = theirsMap.get(internalPath) ?? null;
-        const base = baseMap.get(internalPath) ?? null;
-        const userPath = ctx.toUserPath(internalPath);
-
-        if (entryShapeEqual(ours, theirs)) {
-          skipped.push(userPath);
+      for (const c of res.conflicts) {
+        const path = user(c.internalPath);
+        if (c.settled === "write" || c.settled === "skip") {
+          resolved.push(path);
+          (c.settled === "write" ? applied : skipped).push(path);
           continue;
         }
-        if (entryShapeEqual(base, ours)) {
-          writes.push({ internalPath, shape: theirs });
-          writePathSet.add(internalPath);
-          applied.push(userPath);
-          continue;
-        }
-        if (entryShapeEqual(base, theirs)) {
-          skipped.push(userPath);
-          continue;
-        }
-
-        rawConflicts.push({ internalPath, base, ours, theirs });
-      }
-
-      const texts =
-        rawConflicts.length > 0 && (opts?.resolve || opts?.includeContent)
-          ? await fetchBlobTexts(
-              tx,
-              ctx.workspaceId,
-              rawConflicts.flatMap((c) => [c.base, c.ours, c.theirs])
-            )
-          : null;
-      const textOf = (s: InternalEntryShape | null): string | null =>
-        texts === null ? null : sideText(s, texts);
-
-      for (const { internalPath, base, ours, theirs } of rawConflicts) {
-        const userPath = ctx.toUserPath(internalPath);
-
-        const settled =
-          opts?.resolve && resolvable({ base, ours, theirs })
-            ? await askResolver(
-                opts.resolve,
-                userPath,
-                { base, ours, theirs },
-                textOf
-              )
-            : null;
-        if (settled) {
-          resolved.push(userPath);
-          if (entryShapeEqual(ours, settled.shape)) {
-            skipped.push(userPath);
-          } else {
-            if (settled.blob) {
-              pendingBlobs.push({ internalPath, blob: settled.blob });
-            }
-            writes.push({ internalPath, shape: settled.shape });
-            writePathSet.add(internalPath);
-            applied.push(userPath);
-          }
-          continue;
-        }
-
         const conflict: ConflictEntry = {
-          path: userPath,
-          base: toPublicEntryShape(base),
-          ours: toPublicEntryShape(ours),
-          theirs: toPublicEntryShape(theirs),
+          path,
+          base: toPublicEntryShape(c.base),
+          ours: toPublicEntryShape(c.ours),
+          theirs: toPublicEntryShape(c.theirs),
         };
         if (opts?.includeContent) {
-          conflict.baseContent = textOf(base);
-          conflict.oursContent = textOf(ours);
-          conflict.theirsContent = textOf(theirs);
+          conflict.baseContent = sideText(c.base, c.texts?.base ?? null);
+          conflict.oursContent = sideText(c.ours, c.texts?.ours ?? null);
+          conflict.theirsContent = sideText(c.theirs, c.texts?.theirs ?? null);
         }
-
-        if (strategy === "fail") {
-          conflicts.push(conflict);
-        } else if (strategy === "ours") {
-          conflicts.push(conflict);
-          skipped.push(userPath);
-        } else {
-          conflicts.push(conflict);
-          writes.push({ internalPath, shape: theirs });
-          writePathSet.add(internalPath);
-          applied.push(userPath);
+        conflicts.push(conflict);
+        if (strategy === "ours") {
+          skipped.push(path);
+        } else if (strategy === "theirs") {
+          applied.push(path);
         }
       }
-
-      if (strategy === "fail" && conflicts.length > 0) {
+      if (res.status === "conflicts") {
         return { applied: [], conflicts, skipped: [], resolved: [] };
       }
-
-      // Post-apply visible map (within scope) for parent expansion.
-      const post = new Map(oursMap);
-      for (const w of writes) {
-        if (w.shape === null) {
-          post.delete(w.internalPath);
-        } else {
-          post.set(w.internalPath, w.shape);
-        }
-      }
-
-      // Parent-directory expansion for non-null file/symlink writes. The
-      // scope check above guarantees a visible directory at `internalScope`,
-      // so this walk always terminates: either we hit a visible directory in
-      // post (oursMap or a write we just queued), or we reach scope itself
-      // which is guaranteed visible.
-      const initialWrites = [...writes];
-      for (const w of initialWrites) {
-        if (w.shape === null) {
-          continue;
-        }
-        if (w.shape.type !== "file" && w.shape.type !== "symlink") {
-          continue;
-        }
-        let p = parentPath(w.internalPath);
-        while (true) {
-          const v = post.get(p);
-          if (v?.type === "directory") {
-            break;
-          }
-          if (v) {
-            throw new FsError(
-              "ENOTDIR",
-              "merge: parent path is not a directory",
-              ctx.toUserPath(p)
-            );
-          }
-          if (p === "/") {
-            // Root must always exist after init(). If we ever reach here it
-            // means the workspace is corrupt.
-            throw new Error("merge: root directory not visible in destination");
-          }
-          const srcDir = theirsMap.get(p) ?? oursMap.get(p) ?? baseMap.get(p);
-          if (!srcDir || srcDir.type !== "directory") {
-            throw new Error(
-              `merge: cannot create implicit parent directory '${ctx.toUserPath(p)}': source view has no directory at this path`
-            );
-          }
-          if (!writePathSet.has(p)) {
-            writes.push({ internalPath: p, shape: srcDir });
-            writePathSet.add(p);
-            applied.push(ctx.toUserPath(p));
-          }
-          post.set(p, srcDir);
-          p = parentPath(p);
-        }
-      }
-
-      // Batch node-count validation: query the global visible count once,
-      // compute the net delta, and check `maxFiles` before any writes happen.
-      // Existing single-path writes still call `validateNodeCount()` on their
-      // own; merge sidesteps that loop because it knows the full apply set
-      // up-front.
-      if (writes.length > 0) {
-        const currentCount = await ctx.globalVisibleCount(tx, ourId);
-        let delta = 0;
-        for (const w of writes) {
-          const wasVisible = oursMap.has(w.internalPath);
-          const willBeVisible = w.shape !== null;
-          if (wasVisible && !willBeVisible) {
-            delta -= 1;
-          } else if (!wasVisible && willBeVisible) {
-            delta += 1;
-          }
-        }
-        if (currentCount + delta > ctx.maxFiles) {
-          throw nodeLimitError(ctx.maxFiles);
-        }
-      }
-
       applied.sort();
       skipped.sort();
-
-      if (
-        !dryRun &&
-        frozenIds.has(theirId) &&
-        lcaId !== ourId &&
-        pathFilters.length === 0 &&
-        scopeUser === "/"
-      ) {
-        await tx.query(
-          `INSERT INTO fs_version_merges (workspace_id, version_id, source_id)
-           VALUES ($1, $2, $3)
-           ON CONFLICT DO NOTHING`,
-          [ctx.workspaceId, ourId, theirId]
-        );
-      }
-
-      if (dryRun || writes.length === 0) {
-        return { applied, conflicts, skipped, resolved };
-      }
-
-      for (const b of pendingBlobs) {
-        await ctx.storeBlob(tx, b.internalPath, b.blob);
-      }
-      sortByInternalPath(writes);
-      await ctx.writeEntryShapes(tx, ourId, writes);
-
       return { applied, conflicts, skipped, resolved };
-    });
+    };
+
+    const lock = { lock: !dryRun, quota: !dryRun };
+    if (resolve && !dryRun && !ctx.inTransaction) {
+      // One statement when no conflict needs the resolver. Otherwise the
+      // resolver runs in a transaction that holds the destination row
+      // locked from before its first read to commit.
+      const first = await ctx.withVersionOp(lock, (client) =>
+        runApply(ctx, client, plan, [], [])
+      );
+      if (first.status !== "hold") {
+        return finish(first);
+      }
+      return ctx.withWorkspace(async (tx) => {
+        await ctx.lockWorkspaceQuota(tx);
+        await tx.query(
+          `SELECT 1 FROM fs_versions
+           WHERE workspace_id = $1 AND id = $2
+           FOR UPDATE`,
+          [ctx.workspaceId, await ctx.getCurrentVersionId(tx)]
+        );
+        return finish(await settle(tx, await runApply(ctx, tx, plan, [], [])));
+      });
+    }
+    return ctx.withVersionOp(dryRun ? {} : lock, async (client) =>
+      finish(await settle(client, await runApply(ctx, client, plan, [], [])))
+    );
   }
 );
 
-interface ConflictSides {
-  base: InternalEntryShape | null;
-  ours: InternalEntryShape | null;
-  theirs: InternalEntryShape | null;
-}
-
-/** A conflict goes to the resolver when every side present is a regular file. */
-function resolvable(sides: ConflictSides): boolean {
-  return [sides.base, sides.ours, sides.theirs].every(
-    (s) => s === null || s.type === "file"
-  );
-}
+/** Resolver rounds before a merge whose source keeps changing gives up. */
+const MAX_RESOLVE_ROUNDS = 8;
 
 /**
  * Ask the resolver about one conflict. Returns the destination's new shape
@@ -447,19 +305,20 @@ function resolvable(sides: ConflictSides): boolean {
 async function askResolver(
   resolve: MergeResolver,
   path: string,
-  sides: ConflictSides,
-  textOf: (s: InternalEntryShape | null) => string | null
+  c: ApplyConflict
 ): Promise<{
   shape: InternalEntryShape | null;
   blob: PreparedBlob | null;
 } | null> {
-  const side = (s: InternalEntryShape | null): MergeSide | null =>
-    toMergeSide(s, textOf(s));
+  const side = (
+    s: InternalEntryShape | null,
+    blob: BlobColumns | null
+  ): MergeSide | null => toMergeSide(s, sideText(s, blob));
   const resolution: MergeResolution | null | undefined = await resolve({
     path,
-    base: side(sides.base),
-    ours: side(sides.ours),
-    theirs: side(sides.theirs),
+    base: side(c.base, c.texts?.base ?? null),
+    ours: side(c.ours, c.texts?.ours ?? null),
+    theirs: side(c.theirs, c.texts?.theirs ?? null),
   });
   const checked = checkResolution(resolution, "merge", path);
   if (checked === null) {
@@ -469,7 +328,7 @@ async function askResolver(
     return { shape: null, blob: null };
   }
   const blob = prepareBlob(checked.content);
-  const { base, ours, theirs } = sides;
+  const { base, ours, theirs } = c;
   return {
     blob,
     shape: {
@@ -483,45 +342,10 @@ async function askResolver(
   };
 }
 
-/** Contents of the blobs behind `sides`, keyed by hex hash, in one query. */
-async function fetchBlobTexts(
-  tx: SqlClient,
-  workspaceId: string,
-  sides: (InternalEntryShape | null)[]
-): Promise<Map<string, BlobColumns>> {
-  const hashes = new Map<string, Uint8Array>();
-  for (const s of sides) {
-    if (s?.type === "file" && s.blobHash) {
-      hashes.set(bytesKey(s.blobHash), s.blobHash);
-    }
-  }
-  const out = new Map<string, BlobColumns>();
-  if (hashes.size === 0) {
-    return out;
-  }
-  const r = await tx.query<{
-    hash: Uint8Array;
-    content: string | null;
-    binary_data: Uint8Array | null;
-  }>(
-    `SELECT hash, content, binary_data FROM fs_blobs
-     WHERE workspace_id = $1
-       AND hash = ANY(ARRAY(SELECT decode(h, 'hex') FROM unnest($2::text[]) AS h))`,
-    [workspaceId, [...hashes.keys()]]
-  );
-  for (const row of r.rows) {
-    out.set(bytesKey(row.hash), {
-      content: row.content,
-      binary: row.binary_data,
-    });
-  }
-  return out;
-}
-
 /** A file side's text: `null` for non-files and blobs that are not UTF-8. */
 function sideText(
   s: InternalEntryShape | null,
-  texts: Map<string, BlobColumns>
+  blob: BlobColumns | null
 ): string | null {
   if (s === null || s.type !== "file") {
     return null;
@@ -529,6 +353,5 @@ function sideText(
   if (!s.blobHash) {
     return "";
   }
-  const blob = texts.get(bytesKey(s.blobHash));
   return blob ? blobText(blob) : null;
 }

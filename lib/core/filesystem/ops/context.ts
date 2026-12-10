@@ -38,6 +38,11 @@ export interface FilesystemOpsContext<TFs> {
   readonly maxWorkspaceBytes: number | undefined;
   readonly historyRetention: "retain" | "discard";
   readonly maxReadSize: number | undefined;
+  /**
+   * Storing a blob takes more than its INSERT (a workspace byte quota, or
+   * the chunk index): store it with `storeBlobs`, not inside a statement.
+   */
+  readonly blobsNeedUpkeep: boolean;
   readonly maxSymlinkDepth: number;
 
   guardRead(userPath: string): string;
@@ -109,6 +114,11 @@ export interface FilesystemOpsContext<TFs> {
   lockVersions(tx: SqlClient, versionIds: number[]): Promise<void>;
   findLCA(tx: SqlClient, idA: number, idB: number): Promise<number | null>;
   globalVisibleCount(tx: SqlClient, versionId: number): Promise<number>;
+  /**
+   * `globalVisibleCount` as a scalar subquery on the version `versionSql`
+   * names; appends its parameters to `params` (`$1` is the workspace).
+   */
+  visibleCountSql(versionSql: string, params: SqlParam[]): string;
   fetchVisibleEntryMap(
     tx: SqlClient,
     versionId: number,

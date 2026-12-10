@@ -61,13 +61,20 @@ const label = (p: string) => `${p}${seq++}`;
 /** A new fork of main with one write of its own; the handle opens it. */
 const freshFork: Setup = async (p) => { const l = label("v"); const f = await p.fork(l); await f.writeFile(`/own${l}.txt`, l); return l; };
 /** Source "src" forked from main with a change; main also changed (no fast-forward). */
+/**
+ * Sibling forks of main: the handle opens "dst", the merge source is "src".
+ * Both change /d/b.txt (a conflict) or each writes a file of its own.
+ */
 const mergeSource = (conflict: boolean): Setup => async (p) => {
   const l = label("src");
-  const f = await p.fork(l);
-  await f.writeFile(`/m${l}.txt`, "m");
-  await f.writeFile("/d/b.txt", `theirs ${l}\n`);
-  if (conflict) { await p.writeFile("/d/b.txt", `ours ${l}\n`); } else { await p.writeFile(`/o${l}.txt`, "o"); }
+  const d = label("dst");
+  const src = await p.fork(l);
+  const dst = await p.fork(d);
+  await src.writeFile(`/m${l}.txt`, "m");
+  await src.writeFile("/d/b.txt", `theirs ${l}\n`);
+  if (conflict) { await dst.writeFile("/d/b.txt", `ours ${l}\n`); } else { await dst.writeFile(`/o${l}.txt`, "o"); }
   srcLabel = l;
+  return d;
 };
 let srcLabel = "";
 await R("exists", (fs) => fs.exists("/d/a.txt"));
