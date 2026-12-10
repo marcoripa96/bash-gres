@@ -744,7 +744,10 @@ async function runServed(
   }
   const stdout = parsed.quiet || out.length === 0 ? "" : `${out.join("\n")}\n`;
   // GNU: an error makes the status 2, unless -q selected a line.
-  const exitCode = parsed.quiet && selected ? 0 : error ? 2 : selected ? 0 : 1;
+  let exitCode = selected ? 0 : 1;
+  if (error && !(parsed.quiet && selected)) {
+    exitCode = 2;
+  }
   return { stdout, stderr, exitCode };
 }
 

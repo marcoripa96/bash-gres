@@ -16,7 +16,7 @@ import type { SqlClient } from "./helpers.js";
 const WS = "diff-test";
 
 function byPath(a: VersionDiffEntry, b: VersionDiffEntry): number {
-  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+  return a.path < b.path ? -1 : Number(a.path > b.path);
 }
 
 describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {

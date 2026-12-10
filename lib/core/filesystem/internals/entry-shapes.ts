@@ -36,9 +36,7 @@ export function sortByInternalPath<T extends { internalPath: string }>(
   return writes.sort((a, b) =>
     a.internalPath < b.internalPath
       ? -1
-      : a.internalPath > b.internalPath
-        ? 1
-        : 0
+      : Number(a.internalPath > b.internalPath)
   );
 }
 

@@ -12,6 +12,7 @@ import { versionRootIdSql } from "../internals/version-sql.js";
 import type { VersionIdParam } from "../internals/version-sql.js";
 import { op } from "./context.js";
 import type { FilesystemOpsContext } from "./context.js";
+import { changeKind } from "./fetch-page-changes.js";
 
 interface ChangeRow {
   path: string;
@@ -288,14 +289,7 @@ export const fetchVersionChanges = op(
             row.o_size,
             row.o_mtime === null ? null : new Date(row.o_mtime)
           );
-      const change: VersionDiffEntry["change"] =
-        row.p_type === null
-          ? "added"
-          : row.o_type === null
-            ? "removed"
-            : row.o_type === row.p_type
-              ? "modified"
-              : "type-changed";
+      const change = changeKind(row.p_type, row.o_type);
       const entry: VersionDiffEntry = {
         path: ctx.toUserPath(ltreeToPath(row.path)),
         change,

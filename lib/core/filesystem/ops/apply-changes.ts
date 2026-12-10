@@ -209,7 +209,7 @@ function srcCol(mode: ApplyMode, col: (typeof COLS)[number]): string {
 function applySql(plan: ApplyPlan, filter: string, countSql: string): string {
   const V = versionIdSql(2);
   const merge = plan.mode === "merge";
-  const lock = plan.dryRun ? "" : merge ? "\n         FOR UPDATE" : "";
+  const lock = !plan.dryRun && merge ? "\n         FOR UPDATE" : "";
   const lca = merge
     ? `${mergeBaseCtes("(SELECT id FROM ours_v)", "(SELECT id FROM theirs_v)")},`
     : "";
@@ -511,7 +511,7 @@ function textsOf(row: Row): ApplyConflict["texts"] {
 }
 
 /** JS order of internal paths (the order `merge()` walks candidates in). */
-const byPath = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const byPath = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
 
 /**
  * Run the apply statement on `client` (a `versionOpClient`, or an open

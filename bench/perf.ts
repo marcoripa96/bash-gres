@@ -170,12 +170,12 @@ async function time<T>(
 }
 
 function median(xs: bigint[]): bigint {
-  const sorted = [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const sorted = [...xs].sort((a, b) => (a < b ? -1 : Number(a > b)));
   return sorted[Math.floor(sorted.length / 2)]!;
 }
 
 function p95(xs: bigint[]): bigint {
-  const sorted = [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const sorted = [...xs].sort((a, b) => (a < b ? -1 : Number(a > b)));
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]!;
 }
 

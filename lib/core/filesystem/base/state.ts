@@ -179,11 +179,7 @@ export class FsStateBase {
     const { runIo } = options;
     this.embed = embed && runIo ? (texts) => runIo(() => embed(texts)) : embed;
     this.embeddingDimensions = options.embeddingDimensions;
-    this.chunking = options.chunking
-      ? options.chunking === true
-        ? {}
-        : options.chunking
-      : null;
+    this.chunking = options.chunking === true ? {} : options.chunking || null;
     this.historyRetention = options.historyRetention ?? "discard";
     this.rootDir = normalizePath(options.rootDir ?? "/");
     this.versionRootPath = normalizePath(options.versionRoot ?? "/");

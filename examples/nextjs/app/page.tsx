@@ -2,6 +2,12 @@
 
 import { useState, useRef, useEffect } from "react";
 
+const LINE_COLORS = {
+  input: "#7ec8e3",
+  stderr: "#ff6b6b",
+  stdout: "#e0e0e0",
+} as const;
+
 interface Line {
   type: "input" | "stdout" | "stderr";
   text: string;
@@ -85,12 +91,7 @@ export default function Home() {
           <div
             key={i}
             style={{
-              color:
-                line.type === "input"
-                  ? "#7ec8e3"
-                  : line.type === "stderr"
-                    ? "#ff6b6b"
-                    : "#e0e0e0",
+              color: LINE_COLORS[line.type],
               whiteSpace: "pre-wrap",
               wordBreak: "break-all",
             }}

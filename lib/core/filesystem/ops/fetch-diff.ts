@@ -84,12 +84,12 @@ export const fetchDiff = op(
     missingIds: number[];
   }> => {
     const includeContent = needsBlobContent(contentMode);
-    const sideParam = (side: DiffSide): SqlParam =>
-      typeof side === "number"
-        ? side
-        : "handle" in side
-          ? side.handle
-          : side.label;
+    const sideParam = (side: DiffSide): SqlParam => {
+      if (typeof side === "number") {
+        return side;
+      }
+      return "handle" in side ? side.handle : side.label;
+    };
     const params: SqlParam[] = [
       ctx.workspaceId,
       sideParam(ours),
@@ -97,12 +97,12 @@ export const fetchDiff = op(
       scopeLtree,
     ];
     /** The id expression of the side in `$n`. */
-    const sideSql = (side: DiffSide, n: number): string =>
-      typeof side === "number"
-        ? `$${n}`
-        : "handle" in side
-          ? versionIdSql(n)
-          : "(SELECT id FROM their_v)";
+    const sideSql = (side: DiffSide, n: number): string => {
+      if (typeof side === "number") {
+        return `$${n}`;
+      }
+      return "handle" in side ? versionIdSql(n) : "(SELECT id FROM their_v)";
+    };
     // A label is looked up once, ahead of the diff; the statement returns
     // one row flagged `their_missing` when no live version has it.
     const byLabel = typeof theirs === "object" && "label" in theirs;
@@ -232,20 +232,23 @@ export const fetchDiff = op(
     `;
     // By label: one row at least, the diff's rows (none when the label
     // has no version) joined to the lookup.
-    const sql = byLabel
-      ? `${ctes}
+    let sql: string;
+    if (byLabel) {
+      sql = `${ctes}
       SELECT d.*, t.id IS NULL AS their_missing
       FROM their_v t
       LEFT JOIN LATERAL (${select}) d ON t.id IS NOT NULL
-      ORDER BY d.path`
-      : byRootCheck
-        ? `${ctes}
+      ORDER BY d.path`;
+    } else if (byRootCheck) {
+      sql = `${ctes}
       SELECT d.*, t.found AS found_ids
       FROM ids_v t
       LEFT JOIN LATERAL (${select}) d
         ON $2::bigint = ANY (t.found) AND $3::bigint = ANY (t.found)
-      ORDER BY d.path`
-        : `${ctes}${select}`;
+      ORDER BY d.path`;
+    } else {
+      sql = `${ctes}${select}`;
+    }
 
     const result = await tx.query<
       DiffRow & {

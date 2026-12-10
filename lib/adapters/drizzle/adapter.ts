@@ -300,11 +300,12 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
   // The driver under a top-level Drizzle db (a transaction has no `$client`,
   // and must not get one: its reads belong on its own connection).
   const raw: unknown = (db as { $client?: unknown }).$client;
-  const driver = isBunSql(raw)
-    ? "bun"
-    : isPostgresJs(raw)
-      ? "postgres-js"
-      : null;
+  let driver: "bun" | "postgres-js" | null = null;
+  if (isBunSql(raw)) {
+    driver = "bun";
+  } else if (isPostgresJs(raw)) {
+    driver = "postgres-js";
+  }
   // postgres.js under Drizzle: same one-time warm-up as createPostgresClient.
   const ready =
     driver === "postgres-js" ? warmPostgresJs(raw) : Promise.resolve();

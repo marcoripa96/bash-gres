@@ -81,11 +81,10 @@ function requiredAlnumRun(source: string): number {
   };
   const quantifierAt = (j: number) => {
     const q = source[j];
-    return q === "*" || q === "?" || q === "{"
-      ? "optional"
-      : q === "+"
-        ? "plus"
-        : null;
+    if (q === "*" || q === "?" || q === "{") {
+      return "optional";
+    }
+    return q === "+" ? "plus" : null;
   };
   while (i < source.length) {
     const c = source[i]!;

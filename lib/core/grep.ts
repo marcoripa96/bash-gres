@@ -662,13 +662,15 @@ export async function grepQuery(
      ) o`;
 
   /** False for a blob known to hold no match without reading it (no -v). */
-  const mayMatch = opts.invert
-    ? "true"
-    : probe === "none"
-      ? pred.content()
-      : `CASE WHEN ${inverted}
+  let mayMatch = "true";
+  if (!opts.invert) {
+    mayMatch =
+      probe === "none"
+        ? pred.content()
+        : `CASE WHEN ${inverted}
               THEN (f.blob_hash IN (SELECT hash FROM probe)) IS TRUE
               ELSE ${pred.content()} END`;
+  }
 
   const select = (
     fileSource: string

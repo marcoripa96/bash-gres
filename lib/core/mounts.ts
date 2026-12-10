@@ -91,12 +91,13 @@ export function compileMounts(
 
   for (const spec of specs) {
     const userPath = normalizePath(spec.path);
-    const internal =
-      rootDirInternal === "/"
-        ? userPath
-        : userPath === "/"
+    let internal = userPath;
+    if (rootDirInternal !== "/") {
+      internal =
+        userPath === "/"
           ? rootDirInternal
           : normalizePath(rootDirInternal + userPath);
+    }
 
     const readonly = spec.readonly === true;
     const prev = byRoot.get(internal);

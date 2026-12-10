@@ -208,18 +208,25 @@ export function mapPageChange<TFs>(
         row.o_size,
         row.o_mtime === null ? null : new Date(row.o_mtime)
       );
-  const change: VersionDiffEntry["change"] =
-    row.p_type === null
-      ? "added"
-      : row.o_type === null
-        ? "removed"
-        : row.o_type === row.p_type
-          ? "modified"
-          : "type-changed";
+  const change = changeKind(row.p_type, row.o_type);
   return {
     path: ctx.toUserPath(ltreeToPath(row.path)),
     change,
     before,
     after,
   };
+}
+
+/** A change's kind from the node type before (parent) and after (own). */
+export function changeKind(
+  before: string | null,
+  after: string | null
+): VersionDiffEntry["change"] {
+  if (before === null) {
+    return "added";
+  }
+  if (after === null) {
+    return "removed";
+  }
+  return after === before ? "modified" : "type-changed";
 }

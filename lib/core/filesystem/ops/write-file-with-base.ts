@@ -472,19 +472,27 @@ async function readCurrent(
   };
   return {
     shape,
-    oursText:
-      nodeType === "file"
-        ? row.blob_hash === null
-          ? ""
-          : row.ours_content !== null || row.ours_binary !== null
-            ? blobText({ content: row.ours_content, binary: row.ours_binary })
-            : null
-        : null,
+    oursText: nodeType === "file" ? fileText(row) : null,
     baseFound:
       row.base_found === true || blobHashEqual(q.baseHash, EMPTY_CONTENT_HASH),
     baseText: baseTextOf(row, q.baseHash),
     baseSize: Number(row.base_size ?? 0),
   };
+}
+
+/** The destination file's text: "" without a blob, null when not text. */
+function fileText(row: {
+  blob_hash: Uint8Array | null;
+  ours_content: string | null;
+  ours_binary: Uint8Array | null;
+}): string | null {
+  if (row.blob_hash === null) {
+    return "";
+  }
+  if (row.ours_content !== null || row.ours_binary !== null) {
+    return blobText({ content: row.ours_content, binary: row.ours_binary });
+  }
+  return null;
 }
 
 function baseTextOf(

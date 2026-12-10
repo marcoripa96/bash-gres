@@ -79,11 +79,10 @@ function formatHit(hit: ChunkSearchResult): string {
   const location = `${hit.path}:${hit.startLine}-${hit.endLine}`;
   const rank = `[${hit.rank.toFixed(4)}]`;
   const text = snippet(hit);
-  const preview = hit.headingPath
-    ? text
-      ? `${hit.headingPath} — ${text}`
-      : hit.headingPath
-    : text;
+  let preview = text;
+  if (hit.headingPath) {
+    preview = text ? `${hit.headingPath} — ${text}` : hit.headingPath;
+  }
   return `${location}  ${rank}  ${preview}`;
 }
 
