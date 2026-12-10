@@ -308,7 +308,9 @@ export async function grepQuery(
      * test on probe; otherwise with a lookup per matching blob
      * (idx_fs_entries_blob_hash). Neither is a join a low estimate can turn
      * into rescans: the lookups are fenced by OFFSET 0, and probe is hashed
-     * once.
+     * once. The lookup tests the scope outside the fence: inside, a low
+     * estimate of `path <@` picks the GiST index and reads the whole scope
+     * per blob.
      */
     const invPathsCtes = (): string[] => [
       `inv_scope AS MATERIALIZED (
@@ -326,14 +328,13 @@ export async function grepQuery(
         CROSS JOIN LATERAL (
           SELECT e.path
           FROM fs_entries e
-          WHERE e.workspace_id = $1
-            AND e.blob_hash = p.hash
-            AND e.path <@ ANY (${scopes})
-            AND ${exc.sql}
-            AND ${mnt.sql}
+          WHERE e.workspace_id = $1 AND e.blob_hash = p.hash
           OFFSET 0
         ) e
         WHERE (SELECT count(*) FROM inv_scope) >= (SELECT n FROM probe_size) / 4
+          AND e.path <@ ANY (${scopes})
+          AND ${exc.sql}
+          AND ${mnt.sql}
         ORDER BY e.path)
        UNION ALL
        (SELECT DISTINCT s.path

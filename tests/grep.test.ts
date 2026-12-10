@@ -443,9 +443,11 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
         "/narrow/d.txt",
         "/narrow/skip/c.txt",
       ]);
-      expect(
-        (await fs.grep("shared needle", scope)).map((h) => h.path)
-      ).toEqual(["/narrow/d.txt", "/narrow/skip/c.txt"]);
+      const hits = await fs.grep("shared needle", scope);
+      expect(hits.map((h) => h.path)).toEqual([
+        "/narrow/d.txt",
+        "/narrow/skip/c.txt",
+      ]);
       const excluded = new PgFileSystem({
         db: client,
         workspaceId: WS,

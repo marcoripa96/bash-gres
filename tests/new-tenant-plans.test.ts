@@ -124,8 +124,8 @@ function explaining(inner: SqlClient, log: Explained[]): SqlClient {
   const wrap = (c: SqlClient): SqlClient => ({
     async query<T>(text: string, params?: SqlParam[]): Promise<QueryResult<T>> {
       if (
-        /^\s*(WITH|SELECT)\b/i.test(text) &&
-        !/^\s*SELECT set_config/i.test(text)
+        /^\s*(?:WITH|SELECT)\b/iu.test(text) &&
+        !/^\s*SELECT set_config/iu.test(text)
       ) {
         const r = await c.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(
           `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`,
@@ -227,7 +227,8 @@ describe("plans for a workspace the statistics do not know", () => {
       30,
       async () => {
         const f = fork();
-        const [head] = (await f.listHistory({ limit: 1 })).entries;
+        const history = await f.listHistory({ limit: 1 });
+        const [head] = history.entries;
         return f.versionDiff(head!.versionId, { includeContent: true });
       },
     ],
@@ -246,7 +247,8 @@ describe("plans for a workspace the statistics do not know", () => {
       BIG,
       async () => {
         const f = fork("big");
-        const [head] = (await f.listHistory({ limit: 1 })).entries;
+        const history = await f.listHistory({ limit: 1 });
+        const [head] = history.entries;
         return f.versionDiff(head!.versionId);
       },
     ],
