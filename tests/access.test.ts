@@ -11,7 +11,6 @@ import { Bash } from "just-bash";
 
 import { trustedIo } from "../lib/adapters/just-bash/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
-import { FsError } from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";

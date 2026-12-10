@@ -94,7 +94,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
       await main.init();
       await main.writeFile("/a.txt", "X");
       const branch1 = await main.fork("b1");
-      const branch2 = await main.fork("b2");
+      await main.fork("b2");
       await branch1.writeFile("/a.txt", "Y");
       // branch2 leaves /a.txt alone
 

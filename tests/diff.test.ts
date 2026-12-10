@@ -133,7 +133,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
       await a.init();
       await a.writeFile("/same.txt", "unchanged");
       await a.writeFile("/also-same.txt", "unchanged");
-      const b = await a.fork("b");
+      await a.fork("b");
       // No edits in b.
 
       const diff = await a.diff("b");

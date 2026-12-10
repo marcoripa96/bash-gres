@@ -179,7 +179,7 @@ describe.each(TEST_ADAPTERS)(
       });
       await main.init();
       await main.writeFile("/same.txt", "X");
-      const exp = await main.fork("exp");
+      await main.fork("exp");
       // exp inherits /same.txt unchanged.
 
       const result = await main.cherryPick("exp", ["/same.txt"]);

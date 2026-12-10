@@ -1,4 +1,3 @@
-import { CodeBlock } from "@/components/code-block";
 import { CodeTabs } from "@/components/code-tabs";
 import { DriverTabProvider } from "@/components/driver-tab-context";
 import { highlight } from "@/lib/highlight";

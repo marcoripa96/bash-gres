@@ -229,7 +229,7 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
         const pick = await m.fork("pick");
         const rev = await m.fork("rev");
         await rev.writeFile("/dir/a.md", "changed\n");
-        const mat = await m.fork("mat");
+        await m.fork("mat");
         const det = await m.fork("det");
         const counter = { statements: 0, transactions: 0 };
         const ops: [string, string, (fs: PgFileSystem) => Promise<unknown>][] =

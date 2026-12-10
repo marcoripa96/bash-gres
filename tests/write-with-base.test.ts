@@ -100,10 +100,6 @@ describe.each(TEST_ADAPTERS)("writeFileWithBase [%s]", (_name, factory) => {
     return fs;
   }
 
-  async function storedHashOf(path: string, fs: PgFileSystem): Promise<string> {
-    return contentHash(await fs.readFile(path));
-  }
-
   describe("base matches", () => {
     it("writes the content, by content or by hash, and reports its hash", async () => {
       const fs = await open();
