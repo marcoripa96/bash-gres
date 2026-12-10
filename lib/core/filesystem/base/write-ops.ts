@@ -829,7 +829,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
   }
 
   /** Chunk rows of many blobs in multi-row inserts (no-op on an empty set). */
-  private async insertChunkRowsFor(
+  protected async insertChunkRowsFor(
     tx: SqlClient,
     blobs: { hash: Uint8Array; chunks: MarkdownChunk[] }[]
   ): Promise<void> {

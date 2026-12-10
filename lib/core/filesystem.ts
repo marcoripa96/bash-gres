@@ -65,7 +65,10 @@ import {
   visibleEntriesSql,
 } from "./search.js";
 import type { ChunkSearchOpts } from "./search.js";
-import { PROBE_FUNCTION_CHECK_SETTING } from "./tx-settings.js";
+import {
+  BLOB_GUARD_SETTING,
+  PROBE_FUNCTION_CHECK_SETTING,
+} from "./tx-settings.js";
 import type {
   SqlClient,
   TxSettings,
@@ -1063,12 +1066,14 @@ export class PgFileSystem extends FsFusedWritesBase {
       } catch (error) {
         rethrowMissingChunkTable(error);
       }
-      let chunks = 0;
-      for (const row of r.rows) {
-        const rows = chunkMarkdown(row.content, this.chunking ?? undefined);
-        await this.insertChunkRows(tx, row.hash, rows);
-        chunks += rows.length;
-      }
+      // Every blob's rows in multi-row inserts: the statement count follows
+      // the rows (4000 a statement), not the blobs.
+      const blobs = r.rows.map((row) => ({
+        hash: row.hash,
+        chunks: chunkMarkdown(row.content, this.chunking ?? undefined),
+      }));
+      await this.insertChunkRowsFor(tx, blobs);
+      const chunks = blobs.reduce((n, b) => n + b.chunks.length, 0);
       return { blobs: r.rows.length, chunks };
     });
   }
@@ -1114,44 +1119,53 @@ export class PgFileSystem extends FsFusedWritesBase {
         ...vis.params,
       ];
       try {
-        const totalRow = await tx.query<{ count: number | string }>(
-          `WITH visible AS (
-             ${vis.sql}
-           )
-           SELECT COUNT(DISTINCT c.content_hash) AS count
-           FROM fs_blob_chunks c
-           WHERE c.workspace_id = $1
-             AND EXISTS (
-               SELECT 1 FROM visible v
-               WHERE v.node_type = 'file' AND v.blob_hash = c.blob_hash
-             )`,
-          visParams
-        );
-        const missRows = await tx.query<{
-          content_hash: Uint8Array;
-          content: string;
+        // One statement: the visible chunks' keys (no content) once, their
+        // distinct count, and the content of each distinct miss, fetched
+        // back by primary key. Always one row: `total`, with the misses as
+        // further rows (`content_hash` NULL when there are none).
+        const r = await tx.query<{
+          total: number | string;
+          content_hash: Uint8Array | null;
+          content: string | null;
         }>(
           `WITH visible AS (
              ${vis.sql}
-           )
-           SELECT DISTINCT ON (c.content_hash) c.content_hash, c.content
-           FROM fs_blob_chunks c
-           WHERE c.workspace_id = $1
-             AND EXISTS (
-               SELECT 1 FROM visible v
-               WHERE v.node_type = 'file' AND v.blob_hash = c.blob_hash
-             )
-             AND NOT EXISTS (
+           ),
+           vc AS MATERIALIZED (
+             SELECT c.content_hash, c.blob_hash, c.chunk_index
+             FROM fs_blob_chunks c
+             WHERE c.workspace_id = $1
+               AND EXISTS (
+                 SELECT 1 FROM visible v
+                 WHERE v.node_type = 'file' AND v.blob_hash = c.blob_hash
+               )
+           ),
+           misses AS (
+             SELECT DISTINCT ON (vc.content_hash) vc.content_hash, c.content
+             FROM vc
+             JOIN fs_blob_chunks c
+               ON c.workspace_id = $1 AND c.blob_hash = vc.blob_hash
+              AND c.chunk_index = vc.chunk_index
+             WHERE NOT EXISTS (
                SELECT 1 FROM fs_chunk_embeddings emb
-               WHERE emb.workspace_id = $1 AND emb.content_hash = c.content_hash
+               WHERE emb.workspace_id = $1 AND emb.content_hash = vc.content_hash
              )
-           ORDER BY c.content_hash`,
+             ORDER BY vc.content_hash
+           )
+           SELECT (SELECT COUNT(DISTINCT content_hash) FROM vc) AS total,
+                  m.content_hash, m.content
+           FROM (SELECT 1) one
+           LEFT JOIN misses m ON true
+           ORDER BY m.content_hash`,
           visParams
         );
-        return {
-          total: Number(totalRow.rows[0]?.count ?? 0),
-          misses: missRows.rows,
-        };
+        const misses: { content_hash: Uint8Array; content: string }[] = [];
+        for (const row of r.rows) {
+          if (row.content_hash !== null && row.content !== null) {
+            misses.push({ content_hash: row.content_hash, content: row.content });
+          }
+        }
+        return { total: Number(r.rows[0]?.total ?? 0), misses };
       } catch (error) {
         rethrowMissingEmbeddingTable(error);
       }
@@ -1176,18 +1190,22 @@ export class PgFileSystem extends FsFusedWritesBase {
         params.push(batch[j]!.content_hash, `[${vectors[j]!.join(",")}]`);
         tuples.push(`($1, $${params.length - 1}, $${params.length}::vector)`);
       }
-      await this.withWorkspace(async (tx) => {
-        try {
-          await tx.query(
-            `INSERT INTO fs_chunk_embeddings (workspace_id, content_hash, embedding)
-             VALUES ${tuples.join(", ")}
-             ON CONFLICT (workspace_id, content_hash) DO NOTHING`,
-            params
-          );
-        } catch (error) {
-          rethrowMissingEmbeddingTable(error);
-        }
-      });
+      // One statement, sent with its settings; they take the blob guard
+      // shared, as a write transaction's first statement does (so
+      // dropWorkspace waits for it). In a facade, its transaction.
+      const client =
+        this.txClient ??
+        this.readClientWith([[BLOB_GUARD_SETTING, this.workspaceId]]);
+      try {
+        await client.query(
+          `INSERT INTO fs_chunk_embeddings (workspace_id, content_hash, embedding)
+           VALUES ${tuples.join(", ")}
+           ON CONFLICT (workspace_id, content_hash) DO NOTHING`,
+          params
+        );
+      } catch (error) {
+        rethrowMissingEmbeddingTable(error);
+      }
       embedded += batch.length;
     }
     return { chunks: total, cacheHits: total - misses.length, embedded };
