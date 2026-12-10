@@ -9,7 +9,7 @@ import type { SqlClient } from "../lib/core/types.js";
 import { TEST_DB_URL } from "./test-db.js";
 
 // Re-export for convenience
-export type { SqlClient };
+export type { SqlClient } from "../lib/core/types.js";
 
 export { TEST_DB_URL, WORKER_TAG } from "./test-db.js";
 

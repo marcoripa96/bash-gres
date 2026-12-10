@@ -1107,7 +1107,7 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
         [workspaceId, label]
       );
       const v = r.rows[0]?.parent_version_id;
-      return v == null ? null : Number(v);
+      return v === null || v === undefined ? null : Number(v);
     }
 
     async function getVersionId(
@@ -1215,7 +1215,7 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       });
       await v1.init();
       const v2 = await v1.fork("v2");
-      const v3 = await v2.fork("v3");
+      await v2.fork("v3");
 
       expect(await getParentId(WS, "v2")).toBe(await getVersionId(WS, "v1"));
       expect(await getParentId(WS, "v3")).toBe(await getVersionId(WS, "v2"));

@@ -32,7 +32,7 @@ export function FloatingToc({ items }: { items: TocItem[] }) {
     const observers: IntersectionObserver[] = [];
 
     for (const item of items) {
-      const el = document.getElementById(item.id);
+      const el = document.querySelector(`#${CSS.escape(item.id)}`);
       if (!el) {
         continue;
       }
@@ -50,7 +50,11 @@ export function FloatingToc({ items }: { items: TocItem[] }) {
       observers.push(observer);
     }
 
-    return () => observers.forEach((o) => o.disconnect());
+    return () => {
+      for (const o of observers) {
+        o.disconnect();
+      }
+    };
   }, [items]);
 
   // Show after scrolling past hero, hide near bottom

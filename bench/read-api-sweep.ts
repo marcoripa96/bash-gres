@@ -52,7 +52,7 @@ const now = performance.now.bind(performance);
 /** Hashed bag of words: deterministic, and similar text lands nearby. */
 async function fakeEmbed(texts: string[]): Promise<number[][]> {
   return texts.map((text) => {
-    const v = new Array<number>(dims).fill(0);
+    const v = Array.from({ length: dims }, () => 0);
     for (const word of text.toLowerCase().split(/\W+/u)) {
       if (!word) {
         continue;

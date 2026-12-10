@@ -9,7 +9,9 @@ import { createPostgresClient, PgFileSystem } from "./index.js";
 const WORKSPACE_ID = "postgres-adapter-prepare-test";
 
 /** One connection, so pg_prepared_statements shows this client's statements. */
-function oneConnection(options: postgres.Options<{}> = {}): postgres.Sql {
+function oneConnection(
+  options: postgres.Options<Record<string, never>> = {}
+): postgres.Sql {
   return postgres(TEST_DB_URL, { onnotice: () => {}, max: 1, ...options });
 }
 
@@ -26,7 +28,7 @@ async function preparedStatements(sql: postgres.Sql): Promise<string[]> {
 
 describe("postgres.js adapter: prepare option", () => {
   const open: postgres.Sql[] = [];
-  const connect = (options?: postgres.Options<{}>) => {
+  const connect = (options?: postgres.Options<Record<string, never>>) => {
     const sql = oneConnection(options);
     open.push(sql);
     return sql;

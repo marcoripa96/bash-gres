@@ -132,11 +132,9 @@ const mergeSource =
     const dst = await p.fork(d);
     await src.writeFile(`/m${l}.txt`, "m");
     await src.writeFile("/d/b.txt", `theirs ${l}\n`);
-    if (conflict) {
-      await dst.writeFile("/d/b.txt", `ours ${l}\n`);
-    } else {
-      await dst.writeFile(`/o${l}.txt`, "o");
-    }
+    await (conflict
+      ? dst.writeFile("/d/b.txt", `ours ${l}\n`)
+      : dst.writeFile(`/o${l}.txt`, "o"));
     srcLabel = l;
     return d;
   };

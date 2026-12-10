@@ -465,7 +465,10 @@ describe("dropWorkspace against concurrent writers", () => {
     await written.wait;
 
     let done = false;
-    const drop = dropWorkspace(client, WS).then((r) => ((done = true), r));
+    const drop = dropWorkspace(client, WS).then((r) => {
+      done = true;
+      return r;
+    });
     await waitForLockWaiters(client, 1);
     expect(done).toBe(false);
     g.open();
@@ -556,7 +559,10 @@ describe("dropWorkspace against concurrent writers", () => {
     });
     await locked.wait;
     let done = false;
-    const drop = dropWorkspace(client, WS).then((r) => ((done = true), r));
+    const drop = dropWorkspace(client, WS).then((r) => {
+      done = true;
+      return r;
+    });
     await waitForLockWaiters(client, 1);
     expect(done).toBe(false);
     g.open();

@@ -267,15 +267,13 @@ function formatTable(
   results: Map<string, Sample[]>
 ): string {
   const adapters = [...results.keys()];
-  const lines: string[] = [];
-
-  lines.push(
+  const lines: string[] = [
     "",
     "### Total elapsed",
     "",
     `| Scenario | ${adapters.join(" | ")} |`,
-    `| --- | ${adapters.map(() => "---").join(" | ")} |`
-  );
+    `| --- | ${adapters.map(() => "---").join(" | ")} |`,
+  ];
   for (const scenario of scenarios) {
     const row: string[] = [scenario];
     for (const adapter of adapters) {

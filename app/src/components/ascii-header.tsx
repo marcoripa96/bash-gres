@@ -31,7 +31,7 @@ const CELLS: Cell[] = [];
 const NON_SPACE: number[] = [];
 // 2D grid: GRID[row][col] = index into CELLS (or -1 for spaces/newlines)
 const GRID: number[][] = Array.from({ length: ROWS }, () =>
-  new Array(COLS).fill(-1)
+  Array.from({ length: COLS }, () => -1)
 );
 
 {

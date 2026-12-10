@@ -153,10 +153,8 @@ describe("compileGrepPattern", () => {
   });
 
   describe("indexable: every match holds three letters or digits in a row", () => {
-    const indexable = (
-      p: string | string[],
-      o: GrepPatternOptions = { syntax: "extended" }
-    ) => compileGrepPattern(p, o).indexable;
+    const indexable = (p: string | string[], o?: GrepPatternOptions) =>
+      compileGrepPattern(p, o ?? { syntax: "extended" }).indexable;
 
     it("judges literals by their longest alphanumeric run", () => {
       expect(indexable("abc")).toBe(true);

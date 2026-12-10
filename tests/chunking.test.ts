@@ -18,13 +18,13 @@ function expectExactSlices(text: string, chunks: MarkdownChunk[]): void {
 }
 
 function expectOrderedNonOverlapping(chunks: MarkdownChunk[]): void {
-  chunks.forEach((chunk, i) => {
+  for (const [i, chunk] of chunks.entries()) {
     expect(chunk.index).toBe(i);
     expect(chunk.endLine).toBeGreaterThanOrEqual(chunk.startLine);
     if (i > 0) {
       expect(chunk.startLine).toBeGreaterThan(chunks[i - 1]!.endLine);
     }
-  });
+  }
 }
 
 describe("chunkMarkdown", () => {

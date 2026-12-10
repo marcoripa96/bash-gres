@@ -338,14 +338,15 @@ function shape(
   exitCode: number,
   sorted: boolean
 ): Run {
+  let out = stdout;
   if (sorted) {
     const lines = stdout.split("\n");
     if (lines.at(-1) === "") {
       lines.pop();
     }
-    stdout = lines.sort().join("\n");
+    out = lines.sort().join("\n");
   }
-  return { stdout, exitCode, stderr: stderr.length > 0 };
+  return { stdout: out, exitCode, stderr: stderr.length > 0 };
 }
 
 const [, factory] = TEST_ADAPTERS[0]!;
@@ -367,7 +368,7 @@ describe.skipIf(!hasGnuGrep())("GNU grep's tests, ported", () => {
     await fs.init();
     dir = mkdtempSync(join(tmpdir(), "bash-gres-grep-gnu-"));
     const writes: { path: string; content: string }[] = [];
-    cases.forEach((c, i) => {
+    for (const [i, c] of cases.entries()) {
       // An empty dir for the cases with no files.
       writes.push({ path: `/t${i}/.keep`, content: "" });
       mkdirSync(join(dir, `t${i}`), { recursive: true });
@@ -377,7 +378,7 @@ describe.skipIf(!hasGnuGrep())("GNU grep's tests, ported", () => {
         mkdirSync(dirname(join(dir, `t${i}`, path)), { recursive: true });
         writeFileSync(join(dir, `t${i}`, path), content);
       }
-    });
+    }
     await fs.writeFiles(writes);
     const fallback = (args: string[], ctx: CommandContext) => {
       fallbacks++;

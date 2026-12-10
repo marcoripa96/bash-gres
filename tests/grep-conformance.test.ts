@@ -31,7 +31,7 @@ const SUITES: { name: string; syntax: "basic" | "extended" }[] = [
 
 function loadCases(name: string): Case[] {
   const text = readFileSync(
-    new URL(`./fixtures/gnu-grep/${name}.tests`, import.meta.url),
+    new URL(`fixtures/gnu-grep/${name}.tests`, import.meta.url),
     "utf-8"
   );
   const cases: Case[] = [];

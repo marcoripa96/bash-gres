@@ -28,9 +28,8 @@ function q(a: number[], p: number): string {
   if (a.length === 0) {
     return "-";
   }
-  return [...a]
-    .sort((x, y) => x - y)
-    [Math.min(a.length - 1, Math.floor(a.length * p))]!.toFixed(2);
+  const sorted = [...a].sort((x, y) => x - y);
+  return sorted[Math.min(a.length - 1, Math.floor(a.length * p))]!.toFixed(2);
 }
 
 /** Times the statements whose text matches `re`. */

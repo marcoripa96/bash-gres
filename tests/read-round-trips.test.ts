@@ -308,11 +308,9 @@ describe.each(TEST_ADAPTERS)("read round trips [%s]", (_name, factory) => {
     for (const index of [true, false]) {
       for (const [name, op] of ops) {
         it(`${name} ${index ? "with" : "without"} the trigram index: one round trip`, async () => {
-          if (index) {
-            await setup(client, { enableTrigramSearch: true });
-          } else {
-            await client.query(`DROP INDEX IF EXISTS ${GREP_TRGM_INDEX}`);
-          }
+          await (index
+            ? setup(client, { enableTrigramSearch: true })
+            : client.query(`DROP INDEX IF EXISTS ${GREP_TRGM_INDEX}`));
           const r = await roundTrips(client, op);
           expect({ cold: r.cold, warm: r.warm }).toEqual({ cold: 1, warm: 1 });
           const files = await roundTrips(client, (fs) =>

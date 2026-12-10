@@ -251,9 +251,9 @@ for (const [name, op] of OPS) {
     captured = [];
     await op(fs, warm ? 1 : 0);
     // The statement that does the work: the last one sent.
-    const main = captured
-      .filter((c) => !/^\s*SELECT\s+set_config/iu.test(c.text))
-      .at(-1)!;
+    const main = captured.findLast(
+      (c) => !/^\s*SELECT\s+set_config/iu.test(c.text)
+    )!;
     texts.push(main.text);
     // Run each twice; keep the second (warm buffers).
     await explain(main);

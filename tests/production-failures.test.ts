@@ -432,7 +432,7 @@ describe("production failure modes", () => {
         const slice = await fs.readFileRange("/big.bin", { offset, limit: 26 });
         let expected = "";
         for (let i = 0; i < 26; i++) {
-          expected += String.fromCharCode(0x41 + ((offset + i) % 26));
+          expected += String.fromCodePoint(0x41 + ((offset + i) % 26));
         }
         expect(slice).toBe(expected);
       }

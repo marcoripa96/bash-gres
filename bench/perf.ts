@@ -20,7 +20,6 @@ import postgresLib from "postgres";
 import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { setup } from "../lib/core/setup.js";
-import type { SqlClient } from "../lib/core/types.js";
 
 const TEST_DB_URL =
   process.env["TEST_DATABASE_URL"] ??
@@ -772,13 +771,12 @@ function printHeader(title: string) {
 
 function writeResults(label: string) {
   const ts = new Date().toISOString();
-  const lines: string[] = [];
-  lines.push(
+  const lines: string[] = [
     `\n## ${label}  _(${ts})_`,
     "",
     "| Scenario | Metric | Value |",
-    "| --- | --- | --- |"
-  );
+    "| --- | --- | --- |",
+  ];
   for (const r of results) {
     lines.push(`| ${r.scenario} | ${r.metric} | ${r.value} |`);
   }
