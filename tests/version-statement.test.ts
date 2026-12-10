@@ -91,8 +91,13 @@ describe.each(TEST_ADAPTERS)("version statement [%s]", (_name, factory) => {
     const dropping: SqlClient = {
       query: (text, params) => client.query(text, params),
       transaction: (fn) => client.transaction(fn),
-      queryWithSettings: async (settings, text, params, plan) => {
-        const { rows, rowCount } = await queryWithSettings(
+      queryWithSettings: async <T>(
+        settings: TxSettings,
+        text: string,
+        params?: SqlParam[],
+        plan?: TxPlan
+      ) => {
+        const { rows, rowCount } = await queryWithSettings<T>(
           client,
           settings,
           text,

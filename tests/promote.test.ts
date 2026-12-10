@@ -139,7 +139,7 @@ describe.each(TEST_ADAPTERS)(
 
         const labels = await fs.listVersions();
         expect(labels).toContain("main");
-        expect(labels).toContain(result.displacedLabel);
+        expect(labels).toContain(result.displacedLabel!);
       });
 
       it("rolling back transaction() leaves the outer instance label unchanged", async () => {
@@ -237,7 +237,7 @@ describe.each(TEST_ADAPTERS)(
 
         // The displaced previous main still exists.
         const labels = await fs.listVersions();
-        expect(labels).toContain(result.displacedLabel);
+        expect(labels).toContain(result.displacedLabel!);
       });
 
       it("dropPrevious: true hides the displaced label but keeps git-like history", async () => {

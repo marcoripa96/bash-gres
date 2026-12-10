@@ -285,17 +285,19 @@ describe.each(TEST_ADAPTERS)(
         h.utimes(`/q/${i}/a/b.txt`, new Date(0), new Date(0))
       );
       await each((h, i) => h.cp(`/q/${i}`, `/cp/${i}`, { recursive: true }));
-      await each((h, i) =>
-        expect(h.rm(`/missing-${i}`)).rejects.toMatchObject({ code: "ENOENT" })
-      );
-      await each((h) =>
-        expect(h.mkdir("/q")).rejects.toMatchObject({ code: "EEXIST" })
-      );
-      await each((h, i) =>
-        expect(h.writeFile(`/f.txt/${i}`, "x")).rejects.toMatchObject({
+      await each(async (h, i) => {
+        await expect(h.rm(`/missing-${i}`)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      });
+      await each(async (h) => {
+        await expect(h.mkdir("/q")).rejects.toMatchObject({ code: "EEXIST" });
+      });
+      await each(async (h, i) => {
+        await expect(h.writeFile(`/f.txt/${i}`, "x")).rejects.toMatchObject({
           code: "ENOTDIR",
-        })
-      );
+        });
+      });
 
       const lines = (await fs.readFile("/log")).split("\n").filter(Boolean);
       expect(lines.toSorted((a, b) => Number(a) - Number(b))).toEqual(

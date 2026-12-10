@@ -51,7 +51,7 @@
     "test": "bun scripts/test.ts",
     "test:quick": "TEST_ADAPTERS=postgres bun scripts/test.ts",
     "test:db": "docker compose up -d --wait postgres-fast",
-    "typecheck": "bun check --no-script",
+    "typecheck": "bun check --no-script -p tsconfig.check.json",
     "bench": "bun bench/perf.ts",
     "bench:adapters": "bun bench/adapter-perf.ts",
     "bench:writefile": "bun bench/writefile-profile.ts",

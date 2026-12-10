@@ -487,7 +487,7 @@ describe.each(TEST_ADAPTERS)(
             });
             for (const e of await fs.walk("/")) {
               out.push(
-                `${versionId}:${e.path}:${e.type === "file" ? await fs.readFile(e.path) : ""}`
+                `${versionId}:${e.path}:${e.isFile ? await fs.readFile(e.path) : ""}`
               );
             }
           }

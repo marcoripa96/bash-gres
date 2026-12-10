@@ -307,7 +307,7 @@ const VERSION_OPS: Op[] = [
   },
 ];
 
-const OPS: Op[] = [
+const ALL_OPS: Op[] = [
   { name: "exists (hit)", run: (fs, i) => fs.exists(pathOf(i)) },
   { name: "exists (miss)", run: (fs, i) => fs.exists(`/docs/missing-${i}.md`) },
   { name: "stat", run: (fs, i) => fs.stat(pathOf(i)) },
@@ -536,7 +536,9 @@ const OPS: Op[] = [
     run: (_fs, _i, fork: PgFileSystem) => fork.dispose(),
   },
   ...VERSION_OPS,
-].filter(
+];
+
+const OPS = ALL_OPS.filter(
   (op) =>
     !process.env["BENCH_OPS"] ||
     new RegExp(process.env["BENCH_OPS"], "u").test(op.name)

@@ -9,7 +9,12 @@ import {
 
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { queryWithSettings } from "../lib/core/tx-settings.js";
-import type { SqlClient, SqlParam } from "../lib/core/types.js";
+import type {
+  SqlClient,
+  SqlParam,
+  TxPlan,
+  TxSettings,
+} from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 
@@ -265,7 +270,7 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
         const ops: [
           string,
           (fs: PgFileSystem) => Promise<unknown>,
-          unknown,
+          string,
           Counter,
         ][] = [
           [
@@ -564,7 +569,7 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
 
       await m.fork("d");
       await duringWrite("d", () => m.deleteVersion("d"));
-      expect((await m.listVersions()).map((v) => v.label)).not.toContain("d");
+      expect(await m.listVersions()).not.toContain("d");
     });
 
     it("fork does not wait for a transaction writing its parent", async () => {
@@ -671,8 +676,13 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
       const hooking: SqlClient = {
         query: (text, params) => client.query(text, params),
         transaction: (fn) => client.transaction(fn),
-        queryWithSettings: async (settings, text, params, plan) => {
-          const r = await queryWithSettings(
+        queryWithSettings: async <T>(
+          settings: TxSettings,
+          text: string,
+          params?: SqlParam[],
+          plan?: TxPlan
+        ) => {
+          const r = await queryWithSettings<T>(
             client,
             settings,
             text,

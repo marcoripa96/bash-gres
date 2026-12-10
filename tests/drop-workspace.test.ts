@@ -502,7 +502,7 @@ describe("dropWorkspace against concurrent writers", () => {
       quota.writeFile("/d/e/f.md", "y"),
       quota.mkdir("/m/n", { recursive: true }),
       quota.rm("/a.md"),
-    ].map(settle);
+    ].map((p) => settle<unknown>(p));
     await waitForLockWaiters(client, writes.length);
     g.open();
     await dropper;
@@ -606,7 +606,7 @@ describe("dropWorkspace against concurrent writers", () => {
             () => fs.rm(`/w${i}`, { recursive: true, force: true }),
             () => fs.cp("/seed.md", `/copy${i}.md`),
           ];
-          const out = await settle(ops[n % ops.length]!());
+          const out = await settle<unknown>(ops[n % ops.length]!());
           if (!out.ok) {
             errors.push(out.error);
           }

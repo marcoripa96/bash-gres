@@ -219,11 +219,12 @@ describe.each(TEST_ADAPTERS)("read round trips [%s]", (_name, factory) => {
     });
 
     it("plain reads stay one round trip", async () => {
-      for (const op of [
-        (fs: PgFileSystem) => fs.readFile("/d/a.txt"),
-        (fs: PgFileSystem) => fs.readFileBuffer("/d/a.txt"),
-        (fs: PgFileSystem) => fs.realpath("/d/a.txt"),
-      ]) {
+      const ops: ((fs: PgFileSystem) => Promise<unknown>)[] = [
+        (fs) => fs.readFile("/d/a.txt"),
+        (fs) => fs.readFileBuffer("/d/a.txt"),
+        (fs) => fs.realpath("/d/a.txt"),
+      ];
+      for (const op of ops) {
         const r = await roundTrips(client, op);
         expect({ cold: r.cold, warm: r.warm }).toEqual({ cold: 1, warm: 1 });
       }
