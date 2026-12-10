@@ -912,7 +912,7 @@ export class PgFileSystem extends FsFusedWritesBase {
            ORDER BY chunk_index`,
           [this.workspaceId, entry.blob_hash]
         );
-        rows = r.rows;
+        ({ rows } = r);
       } catch (error) {
         rethrowMissingChunkTable(error);
       }

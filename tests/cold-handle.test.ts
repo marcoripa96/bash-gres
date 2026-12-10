@@ -51,8 +51,7 @@ describe.each(TEST_ADAPTERS)("cold handle [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
   });
 
   afterAll(async () => {

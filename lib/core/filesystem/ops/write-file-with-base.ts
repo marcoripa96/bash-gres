@@ -175,7 +175,7 @@ export const writeFileWithBase = op(
         if (!cur.baseFound) {
           throw new FsBaseUnavailableError(userPath, base.hex);
         }
-        baseText = cur.baseText;
+        ({ baseText } = cur);
       }
 
       const mode = cur.shape?.mode ?? 0o644;

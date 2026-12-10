@@ -90,8 +90,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
     await setup(client, {
       enableRLS: false,
       enableFullTextSearch: false,

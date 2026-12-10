@@ -170,8 +170,7 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
     // fs_chunk_embeddings exists only under vector search.
     await setup(client, {
       enableRLS: false,

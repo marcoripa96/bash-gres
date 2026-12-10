@@ -47,8 +47,7 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
   });
 
   afterAll(async () => {

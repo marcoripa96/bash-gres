@@ -51,8 +51,7 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
     beforeAll(async () => {
       await ensureSetup();
       const test = factory();
-      client = test.client;
-      teardown = test.teardown;
+      ({ client, teardown } = test);
       if (mode === "index") {
         await setup(client, {
           enableRLS: false,

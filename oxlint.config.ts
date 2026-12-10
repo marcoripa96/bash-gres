@@ -34,6 +34,16 @@ export default defineConfig({
     // awaiting. Dropping `async` turns a synchronous throw into an exception
     // at the call instead of a rejection.
     "require-await": "off",
+    // Objects only. `const [row] = r.rows` reads the rows through the array
+    // iterator where `r.rows[0]` is a plain index (rows come from drivers and
+    // users' SqlClients), and `const [, , , max] = m` hides which group it is.
+    "prefer-destructuring": [
+      "error",
+      {
+        VariableDeclarator: { array: false, object: true },
+        AssignmentExpression: { array: false, object: true },
+      },
+    ],
     // The long functions are the grep option parser and runner, the POSIX
     // regex translator, Myers' bisection, the markdown chunker, the fused
     // write builders: one pass each, kept whole so the order of their cases

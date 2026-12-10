@@ -78,8 +78,7 @@ describe.each(TEST_ADAPTERS)("writeFileWithBase [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
   });
 
   afterAll(async () => {
@@ -347,7 +346,7 @@ describe.each(TEST_ADAPTERS)("writeFileWithBase [%s]", (_name, factory) => {
       await fs.writeFileWithBase("/doc.md", "mine", {
         base: { content: "base" },
         resolve: (c) => {
-          ours = c.ours;
+          ({ ours } = c);
           return { content: "mine" };
         },
       });

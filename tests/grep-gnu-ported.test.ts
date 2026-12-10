@@ -361,8 +361,7 @@ describe.skipIf(!hasGnuGrep())("GNU grep's tests, ported", () => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
     await resetWorkspace(client, WS);
     fs = new PgFileSystem({ runIo: trustedIo, db: client, workspaceId: WS });
     await fs.init();

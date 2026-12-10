@@ -66,8 +66,7 @@ describe("grep conformance (GNU grep's Spencer, BRE and ERE cases)", () => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
     await resetWorkspace(client, WS);
     fs = new PgFileSystem({ db: client, workspaceId: WS });
     await fs.init();

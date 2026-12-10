@@ -67,8 +67,7 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
     // The global setup runs with FTS off; layer the bm25 indexes on top
     // (idempotent — this is exactly the documented migration path).
     await setup(client, { enableRLS: false, enableFullTextSearch: true });
