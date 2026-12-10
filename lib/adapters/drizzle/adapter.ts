@@ -10,6 +10,7 @@ import {
   awaitsCommit,
   beginWithSettingsRow,
   beginWithSettingsSql,
+  settledValues,
   settingsStatements,
 } from "../../core/tx-settings.js";
 import type {
@@ -223,7 +224,9 @@ function isBunSql(raw: unknown): raw is BunSqlLike {
   );
 }
 
-function isPostgresJs(raw: unknown): raw is PostgresJsLike {
+function isPostgresJs(
+  raw: unknown
+): raw is PostgresJsLike & { options?: { prepare?: boolean } } {
   return isTopLevelSql(raw);
 }
 
@@ -263,18 +266,11 @@ async function bunQueryWithSettings(
     () => r.release(),
     () => r.release()
   );
-  const settled = await Promise.allSettled([...head, query]);
-  for (const one of settled) {
-    if (one.status === "rejected") {
-      throw one.reason;
-    }
-  }
+  const results = settledValues(await Promise.allSettled([...head, query]));
   if (awaitsCommit(plan)) {
     await commit;
   }
-  const [lastHead, value] = (
-    settled.slice(-2) as PromiseFulfilledResult<unknown>[]
-  ).map((one) => one.value);
+  const [lastHead, value] = results.slice(-2);
   return {
     value,
     settingsRow: unprepared
@@ -301,15 +297,10 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
   // The driver under a top-level Drizzle db (a transaction has no `$client`,
   // and must not get one: its reads belong on its own connection).
   const raw: unknown = (db as { $client?: unknown }).$client;
-  let driver: "bun" | "postgres-js" | null = null;
-  if (isBunSql(raw)) {
-    driver = "bun";
-  } else if (isPostgresJs(raw)) {
-    driver = "postgres-js";
-  }
+  const bunSql = isBunSql(raw) ? raw : null;
+  const postgresJs = bunSql === null && isPostgresJs(raw) ? raw : null;
   // postgres.js under Drizzle: same one-time warm-up as createPostgresClient.
-  const ready =
-    driver === "postgres-js" ? warmPostgresJs(raw) : Promise.resolve();
+  const ready = postgresJs ? warmPostgresJs(postgresJs) : Promise.resolve();
   return {
     async queryWithSettings<T = Record<string, unknown>>(
       settings: TxSettings,
@@ -319,9 +310,9 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
     ): Promise<QueryResult<T>> {
       try {
         const values = params.map(toDriverValue);
-        if (driver === "bun") {
+        if (bunSql) {
           const { value, settingsRow } = await bunQueryWithSettings(
-            raw as BunSqlLike,
+            bunSql,
             settings,
             plan,
             text,
@@ -329,16 +320,13 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
           );
           return { ...normalizeResult<T>(value), settingsRow };
         }
-        if (driver === "postgres-js") {
-          const postgresJs = raw as PostgresJsLike & {
-            options?: { prepare?: boolean };
-          };
+        if (postgresJs) {
           const { result, settingsRow } = await postgresJsQueryWithSettings(
             postgresJs,
             settings,
             plan,
             text,
-            values as SqlParam[],
+            values,
             postgresJs.options?.prepare !== false &&
               values.length <= MAX_PREPARED_PARAMS
           );
@@ -355,15 +343,9 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
             Promise.resolve(tx.execute(buildQuery(s.text, s.params)))
           );
           const query = Promise.resolve(tx.execute(buildQuery(text, params)));
-          const settled = await Promise.allSettled([...head, query]);
-          for (const one of settled) {
-            if (one.status === "rejected") {
-              throw one.reason;
-            }
-          }
-          return (settled.slice(-2) as PromiseFulfilledResult<unknown>[]).map(
-            (one) => one.value
-          );
+          return settledValues(
+            await Promise.allSettled([...head, query])
+          ).slice(-2);
         });
         return {
           ...normalizeResult<T>(result),

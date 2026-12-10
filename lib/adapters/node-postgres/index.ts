@@ -6,6 +6,7 @@ import {
   awaitsCommit,
   beginWithSettingsRow,
   beginWithSettingsSql,
+  settledValues,
   settingsStatements,
 } from "../../core/tx-settings.js";
 import type {
@@ -82,7 +83,7 @@ function wrapPoolClient(poolClient: NodePgPoolClient): SqlClient {
       params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       try {
-        const result = await poolClient.query(text, params as unknown[]);
+        const result = await poolClient.query(text, params);
         return {
           rows: result.rows as T[],
           rowCount: result.rowCount,
@@ -135,7 +136,7 @@ export function createNodePgClient(pool: NodePgPool): SqlClient {
       params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       try {
-        const result = await pool.query(text, params as unknown[]);
+        const result = await pool.query(text, params);
         return {
           rows: result.rows as T[],
           rowCount: result.rowCount,
@@ -227,21 +228,14 @@ export async function nodePgQueryWithSettings(
         c.query(s.text, s.params)
       ),
     ];
-    const query = c.query(text, params as unknown[]);
+    const query = c.query(text, params);
     const commit = c.query("COMMIT");
     void commit.then(release, drop);
-    const settled = await Promise.allSettled([...head, query]);
-    for (const one of settled) {
-      if (one.status === "rejected") {
-        throw one.reason;
-      }
-    }
+    const values = settledValues(await Promise.allSettled([...head, query]));
     if (awaitsCommit(plan)) {
       await commit;
     }
-    const [lastHead, result] = (
-      settled.slice(-2) as PromiseFulfilledResult<PgResult>[]
-    ).map((one) => one.value);
+    const [lastHead, result] = values.slice(-2);
     return { ...result!, settingsRow: firstRow(lastHead!.rows) };
   }
   let result: PgResult;
@@ -250,7 +244,7 @@ export async function nodePgQueryWithSettings(
     settingsRow = beginWithSettingsRow(
       await c.query(beginWithSettingsSql(settings, plan))
     );
-    result = await c.query(text, params as unknown[]);
+    result = await c.query(text, params);
   } catch (error: unknown) {
     void c.query("ROLLBACK").then(release, drop);
     throw error;

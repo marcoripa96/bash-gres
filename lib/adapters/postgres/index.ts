@@ -9,6 +9,7 @@ import {
   beginWithSettingsSql,
   firstRow,
   settingsStatements,
+  settledValues,
 } from "../../core/tx-settings.js";
 import type {
   SqlClient,
@@ -298,7 +299,7 @@ export async function postgresJsQueryWithSettings(
   settings: TxSettings,
   plan: TxPlan | undefined,
   text: string,
-  params: SqlParam[],
+  params: unknown[],
   prepare: boolean
 ): Promise<{
   result: Record<string, unknown>[] & { count: number };
@@ -327,16 +328,7 @@ export async function postgresJsQueryWithSettings(
   const settled = await Promise.allSettled([...started, query, commit]);
   r.release();
   settled.pop();
-  for (const one of settled) {
-    if (one.status === "rejected") {
-      throw one.reason;
-    }
-  }
-  const values = (
-    settled as PromiseFulfilledResult<
-      Record<string, unknown>[] & { count: number }
-    >[]
-  ).map((one) => one.value);
+  const values = settledValues(settled);
   return {
     result: values.at(-1)!,
     settingsRow: prepare

@@ -269,6 +269,21 @@ export function firstRow(rows: unknown): Record<string, unknown> | null {
 }
 
 /**
+ * The values of statements an adapter sent together (`Promise.allSettled`
+ * over them, in wire order); throws the first one's error that failed.
+ */
+export function settledValues<T>(
+  settled: readonly PromiseSettledResult<T>[]
+): T[] {
+  return settled.map((one) => {
+    if (one.status === "rejected") {
+      throw one.reason;
+    }
+    return one.value;
+  });
+}
+
+/**
  * BEGIN and the statements that open a settings transaction as one
  * simple-protocol message, for an adapter that sends the query
  * unprepared: there a parameterized statement costs a Describe round trip
