@@ -210,11 +210,6 @@ interface PgResult {
  * failed COMMIT is reported; with the pipeline its reply comes in the same
  * round trip.
  */
-/** Settings of a one-statement write (`awaitsCommit`). */
-function isWrite(plan: TxPlan | undefined): boolean {
-  return awaitsCommit(plan);
-}
-
 export async function nodePgQueryWithSettings(
   pool: NodePgPool,
   settings: TxSettings,
@@ -241,7 +236,7 @@ export async function nodePgQueryWithSettings(
         throw one.reason;
       }
     }
-    if (isWrite(plan)) {
+    if (awaitsCommit(plan)) {
       await commit;
     }
     const [lastHead, result] = (
@@ -262,7 +257,7 @@ export async function nodePgQueryWithSettings(
   }
   const commit = c.query("COMMIT");
   void commit.then(release, drop);
-  if (isWrite(plan)) {
+  if (awaitsCommit(plan)) {
     await commit;
   }
   return { ...result, settingsRow };
