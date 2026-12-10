@@ -27,32 +27,48 @@ function counting(inner: SqlClient, inTx = false): SqlClient {
 }
 const db = counting(raw);
 let k = 0;
-async function measure(name: string, setupFn: (fs: PgFileSystem) => Promise<void>, op: (fs: PgFileSystem) => Promise<unknown>) {
+type Setup = (fs: PgFileSystem) => Promise<string | void>;
+async function measure(name: string, setupFn: Setup, op: (fs: PgFileSystem) => Promise<unknown>, retain = false) {
   const ws = `inv-${k++}`;
-  const prep = new PgFileSystem({ db: raw, workspaceId: ws });
+  const historyRetention = retain ? ("retain" as const) : ("discard" as const);
+  const prep = new PgFileSystem({ db: raw, workspaceId: ws, historyRetention });
   await prep.init();
   await prep.writeFiles([
     { path: "/d/a.txt", content: "hello\nTODO x\n" }, { path: "/d/b.txt", content: "b\n" },
     { path: "/d/sub/c.txt", content: "c\n" }, { path: "/e/x.txt", content: "x\n" },
   ]);
   await prep.symlink("/d/a.txt", "/d/link");
-  await setupFn(prep);
+  let version = (await setupFn(prep)) ?? "main";
   const out: string[] = [];
   for (const warm of [false, true]) {
-    const fs = new PgFileSystem({ db, workspaceId: ws });
+    const fs = new PgFileSystem({ db, workspaceId: ws, version, historyRetention });
     if (warm) { await fs.writeFile("/warm.txt", "w"); }
     c.n = 0; c.tx = 0;
     let err = "";
     try { await op(fs); } catch (e) { err = ` ERR ${(e as { code?: string }).code ?? (e as Error).message.slice(0, 40)}`; }
     out.push(`${c.n}${c.tx ? ` (${c.tx}tx)` : ""}${err}`);
     // undo nothing: second run on a fresh workspace would be cleaner, but ops below are idempotent-ish
-    if (!warm) { await setupFn(prep).catch(() => {}); }
+    if (!warm) { version = (await setupFn(prep).catch(() => {})) ?? "main"; }
   }
   console.log(`| ${name} | ${out[0]} | ${out[1]} |`);
 }
-const none = async () => {};
+const none: Setup = async () => {};
 console.log("| op | cold handle | warm handle |\n|---|---|---|");
-const R = (n: string, op: (fs: PgFileSystem) => Promise<unknown>, s: (fs: PgFileSystem) => Promise<void> = none) => measure(n, s, op);
+const R = (n: string, op: (fs: PgFileSystem) => Promise<unknown>, s: Setup = none, retain = false) => measure(n, s, op, retain);
+let seq = 0;
+const label = (p: string) => `${p}${seq++}`;
+/** A new fork of main with one write of its own; the handle opens it. */
+const freshFork: Setup = async (p) => { const l = label("v"); const f = await p.fork(l); await f.writeFile(`/own${l}.txt`, l); return l; };
+/** Source "src" forked from main with a change; main also changed (no fast-forward). */
+const mergeSource = (conflict: boolean): Setup => async (p) => {
+  const l = label("src");
+  const f = await p.fork(l);
+  await f.writeFile(`/m${l}.txt`, "m");
+  await f.writeFile("/d/b.txt", `theirs ${l}\n`);
+  if (conflict) { await p.writeFile("/d/b.txt", `ours ${l}\n`); } else { await p.writeFile(`/o${l}.txt`, "o"); }
+  srcLabel = l;
+};
+let srcLabel = "";
 await R("exists", (fs) => fs.exists("/d/a.txt"));
 await R("stat", (fs) => fs.stat("/d/a.txt"));
 await R("lstat", (fs) => fs.lstat("/d/link"));
@@ -102,6 +118,26 @@ await R("listHistory", (fs) => fs.listHistory({ limit: 10 }));
 await R("listHistory paths", (fs) => fs.listHistory({ limit: 10, includeChanges: "paths" }));
 await R("diff", (fs) => fs.diff("other"), async (p) => { await p.fork("other").catch(() => {}); });
 await R("merge", (fs) => fs.merge("mf"), async (p) => { await p.fork("mf").catch(() => {}); const f = new PgFileSystem({ db: raw, workspaceId: p.workspaceId, version: "mf" }); await f.writeFile(`/m${Math.random()}.txt`, "m"); });
+await R("merge 3-way, no conflict", (fs) => fs.merge(srcLabel), mergeSource(false));
+await R("merge dryRun", (fs) => fs.merge(srcLabel, { dryRun: true }), mergeSource(false));
+await R("merge conflict (fail)", (fs) => fs.merge(srcLabel), mergeSource(true));
+await R("merge conflict + resolver", (fs) => fs.merge(srcLabel, { resolve: () => ({ content: "r\n" }) }), mergeSource(true));
+await R("freeze", (fs) => fs.freeze(), freshFork);
+await R("renameVersion", (fs) => fs.renameVersion(label("r")), freshFork);
+await R("renameVersion swap", (fs) => fs.renameVersion("main", { swap: true }), freshFork);
+await R("deleteVersion", (fs) => fs.deleteVersion(srcLabel), async (p) => { srcLabel = label("del"); await p.fork(srcLabel); });
+await R("deleteVersion retain", (fs) => fs.deleteVersion(srcLabel), async (p) => { srcLabel = label("del"); await p.fork(srcLabel); }, true);
+await R("promoteTo (detach)", (fs) => fs.promoteTo(label("p")), freshFork);
+await R("promoteTo retain dropPrevious", (fs) => fs.promoteTo("main", { dropPrevious: true }), freshFork, true);
+await R("promoteTo retain freeze", (fs) => fs.promoteTo(label("p"), { freeze: true, dropPrevious: true }), freshFork, true);
+await R("revert", (fs) => fs.revert("main"), freshFork);
+await R("cherryPick", (fs) => fs.cherryPick(srcLabel, ["/d/b.txt"]), mergeSource(false));
+await R("materialize", (fs) => fs.materialize(), freshFork, true);
+await R("detach", (fs) => fs.detach(), freshFork);
+let ids: [number, number] = [0, 0];
+const histIds: Setup = async (p) => { const l = label("h"); const f = await p.fork(l); await f.writeFile("/d/a.txt", "changed\n"); const h = await f.listHistory({ limit: 2 }); ids = [h.entries[1]!.versionId, h.entries[0]!.versionId] as [number, number]; return l; };
+await R("diffVersions", (fs) => fs.diffVersions(ids[0], ids[1]), histIds);
+await R("versionDiff", (fs) => fs.versionDiff(ids[1]), histIds);
 await sql.end();
 const drop = postgres(`${base}/postgres`, { max: 1, onnotice: () => {} });
 await drop.unsafe(`DROP DATABASE IF EXISTS "${DB}" WITH (FORCE)`);
