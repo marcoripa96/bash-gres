@@ -4,9 +4,8 @@ import {
   grepQuery,
   GREP_PARALLEL_SETTINGS,
   GREP_PROBE_FUNCTION,
-  type GrepLineRow,
-  type GrepMode,
 } from "./grep.js";
+import type { GrepLineRow, GrepMode } from "./grep.js";
 import { PROBE_FUNCTION_CHECK_SETTING } from "./tx-settings.js";
 import type {
   SqlClient,
@@ -79,10 +78,8 @@ function clampGrepCount(value: number | undefined, fallback: number): number {
 }
 import { chunkMarkdown } from "./chunking.js";
 import { FsFusedWritesBase } from "./filesystem/base/fused-writes.js";
-import {
-  VERSION_LOCKED_CTE,
-  type BumpedRow,
-} from "./filesystem/internals/bump-version.js";
+import { VERSION_LOCKED_CTE } from "./filesystem/internals/bump-version.js";
+import type { BumpedRow } from "./filesystem/internals/bump-version.js";
 import { Coalescer } from "./filesystem/internals/coalescer.js";
 import { TOMBSTONE } from "./filesystem/internals/constants.js";
 import {
@@ -114,8 +111,8 @@ import {
   deleteVersionById,
   installFilesystemOps,
   removeVersionRoot,
-  type FilesystemOpsApi,
 } from "./filesystem/ops/index.js";
+import type { FilesystemOpsApi } from "./filesystem/ops/index.js";
 import {
   pathToLtree,
   ltreeToPath,
@@ -131,8 +128,8 @@ import {
   chunkHybridSearch,
   validateEmbedding,
   visibleEntriesSql,
-  type ChunkSearchOpts,
 } from "./search.js";
+import type { ChunkSearchOpts } from "./search.js";
 
 /**
  * just-bash discards `2>/dev/null` itself but sends `> /dev/null`,
