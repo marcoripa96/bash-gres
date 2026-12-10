@@ -30,6 +30,57 @@ export const VERSION_ROOT_ID_SETTING = "bash_gres.version_root_id";
 const WORKSPACE_SETTING = "app.workspace_id";
 
 /**
+ * Plan check. A plan that takes a lock or the blob guard (`guardsWrite`)
+ * goes with PLAN_SETTING among the settings (`planSettings`, added by the
+ * core ahead of any wrapper), and its rendered SQL sets
+ * PLAN_APPLIED_SETTING. A statement that depends on the plan tests both
+ * (`PLAN_APPLIED_SQL`): a wrapper that forwards the settings but drops the
+ * plan leaves the first set and the second not, and the statement fails
+ * before it writes anything.
+ */
+export const PLAN_SETTING = "bash_gres.plan";
+const PLAN_APPLIED_SETTING = "bash_gres.plan_applied";
+
+/** The error a statement raises when its plan was dropped. */
+export const PLAN_DROPPED_MESSAGE =
+  "queryWithSettings dropped its plan: a SqlClient wrapper must forward the 4th argument";
+
+/**
+ * SQL boolean for a write's gate: true unless the settings expect a plan
+ * that was not applied; then it raises (a text that is not a boolean, cast
+ * at run time: the ELSE branch is not a constant, so a generic plan never
+ * evaluates it), which aborts the statement and everything it wrote. True
+ * in a transaction, where neither setting is set.
+ */
+export const PLAN_APPLIED_SQL = `CASE WHEN COALESCE(current_setting('${PLAN_SETTING}', true), '') = ''
+              OR COALESCE(current_setting('${PLAN_APPLIED_SETTING}', true), '') <> ''
+            THEN true
+            ELSE concat(current_setting('${PLAN_APPLIED_SETTING}', true), '${PLAN_DROPPED_MESSAGE}')::boolean END`;
+
+/**
+ * Whether `plan` takes a lock or the blob guard, which the statements sent
+ * with it rely on (they test PLAN_APPLIED_SQL).
+ */
+export function guardsWrite(plan: TxPlan | undefined): boolean {
+  return (
+    plan !== undefined &&
+    (plan.blobGuard !== undefined ||
+      plan.quota === true ||
+      locksVersionRow(plan))
+  );
+}
+
+/** The settings that make a statement sent with `plan` check it was applied. */
+export function planSettings(plan: TxPlan | undefined): TxSettings {
+  return guardsWrite(plan) ? [[PLAN_SETTING, "on"]] : [];
+}
+
+/** Whether `error` is a statement's PLAN_APPLIED_SQL refusing a dropped plan. */
+export function isPlanDropped(error: unknown): boolean {
+  return error instanceof Error && error.message.includes(PLAN_DROPPED_MESSAGE);
+}
+
+/**
  * Try the blob guard exclusive without waiting and record the outcome
  * ('true' / 'false') in BLOB_GUARD_HELD_SETTING; `workspace` is a SQL
  * expression.
@@ -52,6 +103,10 @@ const PLAN_ITEMS: readonly {
   value: (plan: TxPlan, ws: () => string) => string | undefined;
   sql: (expr: string) => string;
 }[] = [
+  {
+    value: (p) => (guardsWrite(p) ? "on" : undefined),
+    sql: (x) => `, set_config('${PLAN_APPLIED_SETTING}', ${x}, true)`,
+  },
   {
     value: (p, ws) => (p.quota === true ? ws() : undefined),
     sql: (x) =>

@@ -1,4 +1,7 @@
-import { BLOB_GUARD_HELD_SETTING } from "../../tx-settings.js";
+import {
+  BLOB_GUARD_HELD_SETTING,
+  PLAN_APPLIED_SQL,
+} from "../../tx-settings.js";
 import type {
   CollectOrphanBlobsOptions,
   CollectOrphanBlobsResult,
@@ -205,6 +208,7 @@ async function deleteLocked<TFs>(
            )
            SELECT current_setting('${BLOB_GUARD_HELD_SETTING}', true) = 'true'
                     AS held,
+                  ${PLAN_APPLIED_SQL} AS plan_applied,
                   COUNT(*) AS n, COALESCE(SUM(size_bytes), 0) AS bytes
            FROM deleted`,
           [ctx.workspaceId, hashes.map(bytesKey), minAgeMs]

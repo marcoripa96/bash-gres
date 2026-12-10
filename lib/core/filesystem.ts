@@ -73,6 +73,7 @@ import {
   visibleEntriesSql,
 } from "./search.js";
 import type { ChunkSearchOpts } from "./search.js";
+import { isPlanDropped, PLAN_APPLIED_SQL } from "./tx-settings.js";
 import type {
   SqlClient,
   TxPlan,
@@ -455,7 +456,8 @@ export class PgFileSystem extends FsFusedWritesBase {
                   COALESCE((SELECT id FROM v_found), (SELECT id FROM v_new))
                     AS version_id,
                   EXISTS (SELECT 1 FROM e_found) AS had_entry,
-                  EXISTS (SELECT 1 FROM v_new) AS created`,
+                  EXISTS (SELECT 1 FROM v_new) AS created,
+                  ${PLAN_APPLIED_SQL} AS plan_applied`,
         [this.workspaceId, rootLtree, this.versionLabel, 0o755]
       );
       const row = r.rows[0];
@@ -472,7 +474,11 @@ export class PgFileSystem extends FsFusedWritesBase {
         this.cachedNodeCount = 1;
       }
       return true;
-    } catch {
+    } catch (error) {
+      // A dropped plan is the caller's wrapper, not a race: no fallback.
+      if (isPlanDropped(error)) {
+        throw error;
+      }
       return false;
     }
   }
@@ -1267,9 +1273,14 @@ export class PgFileSystem extends FsFusedWritesBase {
         this.txClient ?? this.readClientWith([], { blobGuard: "shared" });
       try {
         await client.query(
-          `INSERT INTO fs_chunk_embeddings (workspace_id, content_hash, embedding)
-           VALUES ${tuples.join(", ")}
-           ON CONFLICT (workspace_id, content_hash) DO NOTHING`,
+          // The select fails if the blob guard was not taken (a dropped
+          // plan), which undoes the insert.
+          `WITH ins AS (
+             INSERT INTO fs_chunk_embeddings (workspace_id, content_hash, embedding)
+             VALUES ${tuples.join(", ")}
+             ON CONFLICT (workspace_id, content_hash) DO NOTHING
+           )
+           SELECT ${PLAN_APPLIED_SQL} AS plan_applied`,
           params
         );
       } catch (error) {

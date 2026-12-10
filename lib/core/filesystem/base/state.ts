@@ -14,7 +14,13 @@ import { normalizePath } from "../../path-encoding.js";
 import { readonlySqlClient } from "../../readonly.js";
 import { runIoSqlClient, sandboxHintSqlClient } from "../../run-io.js";
 import { traceMethods, traceSqlClient } from "../../trace.js";
-import { queryWithSettings } from "../../tx-settings.js";
+import {
+  guardsWrite,
+  isPlanDropped,
+  PLAN_DROPPED_MESSAGE,
+  planSettings,
+  queryWithSettings,
+} from "../../tx-settings.js";
 import type {
   PgFileSystemOptions,
   SqlClient,
@@ -403,6 +409,9 @@ export class FsStateBase {
    * statement (workspace, timeout, `extra`, and what `plan` asks for), then
    * the statement, sent together (`queryWithSettings`). A read-only handle
    * adds `transaction_read_only`, which is what `readonlySqlClient` sets.
+   * A plan that takes locks also sets PLAN_SETTING, which its statements
+   * test (`PLAN_APPLIED_SQL`): a wrapper that drops the plan makes them
+   * fail, with PLAN_DROPPED_MESSAGE, before they write anything.
    */
   protected readClientWith(extra: TxSettings, plan?: TxPlan): SqlClient {
     const guarded = this.client;
@@ -414,10 +423,25 @@ export class FsStateBase {
         ? []
         : ([["transaction_read_only", "on"]] as const)),
       ...extra,
+      ...planSettings(plan),
     ];
+    if (!guardsWrite(plan)) {
+      return {
+        query: (text, params = []) =>
+          queryWithSettings(wire, settings, text, params, plan),
+        transaction: guarded.transaction.bind(guarded),
+      };
+    }
     return {
-      query: (text, params = []) =>
-        queryWithSettings(wire, settings, text, params, plan),
+      async query<T>(text: string, params: SqlParam[] = []) {
+        try {
+          return await queryWithSettings<T>(wire, settings, text, params, plan);
+        } catch (error) {
+          throw isPlanDropped(error)
+            ? new Error(PLAN_DROPPED_MESSAGE, { cause: error })
+            : error;
+        }
+      },
       transaction: guarded.transaction.bind(guarded),
     };
   }

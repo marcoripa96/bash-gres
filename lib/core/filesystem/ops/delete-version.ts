@@ -1,4 +1,7 @@
-import { BLOB_GUARD_HELD_SETTING } from "../../tx-settings.js";
+import {
+  BLOB_GUARD_HELD_SETTING,
+  PLAN_APPLIED_SQL,
+} from "../../tx-settings.js";
 import type { SqlClient } from "../../types.js";
 import { versionIdSql, versionRootIdSql } from "../internals/version-sql.js";
 import type { VersionIdParam } from "../internals/version-sql.js";
@@ -111,7 +114,8 @@ export async function deleteVersionStatement<TFs>(
                LIMIT 1
              ) IS NULL
          )
-         SELECT (SELECT s FROM status) AS status`
+         SELECT (SELECT s FROM status) AS status,
+                ${PLAN_APPLIED_SQL} AS plan_applied`
       : `WITH ${head},
          adv AS MATERIALIZED (
            SELECT pg_advisory_xact_lock(hashtext($1), id::int) FROM target

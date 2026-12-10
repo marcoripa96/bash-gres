@@ -1,3 +1,4 @@
+import { PLAN_APPLIED_SQL } from "../../tx-settings.js";
 import type { SqlClient } from "../../types.js";
 import { TOMBSTONE } from "../internals/constants.js";
 import { versionIdSql } from "../internals/version-sql.js";
@@ -162,5 +163,6 @@ export function settleVersionSql(opts: { detach: boolean }): string {
            AND NOT (ancestor_id = ANY (ARRAY(SELECT id FROM sub)))
            AND (SELECT n FROM gate) >= 0
        )${detach}
-       SELECT EXISTS (SELECT 1 FROM sub) AS found`;
+       SELECT EXISTS (SELECT 1 FROM sub) AS found,
+              ${PLAN_APPLIED_SQL} AS plan_applied`;
 }

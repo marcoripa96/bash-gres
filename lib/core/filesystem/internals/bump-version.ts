@@ -1,3 +1,4 @@
+import { PLAN_APPLIED_SQL } from "../../tx-settings.js";
 import type { SqlClient } from "../../types.js";
 
 /**
@@ -68,9 +69,15 @@ export function bumpLastWriteAtCte(opts: {
  * and the version row last. Ops that lock the version row first and write
  * entries afterwards (`merge`, `detach`, `materialize`, `sweepHistory`)
  * then deadlocked with any write to a path they also wrote.
+ *
+ * It also checks the statement's TxPlan was applied (PLAN_APPLIED_SQL, in
+ * the select list so it runs whether or not the bump hit a row): a
+ * statement sent without the version lock, quota lock or blob guard its
+ * client asked for fails before any of its inserts runs.
  */
 export const VERSION_LOCKED_CTE = `version_locked AS MATERIALIZED (
-    SELECT count(*) AS bumped FROM version_bump
+    SELECT CASE WHEN ${PLAN_APPLIED_SQL} THEN count(*) END AS bumped
+    FROM version_bump
   )`;
 
 /**
