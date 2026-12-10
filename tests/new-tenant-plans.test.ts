@@ -17,6 +17,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { GREP_TRGM_INDEX } from "../lib/core/grep.js";
 import { setup } from "../lib/core/setup.js";
+import { locksVersionRow } from "../lib/core/tx-settings.js";
+import type { TxSettings } from "../lib/core/tx-settings.js";
 import type { QueryResult, SqlParam } from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { createTestClient, resetWorkspace } from "./helpers.js";
@@ -118,31 +120,63 @@ function joinFiltered(node: PlanNode): number {
 
 /**
  * A client that runs each statement under EXPLAIN (ANALYZE, BUFFERS) first
- * and records its buffers, then runs it for its rows.
+ * and records its buffers, then runs it for its rows. A statement sent with
+ * its settings (`queryWithSettings`: a read that runs alone, as a new
+ * handle's, which also resolves the version) is explained the same way
+ * unless it writes (its settings lock the version row).
  */
 function explaining(inner: SqlClient, log: Explained[]): SqlClient {
+  const explained = (text: string) =>
+    /^\s*(?:WITH|SELECT)\b/iu.test(text) &&
+    !/^\s*SELECT set_config/iu.test(text);
+  const record = (
+    r: QueryResult<{ "QUERY PLAN": [{ Plan: PlanNode }] }>,
+    text: string
+  ) => {
+    const plan = r.rows[0]!["QUERY PLAN"][0].Plan;
+    log.push({
+      buffers:
+        Number(plan["Shared Hit Blocks"] ?? 0) +
+        Number(plan["Shared Read Blocks"] ?? 0),
+      joinFiltered: joinFiltered(plan),
+      sql: text,
+    });
+  };
   const wrap = (c: SqlClient): SqlClient => ({
     async query<T>(text: string, params?: SqlParam[]): Promise<QueryResult<T>> {
-      if (
-        /^\s*(?:WITH|SELECT)\b/iu.test(text) &&
-        !/^\s*SELECT set_config/iu.test(text)
-      ) {
-        const r = await c.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(
-          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`,
-          params
+      if (explained(text)) {
+        record(
+          await c.query(
+            `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`,
+            params
+          ),
+          text
         );
-        const plan = r.rows[0]!["QUERY PLAN"][0].Plan;
-        log.push({
-          buffers:
-            Number(plan["Shared Hit Blocks"] ?? 0) +
-            Number(plan["Shared Read Blocks"] ?? 0),
-          joinFiltered: joinFiltered(plan),
-          sql: text,
-        });
       }
       return c.query<T>(text, params);
     },
     transaction: (fn) => c.transaction((tx) => fn(wrap(tx))),
+    ...(c.queryWithSettings
+      ? {
+          async queryWithSettings<T>(
+            settings: TxSettings,
+            text: string,
+            params?: SqlParam[]
+          ): Promise<QueryResult<T>> {
+            if (explained(text) && !locksVersionRow(settings)) {
+              record(
+                await c.queryWithSettings!(
+                  settings,
+                  `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`,
+                  params
+                ),
+                text
+              );
+            }
+            return c.queryWithSettings!<T>(settings, text, params);
+          },
+        }
+      : {}),
   });
   return wrap(inner);
 }
@@ -187,35 +221,36 @@ describe("plans for a workspace the statistics do not know", () => {
     });
 
   /** Each read, with the number of files it has to look at. */
-  const cases: [string, number, () => Promise<unknown>][] = [
+  const cases: [string, number, (fs: PgFileSystem) => Promise<unknown>][] = [
     [
       "readFiles",
       50,
-      () => fs.readFiles(Array.from({ length: 50 }, (_, k) => pathOf(k * 3))),
+      (fs) => fs.readFiles(Array.from({ length: 50 }, (_, k) => pathOf(k * 3))),
     ],
-    ["getUsage", FILES, () => fs.getUsage({ includeAcrossVersions: true })],
-    ["grepCount", FILES, () => fs.grepCount("TODO revisit", { path: "/" })],
-    ["grepFiles", FILES, () => fs.grepFiles("TODO revisit", { path: "/" })],
+    ["getUsage", FILES, (fs) => fs.getUsage({ includeAcrossVersions: true })],
+    ["grepCount", FILES, (fs) => fs.grepCount("TODO revisit", { path: "/" })],
+    ["grepFiles", FILES, (fs) => fs.grepFiles("TODO revisit", { path: "/" })],
     [
       "grepFiles (small directory)",
       // The probe reads every matching blob of the workspace.
       FILES,
-      () => fs.grepFiles("TODO revisit", { path: "/tiny" }),
+      (fs) => fs.grepFiles("TODO revisit", { path: "/tiny" }),
     ],
     [
       "grepFiles -L",
       FILES,
-      () => fs.grepFiles("TODO revisit", { path: "/", withMatch: false }),
+      (fs) => fs.grepFiles("TODO revisit", { path: "/", withMatch: false }),
     ],
     [
       "grep lines",
       FILES,
-      () => fs.grep("Line [0-9]+ of file 1[0-9]{3}", { path: "/", limit: 100 }),
+      (fs) =>
+        fs.grep("Line [0-9]+ of file 1[0-9]{3}", { path: "/", limit: 100 }),
     ],
     [
       "listHistory paths",
       FILES,
-      () => fs.listHistory({ limit: 20, includeChanges: "paths" }),
+      (fs) => fs.listHistory({ limit: 20, includeChanges: "paths" }),
     ],
     [
       "listHistory paths (fork)",
@@ -235,7 +270,7 @@ describe("plans for a workspace the statistics do not know", () => {
     [
       "diff with content",
       FILES,
-      () => fs.diff("fork", { includeContent: true }),
+      (fs) => fs.diff("fork", { includeContent: true }),
     ],
     [
       "listHistory full (big version)",
@@ -270,7 +305,15 @@ describe("plans for a workspace the statistics do not know", () => {
   for (const [name, scale, run] of cases) {
     it(`${name}: stays linear in the files it reads`, async () => {
       await fs.exists("/");
-      await expectLinear(scale, run);
+      await expectLinear(scale, () => run(fs));
+    }, 120_000);
+    // A new handle resolves its version inside its first statement.
+    it(`${name}: stays linear on a new handle`, async () => {
+      const cold = new PgFileSystem({
+        db: explaining(client, log),
+        workspaceId: NEW,
+      });
+      await expectLinear(scale, () => run(cold));
     }, 120_000);
   }
 
