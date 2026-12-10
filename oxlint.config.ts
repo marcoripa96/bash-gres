@@ -56,6 +56,18 @@ export default defineConfig({
     // without an extra tick, run-io rethrows with a hint, scripts end with
     // `main().catch(...)`.
     "promise/prefer-await-to-callbacks": "off",
+    // `join`, `dirname` and `relative` as named imports from node:path, as
+    // node:fs and node:fs/promises are imported.
+    "unicorn/import-style": [
+      "error",
+      { styles: { "node:path": { named: true } } },
+    ],
+    // A ternary only for one-line branches; multi-line branches (awaited
+    // calls, long templates) read better as if/else.
+    "unicorn/prefer-ternary": ["error", "only-single-line"],
+    // The flags these loops test (`stop`, `cancelled`, `collecting`) are
+    // flipped by another async task, which the rule cannot see.
+    "no-unmodified-loop-condition": "off",
     // The long functions are the grep option parser and runner, the POSIX
     // regex translator, Myers' bisection, the markdown chunker, the fused
     // write builders: one pass each, kept whole so the order of their cases
@@ -121,6 +133,15 @@ export default defineConfig({
         "no-empty-function": "off",
         // A bench's timing loop closes over its live statement counter.
         "no-loop-func": "off",
+        // File modes are masked with `& 0o777`, test bytes with `& 0xff`,
+        // and a bench hashes words with `>>> 0`.
+        "no-bitwise": "off",
+        // The read-api-sweep bench's fake embedding hashes UTF-16 code units;
+        // `codePointAt` would change its vectors for astral characters.
+        "unicorn/prefer-code-point": "off",
+        // A setup step returns the version label to open, or nothing:
+        // `Promise<string | void>` accepts `async () => {}`.
+        "typescript/no-invalid-void-type": "off",
       },
     },
     {
@@ -132,6 +153,27 @@ export default defineConfig({
         "promise/always-return": "off",
         "promise/catch-or-return": "off",
         "promise/prefer-catch": "off",
+      },
+    },
+    {
+      // The error classes sit with the types they carry; the package root
+      // re-exports them from here.
+      files: ["lib/core/types.ts"],
+      rules: { "max-classes-per-file": "off" },
+    },
+    {
+      // `PgFileSystem` is a class merged with an interface: the interface
+      // types the ops `installFilesystemOps` puts on the prototype. The ops
+      // context's getters need the handle as `self`, since a getter's own
+      // `this` is the context object.
+      files: ["lib/core/filesystem.ts"],
+      rules: {
+        "no-redeclare": "off",
+        "typescript/no-empty-interface": "off",
+        "typescript/no-empty-object-type": "off",
+        "typescript/no-this-alias": "off",
+        "typescript/no-unsafe-declaration-merging": "off",
+        "unicorn/no-this-assignment": "off",
       },
     },
   ],
