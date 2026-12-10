@@ -44,6 +44,10 @@ export default defineConfig({
         AssignmentExpression: { array: false, object: true },
       },
     ],
+    // Small helpers (several build SQL fragments) sit next to their only
+    // caller; at module level they would sit away from the code they serve,
+    // and moving a SQL builder means re-indenting its statement text.
+    "unicorn/consistent-function-scoping": "off",
     // The long functions are the grep option parser and runner, the POSIX
     // regex translator, Myers' bisection, the markdown chunker, the fused
     // write builders: one pass each, kept whole so the order of their cases
