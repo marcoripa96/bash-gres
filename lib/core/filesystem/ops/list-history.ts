@@ -91,14 +91,13 @@ export const listHistory = op(
       const changesByVersion = new Map<number, VersionDiffEntry[]>();
       let versionRows: HistoryVersionRow[];
       if (changesMode === false) {
-        versionRows = (
-          await tx.query<HistoryVersionRow>(
-            `WITH RECURSIVE ${chainCte}
+        const r = await tx.query<HistoryVersionRow>(
+          `WITH RECURSIVE ${chainCte}
              ${pageSelect}
              ORDER BY c.depth ASC`,
-            params
-          )
-        ).rows;
+          params
+        );
+        versionRows = r.rows;
       } else {
         // The page and its changes in one statement: version rows (`v`)
         // and change rows (`c`). UNION ALL promises no order, so both are

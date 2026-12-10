@@ -219,7 +219,10 @@ const VERSION_OPS: Op[] = [
   },
   {
     name: "deleteVersion",
-    prepare: async (fs) => (await fs.fork(newLabel("d"))).version,
+    prepare: async (fs) => {
+      const fork = await fs.fork(newLabel("d"));
+      return fork.version;
+    },
     run: (fs, _i, label: string) => fs.deleteVersion(label),
   },
   {
@@ -229,12 +232,18 @@ const VERSION_OPS: Op[] = [
   },
   {
     name: "merge 50 files",
-    prepare: async (fs, i) => (await forkWithChanges(fs, 50, i)).version,
+    prepare: async (fs, i) => {
+      const fork = await forkWithChanges(fs, 50, i);
+      return fork.version;
+    },
     run: (fs, _i, source: string) => fs.merge(source),
   },
   {
     name: "merge dryRun 50 files",
-    prepare: async (fs, i) => (await forkWithChanges(fs, 50, i)).version,
+    prepare: async (fs, i) => {
+      const fork = await forkWithChanges(fs, 50, i);
+      return fork.version;
+    },
     run: (fs, _i, source: string) => fs.merge(source, { dryRun: true }),
   },
   {
@@ -251,7 +260,10 @@ const VERSION_OPS: Op[] = [
   },
   {
     name: "cherryPick 50 files",
-    prepare: async (fs, i) => (await forkWithChanges(fs, 50, i)).version,
+    prepare: async (fs, i) => {
+      const fork = await forkWithChanges(fs, 50, i);
+      return fork.version;
+    },
     run: (fs, _i, source: string) => fs.cherryPick(source, ["/docs", "/src"]),
   },
   {
@@ -273,7 +285,8 @@ const VERSION_OPS: Op[] = [
     name: "versionDiff (50 files)",
     prepare: async (fs, i) => {
       const fork = await forkWithChanges(fs, 50, i);
-      return (await fork.listHistory({ limit: 1 })).entries[0]!.versionId;
+      const history = await fork.listHistory({ limit: 1 });
+      return history.entries[0]!.versionId;
     },
     run: (fs, _i, id: number) => fs.versionDiff(id),
   },

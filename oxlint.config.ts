@@ -77,6 +77,16 @@ export default defineConfig({
       ],
       rules: { "typescript/method-signature-style": "off" },
     },
+    {
+      files: ["tests/**", "**/*.test.ts"],
+      rules: {
+        // `expect((await fs.stat(p)).mode).toBe(...)` is one assertion on
+        // one result; a temporary per assertion doubles the lines, and
+        // hoisting an await out of `expect(await a()).toBe((await b()).x)`
+        // would reorder the calls.
+        "unicorn/no-await-expression-member": "off",
+      },
+    },
   ],
   ignorePatterns: [
     ...core.ignorePatterns,

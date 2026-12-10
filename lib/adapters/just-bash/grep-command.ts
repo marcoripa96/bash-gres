@@ -530,7 +530,8 @@ async function resolveTargets(
         if (st.isSymbolicLink) {
           // Follows a symlink given as an argument, as grep does.
           scope = await route.pg.realpath(route.inner);
-          isDir = (await route.pg.stat(scope)).isDirectory;
+          const target = await route.pg.stat(scope);
+          isDir = target.isDirectory;
         }
         if (isDir && !parsed.recursive) {
           return { error: `grep: ${route.operand}: Is a directory` };

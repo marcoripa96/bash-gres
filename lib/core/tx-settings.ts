@@ -397,7 +397,8 @@ export function queryWithSettings<T>(
   return client.transaction(async (tx) => {
     let settingsRow: Record<string, unknown> | null = null;
     for (const s of settingsStatements(settings)) {
-      settingsRow = firstRow((await tx.query(s.text, s.params)).rows);
+      const r = await tx.query(s.text, s.params);
+      settingsRow = firstRow(r.rows);
     }
     const result = await tx.query<T>(text, params);
     return { ...result, settingsRow };

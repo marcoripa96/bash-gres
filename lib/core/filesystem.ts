@@ -1599,7 +1599,8 @@ export class PgFileSystem extends FsFusedWritesBase {
   async cp(src: string, dest: string, options?: CpOptions): Promise<void> {
     if (isDevNull(dest)) {
       // Like cp(1): the source must exist and can't be a directory.
-      if ((await this.stat(src)).isDirectory) {
+      const srcStat = await this.stat(src);
+      if (srcStat.isDirectory) {
         throw new FsError(
           "EISDIR",
           "illegal operation on a directory, cp",
