@@ -8,6 +8,16 @@ export default defineConfig({
   },
   rules: {
     "sort-keys": "off",
+    // As datatalk: function declarations (the preset wants `const` arrows).
+    // Declarations are hoisted: turning ~530 of them into `const` would
+    // put callers ahead of a TDZ binding. Arrows stay allowed.
+    "func-style": ["error", "declaration", { allowArrowFunctions: true }],
+    // Hoisted helpers sit below the op that calls them; variables and
+    // classes are still checked.
+    "no-use-before-define": [
+      "error",
+      { functions: false, classes: true, variables: true },
+    ],
     // SQL statements run one after another on purpose (one connection,
     // lock order, a transaction's statements).
     "no-await-in-loop": "off",

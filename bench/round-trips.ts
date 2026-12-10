@@ -65,6 +65,7 @@ const freshFork: Setup = async (p) => { const l = label("v"); const f = await p.
  * Sibling forks of main: the handle opens "dst", the merge source is "src".
  * Both change /d/b.txt (a conflict) or each writes a file of its own.
  */
+let srcLabel = "";
 const mergeSource = (conflict: boolean): Setup => async (p) => {
   const l = label("src");
   const d = label("dst");
@@ -76,7 +77,6 @@ const mergeSource = (conflict: boolean): Setup => async (p) => {
   srcLabel = l;
   return d;
 };
-let srcLabel = "";
 await R("exists", (fs) => fs.exists("/d/a.txt"));
 await R("stat", (fs) => fs.stat("/d/a.txt"));
 await R("lstat", (fs) => fs.lstat("/d/link"));

@@ -35,6 +35,9 @@ import type {
 import { op } from "./context.js";
 import { checkResolution } from "./resolution.js";
 
+/** Resolver rounds before a merge whose source keeps changing gives up. */
+const MAX_RESOLVE_ROUNDS = 8;
+
 /**
  * Apply path-level changes from `source` into the current version using a
  * three-way comparison against the LCA. Equality is over `node_type`,
@@ -298,9 +301,6 @@ export const merge = op(
     );
   }
 );
-
-/** Resolver rounds before a merge whose source keeps changing gives up. */
-const MAX_RESOLVE_ROUNDS = 8;
 
 /**
  * Ask the resolver about one conflict. Returns the destination's new shape

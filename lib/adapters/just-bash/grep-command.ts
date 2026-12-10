@@ -838,6 +838,18 @@ function suffixMatch(re: RegExp, name: string): boolean {
   return false;
 }
 
+const POSIX_CLASSES: Record<string, string> = {
+  alpha: "\\p{L}",
+  digit: "0-9",
+  alnum: "\\p{L}0-9",
+  upper: "\\p{Lu}",
+  lower: "\\p{Ll}",
+  space: "\\s",
+  punct: "!-\\/:-@\\[-`{-~",
+  xdigit: "0-9A-Fa-f",
+  blank: " \\t",
+};
+
 /**
  * A shell wildcard as fnmatch reads it without FNM_PATHNAME (GNU grep's
  * `--include` / `--exclude`): `*` and `?` match "/" too; brackets take
@@ -885,18 +897,6 @@ function fnmatchRegex(glob: string): RegExp {
   }
   return new RegExp(`${out}$`, "u");
 }
-
-const POSIX_CLASSES: Record<string, string> = {
-  alpha: "\\p{L}",
-  digit: "0-9",
-  alnum: "\\p{L}0-9",
-  upper: "\\p{Lu}",
-  lower: "\\p{Ll}",
-  space: "\\s",
-  punct: "!-\\/:-@\\[-`{-~",
-  xdigit: "0-9A-Fa-f",
-  blank: " \\t",
-};
 
 /** Index of the "]" closing the bracket opened at `start`; -1 if none. */
 function bracketEnd(glob: string, start: number): number {
