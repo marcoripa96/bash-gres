@@ -65,12 +65,16 @@ function rawClientKey(db: unknown): object | null {
 
 /** Context lines: GNU accepts any count; past the cap, the file is the limit anyway. */
 function clampGrepContext(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) return 0;
+  if (value === undefined || !Number.isFinite(value)) {
+    return 0;
+  }
   return Math.min(Math.max(0, Math.floor(value)), GREP_MAX_LIMIT);
 }
 
 function clampGrepCount(value: number | undefined, fallback: number): number {
-  if (value === undefined || !Number.isFinite(value)) return fallback;
+  if (value === undefined || !Number.isFinite(value)) {
+    return fallback;
+  }
   return Math.min(Math.max(1, Math.floor(value)), GREP_MAX_LIMIT);
 }
 import { chunkMarkdown } from "./chunking.js";

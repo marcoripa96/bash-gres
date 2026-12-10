@@ -314,7 +314,9 @@ export async function postgresJsQueryWithSettings(
   r.release();
   settled.pop();
   for (const one of settled) {
-    if (one.status === "rejected") throw one.reason;
+    if (one.status === "rejected") {
+      throw one.reason;
+    }
   }
   const values = (
     settled as PromiseFulfilledResult<

@@ -83,7 +83,9 @@ export const writeFileWithBase = op(
       versionId: number;
     }): Promise<FastOutcome | null> => {
       const target = ctx.fastWriteTarget();
-      if (base.kind === "absent" || target === null) return null;
+      if (base.kind === "absent" || target === null) {
+        return null;
+      }
       return fastStatement(
         ctx.workspaceId,
         { ...target, ...on },
@@ -94,7 +96,9 @@ export const writeFileWithBase = op(
     };
 
     const first = await tryFast();
-    if (first?.kind === "done") return first.result;
+    if (first?.kind === "done") {
+      return first.result;
+    }
 
     return ctx.withWorkspace(async (tx) => {
       const versionId = await ctx.getCurrentVersionId(tx);
@@ -112,7 +116,9 @@ export const writeFileWithBase = op(
       // no attempt at all, can turn out differently now.
       if (first?.kind !== "decide") {
         const locked = await tryFast({ client: tx, versionId });
-        if (locked?.kind === "done") return locked.result;
+        if (locked?.kind === "done") {
+          return locked.result;
+        }
       }
 
       const baseHash = base.kind === "absent" ? null : base.hash;
@@ -166,8 +172,9 @@ export const writeFileWithBase = op(
             : { content: null, binary: base.content }
         );
       } else if (base.kind === "hash") {
-        if (!cur.baseFound)
+        if (!cur.baseFound) {
           throw new FsBaseUnavailableError(userPath, base.hex);
+        }
         baseText = cur.baseText;
       }
 
@@ -215,7 +222,9 @@ export const writeFileWithBase = op(
         );
       }
       if ("remove" in resolution) {
-        if (cur.shape) await ctx.writeEntryShape(tx, versionId, internal, null);
+        if (cur.shape) {
+          await ctx.writeEntryShape(tx, versionId, internal, null);
+        }
         return { outcome: "removed", hash: null };
       }
       // Size and quota are checked by the write below (overwriteFile or
@@ -619,8 +628,9 @@ async function fastStatement(
       ]
     );
   } catch (error) {
-    if (error instanceof SqlError && error.code === "25006")
+    if (error instanceof SqlError && error.code === "25006") {
       throw readOnlyError(error);
+    }
     throw error;
   }
   const row = r.rows[0];

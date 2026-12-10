@@ -64,11 +64,21 @@ async function seed(client: SqlClient, ws: string): Promise<void> {
 }
 
 function literal(p: SqlParam): string {
-  if (p === null || p === undefined) return "NULL";
-  if (typeof p === "number" || typeof p === "bigint") return String(p);
-  if (typeof p === "boolean") return p ? "true" : "false";
-  if (p instanceof Uint8Array) return `'\\x${Buffer.from(p).toString("hex")}'`;
-  if (p instanceof Date) return `'${p.toISOString()}'`;
+  if (p === null || p === undefined) {
+    return "NULL";
+  }
+  if (typeof p === "number" || typeof p === "bigint") {
+    return String(p);
+  }
+  if (typeof p === "boolean") {
+    return p ? "true" : "false";
+  }
+  if (p instanceof Uint8Array) {
+    return `'\\x${Buffer.from(p).toString("hex")}'`;
+  }
+  if (p instanceof Date) {
+    return `'${p.toISOString()}'`;
+  }
   if (Array.isArray(p)) {
     return `'{${p.map((x) => `"${String(x).replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("'", "''")}"`).join(",")}}'`;
   }
@@ -212,7 +222,9 @@ async function main(): Promise<void> {
     await sql.unsafe("ANALYZE");
   }
   await seed(raw, ws);
-  if (STATS === "analyzed") await sql.unsafe("ANALYZE");
+  if (STATS === "analyzed") {
+    await sql.unsafe("ANALYZE");
+  }
 
   let caught: { text: string; params: SqlParam[]; lock: string | null } | null =
     null;
@@ -251,7 +263,9 @@ async function main(): Promise<void> {
     caught = null;
     armed = true;
     await op().catch((e: unknown) => {
-      if (e !== CAUGHT) throw e;
+      if (e !== CAUGHT) {
+        throw e;
+      }
     });
     armed = false;
     const c = caught as {
@@ -281,11 +295,15 @@ async function main(): Promise<void> {
         const r = await tx.unsafe(
           `EXPLAIN (ANALYZE, BUFFERS, SUMMARY ON) EXECUTE vx${id}(${c.params.map(literal).join(", ")})`
         );
-        for (const row of r) plan.push(String(Object.values(row)[0]));
+        for (const row of r) {
+          plan.push(String(Object.values(row)[0]));
+        }
         throw new Error("rollback");
       })
       .catch((e: Error) => {
-        if (e.message !== "rollback") throw e;
+        if (e.message !== "rollback") {
+          throw e;
+        }
       });
     const exec =
       plan
@@ -302,7 +320,9 @@ async function main(): Promise<void> {
           .replace(/ on fs_entries.*/u, "")
       );
     const counts = new Map<string, number>();
-    for (const s of scans) counts.set(s, (counts.get(s) ?? 0) + 1);
+    for (const s of scans) {
+      counts.set(s, (counts.get(s) ?? 0) + 1);
+    }
     const loops = Math.max(
       0,
       ...plan.map((l) => Number(/loops=(\d+)/u.exec(l)?.[1] ?? 0))
@@ -310,7 +330,9 @@ async function main(): Promise<void> {
     console.log(
       `| ${name} | ${exec} | ${cost} | ${[...counts].map(([s, k]) => `${s}${k > 1 ? ` x${k}` : ""}`).join(", ")} | ${loops} |`
     );
-    if (process.env["BENCH_PLANS"]) console.log(plan.join("\n"));
+    if (process.env["BENCH_PLANS"]) {
+      console.log(plan.join("\n"));
+    }
   }
   await sql.end();
   const drop = postgres(withDatabase(BASE_TEST_DB_URL, "postgres"), {

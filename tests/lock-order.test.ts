@@ -191,7 +191,9 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
       // A write caches the version id and node count: fused paths first.
       (w) => w.writeFile("/warm", ""),
       (e) => {
-        if (e.type === "query") statements++;
+        if (e.type === "query") {
+          statements++;
+        }
       }
     );
     // One statement each: none fell back after reading a stale row.
@@ -211,7 +213,9 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
       db: client,
       workspaceId: WS,
       trace: (e) => {
-        if (e.type === "query") statements++;
+        if (e.type === "query") {
+          statements++;
+        }
       },
     });
     // A write caches the version id and node count: fused paths open.

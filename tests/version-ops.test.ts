@@ -471,7 +471,9 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
     it("merges while the destination and the source are written", async () => {
       const m = await main();
       const src = await m.fork("src");
-      for (let i = 0; i < 20; i++) await src.writeFile(`/s/${i}.md`, `s${i}\n`);
+      for (let i = 0; i < 20; i++) {
+        await src.writeFile(`/s/${i}.md`, `s${i}\n`);
+      }
       const dst = await m.fork("dst");
       const writers = Array.from(
         { length: 4 },
@@ -599,12 +601,18 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
 
     it("dropped versions fail fork, freeze, rename, materialize and detach the same way", async () => {
       const m = await main();
-      for (const label of ["a", "b", "c", "d", "e"]) await m.fork(label);
+      for (const label of ["a", "b", "c", "d", "e"]) {
+        await m.fork(label);
+      }
       const handles = ["a", "b", "c", "d", "e"].map(
         (version) => new PgFileSystem({ db: client, workspaceId: WS, version })
       );
-      for (const h of handles) await h.exists("/");
-      for (const h of handles) await m.deleteVersion(h.version);
+      for (const h of handles) {
+        await h.exists("/");
+      }
+      for (const h of handles) {
+        await m.deleteVersion(h.version);
+      }
       const [a, b, c, d, e] = handles as [
         PgFileSystem,
         PgFileSystem,

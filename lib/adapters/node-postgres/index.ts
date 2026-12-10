@@ -230,7 +230,9 @@ export async function nodePgQueryWithSettings(
     void commit.then(release, drop);
     const settled = await Promise.allSettled([...head, query]);
     for (const one of settled) {
-      if (one.status === "rejected") throw one.reason;
+      if (one.status === "rejected") {
+        throw one.reason;
+      }
     }
     if (isWrite(settings)) {
       await commit;

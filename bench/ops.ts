@@ -79,7 +79,9 @@ async function prepareDatabase(): Promise<string> {
 
 /** A TCP proxy (own process) delaying each direction by RTT/2. */
 function startProxy(url: string): { url: string; stop: () => void } {
-  if (RTT_MS <= 0) return { url, stop: () => {} };
+  if (RTT_MS <= 0) {
+    return { url, stop: () => {} };
+  }
   const u = new URL(url);
   const port = 15400 + Math.floor(Math.random() * 500);
   const proc = Bun.spawn(
@@ -378,7 +380,9 @@ const OPS: Op[] = [
           throw new Error("no error");
         },
         (e: { code?: string }) => {
-          if (e.code !== "ENOENT") throw e;
+          if (e.code !== "ENOENT") {
+            throw e;
+          }
         }
       ),
   },
@@ -390,7 +394,9 @@ const OPS: Op[] = [
           throw new Error("no error");
         },
         (e: { code?: string }) => {
-          if (e.code !== "EEXIST") throw e;
+          if (e.code !== "EEXIST") {
+            throw e;
+          }
         }
       ),
   },
@@ -458,7 +464,9 @@ async function seed(client: SqlClient, ws: string): Promise<void> {
     }))
   );
   // A short history, and a fork that differs on 50 files.
-  for (let v = 0; v < 20; v++) await fs.writeFile("/history.md", `v${v}\n`);
+  for (let v = 0; v < 20; v++) {
+    await fs.writeFile("/history.md", `v${v}\n`);
+  }
   await fs.fork("bench-fork");
   const fork = new PgFileSystem({
     db: client,
@@ -483,7 +491,9 @@ async function main(): Promise<void> {
   try {
     for (const name of names) {
       const factory = ADAPTERS[name];
-      if (!factory) throw new Error(`unknown adapter ${name}`);
+      if (!factory) {
+        throw new Error(`unknown adapter ${name}`);
+      }
       const adapter = factory(proxy.url);
       const ws = `bench-${name}`;
       if (STATS === "new-tenant") {
@@ -493,10 +503,14 @@ async function main(): Promise<void> {
       await seed(adapter.client, ws);
       // Steady state: statistics as autovacuum would have them. With
       // BENCH_STATS=stale, none: the tables as right after a bulk load.
-      if (!STALE) await adapter.client.query("ANALYZE");
+      if (!STALE) {
+        await adapter.client.query("ANALYZE");
+      }
       let statements = 0;
       const trace = (e: TraceEvent) => {
-        if (e.type === "query") statements++;
+        if (e.type === "query") {
+          statements++;
+        }
       };
       for (const op of OPS) {
         // A fresh handle per op: no warm cache carried from another op,

@@ -57,7 +57,9 @@ export const writeFiles = op(
     const paths = [...targets.keys()].sort();
     const ancestors = new Set<string>();
     for (const p of paths) {
-      for (const a of ancestorsOf(p)) ancestors.add(a);
+      for (const a of ancestorsOf(p)) {
+        ancestors.add(a);
+      }
     }
     for (const p of paths) {
       if (!ancestors.has(p)) {

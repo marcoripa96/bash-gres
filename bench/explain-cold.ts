@@ -58,7 +58,9 @@ async function seed(ws: string): Promise<void> {
       }))
     );
   }
-  for (let v = 0; v < 20; v++) await fs.writeFile("/history.md", `v${v}\n`);
+  for (let v = 0; v < 20; v++) {
+    await fs.writeFile("/history.md", `v${v}\n`);
+  }
   await fs.mkdir("/copies", { recursive: true });
   await fs.mkdir("/links", { recursive: true });
   await fs.symlink(pathOf(9), "/links/l0");
@@ -83,7 +85,9 @@ if (STATS === "new-tenant") {
   await sql.unsafe("ANALYZE");
 }
 await seed("ws");
-if (STATS === "analyzed") await sql.unsafe("ANALYZE");
+if (STATS === "analyzed") {
+  await sql.unsafe("ANALYZE");
+}
 
 interface Captured {
   settings: TxSettings | null;
@@ -146,12 +150,21 @@ const OPS: [string, (fs: PgFileSystem, k: number) => Promise<unknown>][] = [
 ];
 
 function literal(p: SqlParam): string {
-  if (p === null) return "NULL";
-  if (typeof p === "number" || typeof p === "boolean") return String(p);
-  if (p instanceof Uint8Array) return `'\\x${Buffer.from(p).toString("hex")}'`;
-  if (p instanceof Date) return `'${p.toISOString()}'`;
-  if (Array.isArray(p))
+  if (p === null) {
+    return "NULL";
+  }
+  if (typeof p === "number" || typeof p === "boolean") {
+    return String(p);
+  }
+  if (p instanceof Uint8Array) {
+    return `'\\x${Buffer.from(p).toString("hex")}'`;
+  }
+  if (p instanceof Date) {
+    return `'${p.toISOString()}'`;
+  }
+  if (Array.isArray(p)) {
     return `'{${p.map((x) => `"${String(x).replaceAll('"', '\\"')}"`).join(",")}}'`;
+  }
   return `'${p.replaceAll("'", "''")}'`;
 }
 
@@ -184,7 +197,9 @@ async function explain(c: Captured): Promise<{ ms: number; plan: string }> {
       throw new Error("rollback");
     })
     .catch((e: Error) => {
-      if (e.message !== "rollback") throw e;
+      if (e.message !== "rollback") {
+        throw e;
+      }
     });
   return out;
 }
@@ -230,7 +245,9 @@ for (const [name, op] of OPS) {
   const texts: string[] = [];
   for (const warm of [false, true]) {
     const fs = new PgFileSystem({ db: capturing, workspaceId: "ws" });
-    if (warm) await fs.stat("/docs");
+    if (warm) {
+      await fs.stat("/docs");
+    }
     captured = [];
     await op(fs, warm ? 1 : 0);
     // The statement that does the work: the last one sent.
@@ -254,7 +271,9 @@ for (const [name, op] of OPS) {
   console.log(
     `| ${name} | ${cold.ms.toFixed(2)} | ${warm.ms.toFixed(2)} | ${texts[0] === texts[1] ? "yes" : "no"} | ${shape(cold.plan) === shape(warm.plan) ? "yes" : "no"} | ${cs === ws ? "yes" : "no"} | ${coldOnly.join("; ")} |`
   );
-  if (SHOW) console.log(`--- cold\n${cold.plan}\n--- warm\n${warm.plan}\n`);
+  if (SHOW) {
+    console.log(`--- cold\n${cold.plan}\n--- warm\n${warm.plan}\n`);
+  }
 }
 await sql.end();
 const drop = postgres(`${base}/postgres`, { max: 1, onnotice: () => {} });

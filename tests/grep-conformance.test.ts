@@ -100,7 +100,9 @@ describe("grep conformance (GNU grep's Spencer, BRE and ERE cases)", () => {
           });
           status = hits.length > 0 ? 0 : 1;
         } catch (error) {
-          if (!(error instanceof GrepPatternError)) throw error;
+          if (!(error instanceof GrepPatternError)) {
+            throw error;
+          }
           status = 2;
         }
         expect(status).toBe(c.status);

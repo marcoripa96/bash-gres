@@ -263,7 +263,9 @@ async function bunQueryWithSettings(
   );
   const settled = await Promise.allSettled([...head, query]);
   for (const one of settled) {
-    if (one.status === "rejected") throw one.reason;
+    if (one.status === "rejected") {
+      throw one.reason;
+    }
   }
   if (awaitsCommit(settings)) {
     await commit;
@@ -349,7 +351,9 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
           const query = Promise.resolve(tx.execute(buildQuery(text, params)));
           const settled = await Promise.allSettled([...head, query]);
           for (const one of settled) {
-            if (one.status === "rejected") throw one.reason;
+            if (one.status === "rejected") {
+              throw one.reason;
+            }
           }
           return (settled.slice(-2) as PromiseFulfilledResult<unknown>[]).map(
             (one) => one.value

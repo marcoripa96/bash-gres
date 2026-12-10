@@ -30,7 +30,9 @@ export const getLastModified = op(async (ctx): Promise<Date | null> =>
        LIMIT 1`,
       [ctx.workspaceId, versionId]
     );
-    if (r.rows.length === 0) return null;
+    if (r.rows.length === 0) {
+      return null;
+    }
     return new Date(r.rows[0]!.last_write_at);
   })
 );

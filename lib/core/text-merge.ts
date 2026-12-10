@@ -109,7 +109,9 @@ function sameLines(x: string[], y: string[]): boolean {
     return false;
   }
   for (let i = 0; i < x.length; i++) {
-    if (x[i] !== y[i]) return false;
+    if (x[i] !== y[i]) {
+      return false;
+    }
   }
   return true;
 }

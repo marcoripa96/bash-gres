@@ -41,7 +41,9 @@ export class FsVisibilityBase extends FsVersionBase {
       );
       const found = new Map<string, EntryRow>();
       for (const [path, row] of rows) {
-        if (row) found.set(path, row);
+        if (row) {
+          found.set(path, row);
+        }
       }
       return found;
     },

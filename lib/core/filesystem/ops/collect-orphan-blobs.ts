@@ -108,7 +108,9 @@ export const collectOrphanBlobs = op(
         )
       );
       const hashes = found.rows.map((r) => r.hash);
-      if (hashes.length === 0) return result;
+      if (hashes.length === 0) {
+        return result;
+      }
       after = hashes[hashes.length - 1]!;
 
       const deleted = await deleteLocked(ctx, hashes, minAgeMs, lockTimeoutMs);
@@ -120,7 +122,9 @@ export const collectOrphanBlobs = op(
       result.batches++;
       result.blobs += deleted.blobs;
       result.bytes += deleted.bytes;
-      if (hashes.length < batchSize) return result;
+      if (hashes.length < batchSize) {
+        return result;
+      }
     }
   }
 );
