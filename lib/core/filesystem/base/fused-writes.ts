@@ -1254,7 +1254,8 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    * cached node-count headroom take the transactional path. Node count as
    * `internalCp`: a file copied onto a missing destination counts one node;
    * a symlink copy counts none; a directory copy is checked against
-   * `maxFiles` (and `maxCpNodes`) when it copies a file.
+   * `maxFiles` (and `maxCpNodes`) when it copies a file. Without
+   * `recursive` the statement has no directory parts (less to plan).
    */
   protected async tryFusedCp(
     src: string,
@@ -1294,14 +1295,72 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       pathToLtree(src, ws),
       pathToLtree(destParent, ws),
       pathToLtree(dest, ws),
-      components.map((c) => pathToLtree(c, ws)),
-      recursive,
-      this.maxCpNodes,
-      this.nodeBudget() ?? 0,
     ];
-    const dirGate = "(SELECT dir_copy FROM types)";
-    const destHasChildren = this.hasVisibleChildrenSql("$5::ltree", params);
-    const subtree = this.visibleSubtreeSql("$3::ltree", params);
+    // The directory parts, with `recursive` only.
+    let dirCtes = "";
+    let dirStatus = "WHEN t.s = 'directory' THEN 'eisdir_src'";
+    let dirRows = "";
+    let dirColumns = `0 AS copied, NULL::text AS bad_path,
+                NULL::boolean AS missing_before, false AS frozen`;
+    let countsJoin = "";
+    if (recursive) {
+      params.push(
+        components.map((c) => pathToLtree(c, ws)),
+        this.maxCpNodes,
+        this.nodeBudget() ?? 0
+      );
+      const gate = `(SELECT s FROM types) = 'directory'`;
+      const compGate = `${gate} AND (SELECT d FROM types) IS DISTINCT FROM 'directory'`;
+      const destHasChildren = this.hasVisibleChildrenSql("$5::ltree", params);
+      const subtree = this.visibleSubtreeSql("$3::ltree", params);
+      dirCtes = `${FsFusedWritesBase.lookupCtes("$6::ltree[]", "c_", compGate)},
+         ${FsFusedWritesBase.mkdirPCtes("$6::ltree[]", "c_", compGate)},
+         subtree AS MATERIALIZED (
+           SELECT t.* FROM (${subtree}) t WHERE ${gate}
+         ),
+         counts AS MATERIALIZED (
+           SELECT count(*) AS total,
+                  count(*) FILTER (WHERE node_type = 'file') AS files
+           FROM subtree
+         ),`;
+      dirStatus = `WHEN t.s = 'directory' AND t.d IS DISTINCT FROM 'directory' THEN
+               CASE
+                 WHEN EXISTS (SELECT 1 FROM bad) THEN 'mkdir_enotdir'
+                 WHEN t.d IS NOT NULL THEN 'refused'
+                 WHEN c.total > $7::int THEN 'toomany_after_mkdir'
+                 WHEN c.files > 0 AND c.total >= $8::int THEN 'count'
+                 ELSE 'ok'
+               END
+             WHEN t.s = 'directory' THEN
+               CASE
+                 WHEN ${destHasChildren} THEN 'refused'
+                 WHEN c.total > $7::int THEN 'toomany'
+                 WHEN c.files > 0 AND c.total >= $8::int THEN 'count'
+                 ELSE 'ok'
+               END`;
+      countsJoin = "CROSS JOIN counts c";
+      dirRows = `SELECT c.path, NULL::bytea AS blob_hash,
+                    'directory' AS node_type, NULL::text AS symlink_target,
+                    ${DIR_MODE} AS mode, 0::bigint AS size_bytes
+             FROM comp c CROSS JOIN validation v
+             WHERE v.s = 'directory' AND c.node_type IS NULL
+               AND c.path <> $5::ltree
+             UNION ALL
+             SELECT CASE WHEN st.path = $3::ltree THEN $5::ltree
+                         ELSE $5::ltree || subpath(st.path, nlevel($3::ltree))
+                    END,
+                    st.blob_hash, st.node_type, st.symlink_target, st.mode,
+                    st.size_bytes
+             FROM subtree st CROSS JOIN validation v
+             WHERE v.s = 'directory' AND (v.d IS NULL OR st.path <> $3::ltree)
+             UNION ALL`;
+      dirColumns = `(SELECT CASE WHEN types.d IS NULL THEN counts.total
+                             ELSE counts.total - 1 END
+                 FROM types, counts) AS copied,
+                (SELECT path::text FROM bad) AS bad_path,
+                (SELECT v FROM missing_before) AS missing_before,
+                ${FsFusedWritesBase.FROZEN}`;
+    }
     let row: FusedRow & {
       counted: boolean;
       copied: number | string | null;
@@ -1317,51 +1376,16 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
         )},
          s AS MATERIALIZED (SELECT * FROM live WHERE path = $3::ltree),
          types AS MATERIALIZED (
-           SELECT x.*, x.s = 'directory' AND $7::boolean AS dir_copy
-           FROM (
-             SELECT (SELECT node_type FROM s) AS s,
-                    (SELECT blob_hash IS NULL FROM s) AS no_blob,
-                    (SELECT node_type FROM live WHERE path = $4::ltree) AS p,
-                    (SELECT node_type FROM live WHERE path = $5::ltree) AS d
-           ) x
+           SELECT (SELECT node_type FROM s) AS s,
+                  (SELECT blob_hash IS NULL FROM s) AS no_blob,
+                  (SELECT node_type FROM live WHERE path = $4::ltree) AS p,
+                  (SELECT node_type FROM live WHERE path = $5::ltree) AS d
          ),
-         ${FsFusedWritesBase.lookupCtes(
-           "$6::ltree[]",
-           "c_",
-           `${dirGate} AND (SELECT d FROM types) IS DISTINCT FROM 'directory'`
-         )},
-         ${FsFusedWritesBase.mkdirPCtes(
-           "$6::ltree[]",
-           "c_",
-           `${dirGate} AND (SELECT d FROM types) IS DISTINCT FROM 'directory'`
-         )},
-         subtree AS MATERIALIZED (
-           SELECT t.* FROM (${subtree}) t WHERE ${dirGate}
-         ),
-         counts AS MATERIALIZED (
-           SELECT count(*) AS total,
-                  count(*) FILTER (WHERE node_type = 'file') AS files
-           FROM subtree
-         ),
+         ${dirCtes}
          validation AS MATERIALIZED (
            SELECT CASE
              WHEN t.s IS NULL THEN 'enoent_src'
-             WHEN t.s = 'directory' AND NOT $7::boolean THEN 'eisdir_src'
-             WHEN t.s = 'directory' AND t.d IS DISTINCT FROM 'directory' THEN
-               CASE
-                 WHEN EXISTS (SELECT 1 FROM bad) THEN 'mkdir_enotdir'
-                 WHEN t.d IS NOT NULL THEN 'refused'
-                 WHEN c.total > $8::int THEN 'toomany_after_mkdir'
-                 WHEN c.files > 0 AND c.total >= $9::int THEN 'count'
-                 ELSE 'ok'
-               END
-             WHEN t.s = 'directory' THEN
-               CASE
-                 WHEN ${destHasChildren} THEN 'refused'
-                 WHEN c.total > $8::int THEN 'toomany'
-                 WHEN c.files > 0 AND c.total >= $9::int THEN 'count'
-                 ELSE 'ok'
-               END
+             ${dirStatus}
              WHEN t.s = 'symlink' THEN 'ok'
              WHEN t.s <> 'file' OR t.no_blob THEN 'refused'
              WHEN t.p IS NULL THEN 'enoent_dest'
@@ -1370,20 +1394,11 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
              ELSE 'ok'
            END AS status,
            t.s = 'file' AND t.d IS NULL AS counted,
-           t.dir_copy, t.d
-           FROM types t CROSS JOIN counts c
+           t.s, t.d
+           FROM types t ${countsJoin}
          ),
          ${FsFusedWritesBase.BUMP_OK},
          ${VERSION_LOCKED_CTE},
-         copied AS MATERIALIZED (
-           SELECT CASE WHEN st.path = $3::ltree THEN $5::ltree
-                       ELSE $5::ltree || subpath(st.path, nlevel($3::ltree))
-                  END AS path,
-                  st.blob_hash, st.node_type, st.symlink_target, st.mode,
-                  st.size_bytes
-           FROM subtree st CROSS JOIN validation v
-           WHERE v.dir_copy AND (v.d IS NULL OR st.path <> $3::ltree)
-         ),
          written AS (
            INSERT INTO fs_entries
              (workspace_id, version_id, path, blob_hash, node_type,
@@ -1391,27 +1406,21 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            SELECT $1, $2, w.path, w.blob_hash, w.node_type, w.symlink_target,
                   w.mode, w.size_bytes, now()
            FROM (
-             SELECT c.path, NULL::bytea AS blob_hash, 'directory' AS node_type,
-                    NULL::text AS symlink_target, ${DIR_MODE} AS mode,
-                    0::bigint AS size_bytes
-             FROM comp c CROSS JOIN validation v
-             WHERE v.dir_copy AND c.node_type IS NULL AND c.path <> $5::ltree
-             UNION ALL
-             SELECT path, blob_hash, node_type, symlink_target, mode, size_bytes
-             FROM copied
-             UNION ALL
-             SELECT $5::ltree,
-                    CASE WHEN s.node_type = 'file' THEN s.blob_hash END,
+             ${dirRows}
+             SELECT $5::ltree AS path,
+                    CASE WHEN s.node_type = 'file' THEN s.blob_hash END
+                      AS blob_hash,
                     s.node_type,
                     CASE WHEN s.node_type = 'symlink'
-                         THEN COALESCE(s.symlink_target, '') END,
+                         THEN COALESCE(s.symlink_target, '') END
+                      AS symlink_target,
                     CASE WHEN s.node_type = 'symlink' THEN ${SYMLINK_MODE}
-                         ELSE s.mode END,
+                         ELSE s.mode END AS mode,
                     CASE WHEN s.node_type = 'symlink'
                          THEN octet_length(COALESCE(s.symlink_target, ''))
-                         ELSE s.size_bytes END
+                         ELSE s.size_bytes END AS size_bytes
              FROM s CROSS JOIN validation v
-             WHERE NOT v.dir_copy
+             WHERE v.s <> 'directory'
            ) w
            CROSS JOIN version_locked
            WHERE version_locked.bumped > 0
@@ -1419,10 +1428,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          )
          SELECT validation.status,
                 COALESCE(validation.counted, false) AS counted,
-                (SELECT count(*) FROM copied) AS copied,
-                (SELECT path::text FROM bad) AS bad_path,
-                (SELECT v FROM missing_before) AS missing_before,
-                ${FsFusedWritesBase.FROZEN},
+                ${dirColumns},
                 ${FsFusedWritesBase.TAIL}
          FROM validation CROSS JOIN version_locked`,
         params
