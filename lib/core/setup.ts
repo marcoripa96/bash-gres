@@ -323,6 +323,20 @@ CREATE INDEX IF NOT EXISTS idx_fs_chunk_embeddings_hnsw ON fs_chunk_embeddings
 const SETUP_LOCK_KEY = "4847322071985493";
 const SETUP_LOCK = `DO $$ BEGIN PERFORM pg_advisory_xact_lock(${SETUP_LOCK_KEY}); END $$;\n`;
 
+/**
+ * bash-gres needs a UTF-8 database: text blobs are UTF-8 (valid UTF-8 bytes
+ * are stored as text, `prepareBlob`), and grep and search read them as such.
+ * Elsewhere a write fails, or text is read in the wrong encoding.
+ */
+export const REQUIRE_UTF8_SQL = `DO $$ BEGIN
+  IF current_setting('server_encoding') <> 'UTF8' THEN
+    RAISE EXCEPTION 'bash-gres needs a UTF-8 database, this one is %',
+      current_setting('server_encoding')
+      USING HINT = 'Create the database with ENCODING ''UTF8''.';
+  END IF;
+END $$;
+`;
+
 async function ddl(client: SqlClient, text: string): Promise<void> {
   await client.query(SETUP_LOCK + text);
 }
@@ -348,7 +362,10 @@ export async function setup(
   }
 
   if (!skipExtensions) {
-    await ddl(client, "CREATE EXTENSION IF NOT EXISTS ltree");
+    await ddl(
+      client,
+      `${REQUIRE_UTF8_SQL}CREATE EXTENSION IF NOT EXISTS ltree`
+    );
     if (enableFullTextSearch) {
       await ddl(client, "CREATE EXTENSION IF NOT EXISTS pg_textsearch");
     }
@@ -363,7 +380,7 @@ export async function setup(
     }
   }
 
-  await ddl(client, TABLE_DDL);
+  await ddl(client, skipExtensions ? REQUIRE_UTF8_SQL + TABLE_DDL : TABLE_DDL);
   await ddl(client, MIGRATIONS_DDL);
   await ddl(client, FREEZE_TRIGGER_DDL);
   await ddl(client, INDEXES_DDL);

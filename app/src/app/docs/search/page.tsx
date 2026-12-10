@@ -70,8 +70,9 @@ const chunks = await fs.readFileChunks("/docs/page.md")
           <code className="text-foreground/80 font-mono">Uint8Array</code>.
           Earlier releases stored every{" "}
           <code className="text-foreground/80 font-mono">Uint8Array</code> as
-          binary; one idempotent pass stores those that hold text as text (and
-          chunks them on a chunking handle):{" "}
+          binary; one idempotent pass, on a handle over the whole workspace,
+          stores those that hold text as text (and chunks them on a chunking
+          handle):{" "}
           <code className="text-foreground/80 font-mono">
             await fs.convertTextBlobs()
           </code>

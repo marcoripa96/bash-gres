@@ -176,6 +176,55 @@ describe.each(TEST_ADAPTERS)("blob text or binary [%s]", (_name, factory) => {
       expect((await chunked.readFileChunks("/c.md")).length).toBeGreaterThan(0);
     });
 
+    it("reads batchSize binary blobs a statement, NUL or not, and goes on past them", async () => {
+      // Real binary files (a NUL byte) are read and skipped, never filtered
+      // in SQL: a statement reads batchSize blobs at most, whatever they hold.
+      await fs.writeFiles(
+        Array.from({ length: 9 }, (_, i) => ({
+          path: `/img${i}.bin`,
+          content: new Uint8Array([0, i, 0xff]),
+        }))
+      );
+      await fs.writeFile("/note.txt", "a note\n");
+      await asLegacyBinary();
+      let reads = 0;
+      const counting = (c: SqlClient): SqlClient => ({
+        query: (text, params) => {
+          if (/^\s*SELECT w\.hash/u.test(text)) {
+            reads++;
+          }
+          return c.query(text, params);
+        },
+        transaction: (fn) => c.transaction((tx) => fn(counting(tx))),
+      });
+      const h = new PgFileSystem({ db: counting(client), workspaceId: WS });
+      expect(await h.convertTextBlobs({ batchSize: 3 })).toEqual({
+        blobs: 1,
+        bytes: "a note\n".length,
+      });
+      // 10 binary blobs in batches of 3, then the empty read that ends it.
+      expect(reads).toBe(5);
+      expect(await grepPaths("note")).toEqual(["/note.txt"]);
+    });
+
+    it("refuses a scoped handle and a bad batch size", async () => {
+      for (const scoped of [
+        { mount: [{ path: "/a" }] },
+        { exclude: ["/tmp"] },
+        { rootDir: "/a" },
+      ]) {
+        const h = new PgFileSystem({ db: client, workspaceId: WS, ...scoped });
+        await expect(h.convertTextBlobs()).rejects.toThrow(
+          "use a handle without mount, exclude or rootDir"
+        );
+      }
+      for (const batchSize of [0, -1, 1.5, Number.NaN]) {
+        await expect(fs.convertTextBlobs({ batchSize })).rejects.toThrow(
+          "batchSize must be a positive integer"
+        );
+      }
+    });
+
     it("refuses a read-only handle", async () => {
       const ro = new PgFileSystem({
         db: client,

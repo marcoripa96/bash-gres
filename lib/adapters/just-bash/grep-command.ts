@@ -593,6 +593,7 @@ async function runServed(
         !skippedOperand(parsed, t.operand, t.isDir))
   );
 
+  const validSet = new Set<Target>(valid);
   const showName =
     parsed.withFilename ??
     (operandsCount(parsed) > 1 || valid.some((t) => t.isDir));
@@ -679,7 +680,7 @@ async function runServed(
       }
       continue;
     }
-    if (!valid.includes(t)) {
+    if (!validSet.has(t)) {
       continue;
     }
     const result = results.get(t.pg)!;

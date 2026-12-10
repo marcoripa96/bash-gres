@@ -13,7 +13,12 @@ import {
   versionExistsColumn,
 } from "../internals/bump-version.js";
 import { TOMBSTONE } from "../internals/constants.js";
-import { bytesKey, prepareBlob, sha256 } from "../internals/hashes.js";
+import {
+  bytesKey,
+  isTextString,
+  prepareBlob,
+  sha256,
+} from "../internals/hashes.js";
 import type { PreparedBlob } from "../internals/hashes.js";
 import { versionIdSql } from "../internals/version-sql.js";
 import type { VersionIdParam } from "../internals/version-sql.js";
@@ -513,8 +518,8 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       return false;
     }
     this.validatePathDepth(path);
-    const prepared = prepareBlob(content);
-    const { sizeBytes } = prepared;
+    const blob = prepareBlob(content);
+    const { sizeBytes } = blob;
     if (sizeBytes > this.maxFileSize) {
       throw new Error(
         `File too large: ${sizeBytes} bytes exceeds maximum of ${this.maxFileSize} bytes`
@@ -530,7 +535,6 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     const optimistic = this.tryOptimisticNodeCountIncrement();
     let row: FusedWriteFileRow;
     try {
-      const blob = prepared;
       const known = parent === "/" || this.knownDirs.has(parent);
       const first = await this.fusedWriteFileStatement(
         target,
@@ -1896,7 +1900,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     // A NUL makes the result binary: the transactional path stores it.
     if (
       typeof content !== "string" ||
-      content.includes("\0") ||
+      !isTextString(content) ||
       path === "/" ||
       this.chunking
     ) {

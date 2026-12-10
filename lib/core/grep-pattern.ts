@@ -220,10 +220,7 @@ const WORD_ESCAPES: Record<string, string> = {
   D: "[^[:digit:]]",
 };
 
-/**
- * Copy a bracket expression starting at `pattern[start] === "["`. Returns
- * the ARE text and the index after the closing `]`.
- */
+/** The classes `[:name:]` GNU knows. */
 const POSIX_CLASSES = new Set([
   "alnum",
   "alpha",
@@ -239,6 +236,10 @@ const POSIX_CLASSES = new Set([
   "xdigit",
 ]);
 
+/**
+ * Copy a bracket expression starting at `pattern[start] === "["`. Returns
+ * the ARE text and the index after the closing `]`.
+ */
 function convertBracket(
   pattern: string,
   start: number

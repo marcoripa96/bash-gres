@@ -6,7 +6,8 @@
  * reference). Each upstream `new Bash` is a session, each `exec` a step:
  * stdout and exit status must match byte for byte, and stderr be empty
  * exactly when GNU's is. Steps the command hands to the built-in grep are
- * held to the same output: a session prints one grep, whichever runs.
+ * held to the same output (a session prints one grep, whichever runs), and
+ * which steps those are is pinned by `handedToBuiltin`.
  *
  * A recursive grep's lines are compared sorted (GNU lists files in
  * directory order). `KNOWN` lists the cases that differ from GNU, with the
@@ -49,12 +50,54 @@ interface UnitCase {
   }[];
 }
 
-const { cases } = JSON.parse(
-  readFileSync(
-    new URL("fixtures/just-bash-grep/unit.json", import.meta.url),
-    "utf-8"
-  )
-) as { cases: UnitCase[] };
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null;
+
+function isStep(v: unknown): v is Step {
+  return (
+    isRecord(v) &&
+    typeof v["command"] === "string" &&
+    isRecord(v["gnu"]) &&
+    typeof v["gnu"]["stdout"] === "string" &&
+    typeof v["gnu"]["stderr"] === "string" &&
+    typeof v["gnu"]["exitCode"] === "number"
+  );
+}
+
+function isUnitCase(v: unknown): v is UnitCase {
+  return (
+    isRecord(v) &&
+    typeof v["source"] === "string" &&
+    typeof v["name"] === "string" &&
+    Array.isArray(v["sessions"]) &&
+    v["sessions"].every(
+      (s) =>
+        isRecord(s) &&
+        isRecord(s["files"]) &&
+        Array.isArray(s["steps"]) &&
+        s["steps"].every(isStep)
+    )
+  );
+}
+
+function loadCases(): UnitCase[] {
+  const raw: unknown = JSON.parse(
+    readFileSync(
+      new URL("fixtures/just-bash-grep/unit.json", import.meta.url),
+      "utf-8"
+    )
+  );
+  if (
+    !isRecord(raw) ||
+    !Array.isArray(raw["cases"]) ||
+    !raw["cases"].every(isUnitCase)
+  ) {
+    throw new Error("unit.json: not the recorded cases");
+  }
+  return raw["cases"];
+}
+
+const cases = loadCases();
 
 const BUILTIN_P =
   "handed to just-bash's built-in grep, whose -P has no lookaround, possessive quantifiers or \\K with them (upstream skips it too)";
@@ -83,6 +126,22 @@ const KNOWN: Record<string, string> = {
   "grep.perl.test.ts > grep Perl regex (-P) > complex feature combinations > should handle real-world log parsing pattern":
     BUILTIN_P,
 };
+
+/**
+ * Steps the command hands to just-bash's built-in grep: -P, -f, or input
+ * from stdin (piped in, `-`, or no pattern at all).
+ */
+function handedToBuiltin(command: string): boolean {
+  return (
+    /\|\s*grep\b/u.test(command) ||
+    /^grep\s*$/u.test(command) ||
+    /\bgrep\b[^|]*\s(?:-[a-zA-Z]*[Pf]|--perl-regexp\b|--file\b)/u.test(
+      command
+    ) ||
+    // `-` as a file, after the pattern (`grep - f` searches for "-").
+    /\bgrep\s+[^|]*\S\s+-(?=\s|$)/u.test(command)
+  );
+}
 
 /** A recursive grep lists files in path order, GNU in directory order. */
 const RECURSIVE =
@@ -163,7 +222,7 @@ describe("just-bash's grep unit cases, against GNU grep", () => {
             stdout: lines(step.gnu.stdout, sorted),
             exitCode: step.gnu.exitCode,
             stderr: step.gnu.stderr.length > 0,
-            served,
+            served: handedToBuiltin(step.command) ? "built-in" : "served",
           });
         }
       }

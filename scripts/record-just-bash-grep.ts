@@ -133,19 +133,36 @@ class Bash {
 }
 
 const shim = { describe, it, expect, Bash };
-(globalThis as Record<string, unknown>)["__jbgrep"] = shim;
+Reflect.set(globalThis, "__jbgrep", shim);
 
 async function extract(dir: string): Promise<UnitCase[]> {
   const shimFile = join(dir, "shim.ts");
   writeFileSync(
     shimFile,
-    "const s = (globalThis as any).__jbgrep;\n" +
+    'const s = Reflect.get(globalThis, "__jbgrep");\n' +
       "export const describe = s.describe, it = s.it, expect = s.expect, Bash = s.Bash;\n"
   );
   const treeResponse = await fetch(
     `https://api.github.com/repos/vercel-labs/just-bash/git/trees/${JUST_BASH_SHA}?recursive=1`
   );
-  const tree = (await treeResponse.json()) as { tree: { path: string }[] };
+  const body: unknown = await treeResponse.json();
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("tree" in body) ||
+    !Array.isArray(body.tree)
+  ) {
+    throw new Error(`GitHub tree of ${JUST_BASH_SHA}: unexpected response`);
+  }
+  const tree = {
+    tree: body.tree.filter(
+      (t: unknown): t is { path: string } =>
+        typeof t === "object" &&
+        t !== null &&
+        "path" in t &&
+        typeof t.path === "string"
+    ),
+  };
   const files = tree.tree
     .map((t) => t.path)
     .filter((p) =>

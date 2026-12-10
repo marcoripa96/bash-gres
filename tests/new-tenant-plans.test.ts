@@ -291,6 +291,21 @@ describe("plans for a workspace the statistics do not know", () => {
       FILES,
       (h) => h.collectOrphanBlobs({ minAgeMs: 3_600_000 }),
     ],
+    [
+      "convertTextBlobs (200 blobs stored as binary)",
+      200,
+      async (h) => {
+        await client.query(
+          `UPDATE fs_blobs SET binary_data = convert_to(content, 'UTF8'), content = NULL
+           WHERE workspace_id = $1 AND hash IN (
+             SELECT hash FROM fs_blobs
+             WHERE workspace_id = $1 AND content IS NOT NULL
+             ORDER BY hash LIMIT 200)`,
+          [NEW]
+        );
+        return h.convertTextBlobs();
+      },
+    ],
     ["grepCount", FILES, (h) => h.grepCount("TODO revisit", { path: "/" })],
     ["grepFiles", FILES, (h) => h.grepFiles("TODO revisit", { path: "/" })],
     [

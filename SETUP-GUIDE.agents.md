@@ -62,7 +62,8 @@ bash-gres/node-postgres   pg adapter (setup, PgFileSystem, createNodePgClient)
 
 ## Step 2 — Postgres requirements
 
-- **PostgreSQL 15+**.
+- **PostgreSQL 15+**, in a **UTF-8 database** (`setup()` and the Drizzle
+  pre-migration refuse any other encoding).
 - **`ltree` extension** — always required. Available in stock images:
   `CREATE EXTENSION IF NOT EXISTS ltree;`
 - **`pg_textsearch`** — only if BM25 full-text search was requested. It is NOT in

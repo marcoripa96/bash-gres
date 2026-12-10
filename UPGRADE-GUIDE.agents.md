@@ -7,17 +7,27 @@ version and the target, oldest first.
 
 # 4.2 → next (unreleased)
 
+- bash-gres needs a UTF-8 database: `setup()` and the Drizzle
+  `preMigrationSQL()` now refuse any other server encoding, before they
+  create anything. Check with `SHOW server_encoding;`; a database in
+  another encoding must be recreated with `ENCODING 'UTF8'` and its data
+  moved (`pg_dump` / `pg_restore`).
 - Text or binary now follows from a file's bytes, not from the type
   written: valid UTF-8 without a NUL byte is stored as text, also when
   written as a `Uint8Array` (before: always binary, so grep, `textSearch`,
   semantic search and the chunk index skipped it). A string holding a NUL
-  byte is stored as binary instead of failing the write. Reads return the
-  same bytes as before.
+  byte is stored as binary instead of failing the write. `readFileBuffer`
+  returns the same bytes as before. One visible change: such bytes that
+  start with a UTF-8 byte-order mark now read back with it through
+  `readFile` (`"\uFEFF..."`), as `TextDecoder` with `ignoreBOM` gives; strip
+  it in the host if needed.
 - Optional, once per workspace: `await fs.convertTextBlobs()` stores the
-  blobs earlier releases wrote as binary but whose bytes are text as text,
-  in transactions of up to 1000 blobs or 16 MiB (`{ batchSize }`). It is
-  workspace-wide, safe to re-run and to run beside writes, and returns
-  `{ blobs, bytes }`. On a handle with `chunking` it also chunks them.
+  blobs earlier releases wrote as binary but whose bytes are text as text.
+  It needs a handle on the whole workspace (no `mount`, `exclude` or
+  `rootDir`). Each transaction reads up to 1000 binary blobs or 16 MiB
+  (`{ batchSize }`), so a run reads every binary blob once; it is safe to
+  re-run and to run beside writes, and returns `{ blobs, bytes }`. On a
+  handle with `chunking` it also chunks them.
 - `FsStat` has a new optional `identity` (workspace, handle version, path):
   just-bash 3's `cp` and `mv` need it to overwrite a file. Hosts that wrap
   `stat` must pass it through.

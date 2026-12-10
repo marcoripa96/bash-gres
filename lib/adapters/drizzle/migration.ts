@@ -10,7 +10,11 @@
 //
 // Both are idempotent.
 
-import { FREEZE_TRIGGER_DDL, RLS_TABLES } from "../../core/setup.js";
+import {
+  FREEZE_TRIGGER_DDL,
+  REQUIRE_UTF8_SQL,
+  RLS_TABLES,
+} from "../../core/setup.js";
 import type { SchemaOptions } from "./schema.js";
 
 /** The `createSchema()` options that change the custom migrations. Pass the
@@ -41,7 +45,7 @@ export function preMigrationSQL(options: MigrationOptions = {}): string {
     enableVectorSearch = false,
     enableTrigramSearch = false,
   } = options;
-  const parts = ["CREATE EXTENSION IF NOT EXISTS ltree;"];
+  const parts = [REQUIRE_UTF8_SQL, "CREATE EXTENSION IF NOT EXISTS ltree;"];
   if (enableTrigramSearch) {
     parts.push(
       "CREATE EXTENSION IF NOT EXISTS pg_trgm;",

@@ -17,6 +17,11 @@ export interface PreparedBlob {
 /** Strict UTF-8, BOM kept: decoding must give back the very bytes. */
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+/** A string is stored as text unless it holds a NUL (Postgres text cannot). */
+export function isTextString(content: string): boolean {
+  return !content.includes("\0");
+}
+
 /**
  * Content as a blob row. Text or binary follows from the bytes, never from
  * the type given, as GNU grep tells a text file: valid UTF-8 without a NUL
@@ -29,7 +34,7 @@ export function prepareBlob(content: string | Uint8Array): PreparedBlob {
     typeof content === "string" ? new TextEncoder().encode(content) : content;
   let text: string | null = null;
   if (typeof content === "string") {
-    text = content.includes("\0") ? null : content;
+    text = isTextString(content) ? content : null;
   } else if (!bytes.includes(0)) {
     try {
       text = UTF8.decode(bytes);
