@@ -125,7 +125,8 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
       embedded: result.chunks,
       cacheHits: 0,
     });
-    expect(calls).toHaveLength(1); // one batch, not one call per chunk
+    // one batch, not one call per chunk
+    expect(calls).toHaveLength(1);
     expect(await cacheRowCount(client, WS)).toBe(result.chunks);
   });
 
@@ -216,7 +217,8 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     await fs.init();
     await fs.writeFile("/a.md", PAGE("2026-01-01"));
     await fs.writeFile("/stale.md", "# Stale\n\nsuperseded on the branch");
-    await fs.indexChunkEmbeddings(); // main fully cached
+    // main fully cached
+    await fs.indexChunkEmbeddings();
 
     const branch = await fs.fork("crawl");
     await branch.writeFile("/stale.md", "# Fresh\n\nfresh crawl body");
@@ -238,7 +240,8 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     const newChunks = (await branch.readFileChunks("/new.md")).length;
     expect(res).toEqual({
       chunks: aChunks + freshChunks + newChunks,
-      cacheHits: aChunks, // unchanged-from-main content
+      // unchanged-from-main content
+      cacheHits: aChunks,
       embedded: freshChunks + newChunks,
     });
 
@@ -319,7 +322,8 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     await other.init();
     await other.writeFile("/a.md", PAGE("2026-01-01"));
     const result = await other.indexChunkEmbeddings();
-    expect(result.cacheHits).toBe(0); // same content, but no cross-workspace hits
+    // same content, but no cross-workspace hits
+    expect(result.cacheHits).toBe(0);
     expect(result.embedded).toBe(result.chunks);
     await resetWorkspace(client, OTHER);
     await client.query(
@@ -329,14 +333,16 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
   });
 
   it("validates the embedder's output shape", async () => {
-    const fs = makeFs(async (texts) => texts.map(() => [1, 2])); // wrong dims
+    // wrong dims
+    const fs = makeFs(async (texts) => texts.map(() => [1, 2]));
     await fs.init();
     await fs.writeFile("/a.md", PAGE("2026-01-01"));
     await expect(fs.indexChunkEmbeddings()).rejects.toThrow(
       /dimension mismatch/iu
     );
 
-    const short = makeFs(async () => [[1, 2, 3]]); // one vector for N texts
+    // one vector for N texts
+    const short = makeFs(async () => [[1, 2, 3]]);
     await expect(short.indexChunkEmbeddings()).rejects.toThrow(/vectors for/u);
   });
 

@@ -476,7 +476,8 @@ describe.each(TEST_ADAPTERS)("writeFileWithBase [%s]", (_name, factory) => {
     it("a write that commits while the fast path waits is seen, not overwritten", async () => {
       const a = await open();
       const b = await open();
-      await b.writeFile("/doc.md", DOC); // b's version id is now cached
+      // b's version id is now cached
+      await b.writeFile("/doc.md", DOC);
       const g = gate();
       const written = gate();
       const holder = a.transaction(async (tx) => {
@@ -490,7 +491,8 @@ describe.each(TEST_ADAPTERS)("writeFileWithBase [%s]", (_name, factory) => {
         .writeFileWithBase("/doc.md", "stale write", { base: { content: DOC } })
         .finally(() => (settled = true));
       await sleep(300);
-      expect(settled).toBe(false); // waiting on the version row
+      // waiting on the version row
+      expect(settled).toBe(false);
       g.open();
       await holder;
       await expect(pending).rejects.toMatchObject({

@@ -72,12 +72,14 @@ export async function fetchSymlinkChain(
   o: SymlinkChainOptions
 ): Promise<{ first: ChainRow | null; hops: ChainHops }> {
   const root = pathToLtree(o.rootDir, o.workspaceId);
+  // $1 workspace, $2 path, $3 version (named through versionIdSql(3)),
+  // $4 root, $5 hop limit.
   const params: SqlParam[] = [
-    o.workspaceId, // $1
-    pathToLtree(o.path, o.workspaceId), // $2
-    o.versionId, // $3, named through versionIdSql(3)
-    root, // $4
-    o.maxHops, // $5
+    o.workspaceId,
+    pathToLtree(o.path, o.workspaceId),
+    o.versionId,
+    root,
+    o.maxHops,
   ];
   const exc = excludeWhereSql(o.excludes, "n.next", params.length + 1);
   params.push(...exc.params);

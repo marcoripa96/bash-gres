@@ -221,7 +221,8 @@ async function main() {
       .join(", ");
     const rows: Row[] = [];
     for (const command of COMMANDS) {
-      await bash.exec(command); // warm: version id, plans, connections
+      // warm: version id, plans, connections
+      await bash.exec(command);
       const times: number[] = [];
       let last: TimedEvent[] = [];
       for (let r = 0; r < reps; r++) {

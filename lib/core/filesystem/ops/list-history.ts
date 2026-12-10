@@ -43,7 +43,8 @@ export const listHistory = op(
       const startId = cursor?.id ?? currentId;
       const startDepth = cursor?.id === undefined ? 0 : cursor.depth;
       const minDepth = cursor === null ? 0 : cursor.depth + 1;
-      const maxDepth = minDepth + limit; // one row past the page
+      // one row past the page
+      const maxDepth = minDepth + limit;
       const params: SqlParam[] = [
         ctx.workspaceId,
         startId,

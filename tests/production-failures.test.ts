@@ -382,7 +382,8 @@ describe("production failure modes", () => {
 
       // Build 12 MiB of repeating ASCII so we can verify by length + sampling.
       // Use a 1 KiB chunk so it divides 12 MiB cleanly.
-      const chunk = "0123456789abcdef".repeat(64); // 1 KiB
+      // 1 KiB
+      const chunk = "0123456789abcdef".repeat(64);
       const text = chunk.repeat(TWELVE_MB / chunk.length);
       expect(text.length).toBe(TWELVE_MB);
 

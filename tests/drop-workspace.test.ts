@@ -347,7 +347,8 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
       historyRetention: "retain",
     });
     await plain.init();
-    await plain.writeFile("/warm.md", "warm"); // fast path armed
+    // fast path armed
+    await plain.writeFile("/warm.md", "warm");
     const quota = new PgFileSystem({
       db: client,
       workspaceId: WS,
@@ -465,7 +466,8 @@ describe("dropWorkspace against concurrent writers", () => {
     g.open();
     await holder;
     const r = await drop;
-    expect(r.entries).toBe(3); // "/", a.md, b.md
+    // "/", a.md, b.md
+    expect(r.entries).toBe(3);
     expect(r.blobs).toBe(2);
     expect(await rowCounts(client, WS)).toEqual(EMPTY);
   });
@@ -473,7 +475,8 @@ describe("dropWorkspace against concurrent writers", () => {
   it("writes that queue behind the drop fail once it commits and leave nothing", async () => {
     const fast = await open();
     await fast.writeFile("/a.md", "a");
-    const quota = await open({ maxWorkspaceBytes: 1e9 }); // transactional path
+    // transactional path
+    const quota = await open({ maxWorkspaceBytes: 1e9 });
     const g = gate();
     const dropped = gate();
     const dropper = client.transaction(async (tx) => {

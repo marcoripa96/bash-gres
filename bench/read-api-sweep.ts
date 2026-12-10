@@ -147,7 +147,8 @@ async function main() {
       permissions: { write: false },
       trace,
     });
-    await ro.exists("/"); // resolve and cache the version id once
+    // resolve and cache the version id once
+    await ro.exists("/");
 
     const cases: [string, () => Promise<unknown>][] = [
       ["exists (missing)", () => ro.exists("/usr/bin/cat")],
@@ -244,7 +245,8 @@ async function main() {
       "| --- | ---: | ---: |",
     ];
     for (const [name, run] of cases) {
-      await run(); // warm
+      // warm
+      await run();
       const times: number[] = [];
       let statements = 0;
       for (let r = 0; r < reps; r++) {

@@ -166,8 +166,10 @@ describe.each(TEST_ADAPTERS)(
       const hits = await fs.hybridSearch("WBL-1234 delivery");
       expect(hits[0]!.path).toBe("/a.md");
       const paths = hits.map((h) => h.path);
-      expect(paths).toContain("/b.md"); // vector-only hit survives
-      expect(paths).toContain("/codes.md"); // text-only hit survives
+      // vector-only hit survives
+      expect(paths).toContain("/b.md");
+      // text-only hit survives
+      expect(paths).toContain("/codes.md");
     });
 
     it("caps hits per file so one long page can't monopolize the top-k", async () => {
@@ -209,7 +211,8 @@ describe.each(TEST_ADAPTERS)(
       await fs.writeFile("/a.md", "## Shipping\n\nfree shipping");
       const forked = await fs.fork("crawl");
       await forked.writeFile("/a.md", "## Returns\n\nthirty day returns");
-      await fs.indexChunkEmbeddings(); // workspace-wide: covers both blobs
+      // workspace-wide: covers both blobs
+      await fs.indexChunkEmbeddings();
 
       // The vector side is nearest-neighbor — it always ranks something — so
       // visibility shows in WHICH blob's chunks surface at /a.md, never in an

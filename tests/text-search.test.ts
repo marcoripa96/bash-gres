@@ -245,7 +245,8 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
   });
 
   it("fails fast with the migration story when the table is missing", async () => {
-    await fs.writeFile("/a.md", ABOUT); // real init + content via the real client
+    // real init + content via the real client
+    await fs.writeFile("/a.md", ABOUT);
     const old = new PgFileSystem({
       db: missingChunkTableClient(client),
       workspaceId: WS,

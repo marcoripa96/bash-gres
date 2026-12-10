@@ -49,10 +49,12 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
       trace: (e) => events.push(e),
     });
     expect(await fs.readFile("/a.txt")).toBe("alpha");
-    expect(statements()).toBe(1); // the read resolves the version itself
+    // the read resolves the version itself
+    expect(statements()).toBe(1);
     events.length = 0;
     await fs.readFile("/a.txt");
-    expect(statements()).toBe(1); // cached
+    // cached
+    expect(statements()).toBe(1);
   });
 
   it("keeps the error for a label with no live version", async () => {
@@ -159,7 +161,8 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
       rootDir: "/scope",
       trace: (e) => events.push(e),
     });
-    await fs.exists("/"); // resolve and cache the version id first
+    // resolve and cache the version id first
+    await fs.exists("/");
     events.length = 0;
     expect(await fs.walk("/")).toMatchObject([
       { path: "/x", depth: 1, isDirectory: true },

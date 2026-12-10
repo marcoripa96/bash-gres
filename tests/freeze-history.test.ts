@@ -80,7 +80,8 @@ describe.each(TEST_ADAPTERS)(
         const other = await main.fork("other");
         await other.writeFile("/f.txt", "other");
         await main.freeze();
-        await main.freeze(); // idempotent
+        // idempotent
+        await main.freeze();
 
         const refused: [string, () => Promise<unknown>][] = [
           ["writeFile", () => stale.writeFile("/f.txt", "v2")],
@@ -498,7 +499,8 @@ describe.each(TEST_ADAPTERS)(
         expect(rowsBefore).toBeGreaterThan((N * N) / 2);
 
         const result = await open().compactHistory();
-        expect(result.materializedVersions).toBe(N); // N displaced versions
+        // N displaced versions
+        expect(result.materializedVersions).toBe(N);
         expect(await closureRows()).toBe(
           rowsBefore - result.removedAncestorRows
         );

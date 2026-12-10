@@ -86,10 +86,12 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
   const PATHS = [
     "/d/f0.txt",
     "/d/f1.txt",
-    "/d/f1.txt", // duplicate in the same batch
+    // duplicate in the same batch
+    "/d/f1.txt",
     "/d/sub",
     "/d/missing.txt",
-    "/d/secret.log", // excluded
+    // excluded
+    "/d/secret.log",
     "/d/link",
     "/d/broken",
     "/d/loop-a",
@@ -138,7 +140,8 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
   });
 
   it("keeps a lone call on the single-path query", async () => {
-    await fs.exists("/"); // resolve and cache the version id first
+    // resolve and cache the version id first
+    await fs.exists("/");
     events.length = 0;
     await fs.stat("/d/f0.txt");
     await fs.exists("/d/f1.txt");
@@ -205,7 +208,8 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
   });
 
   it("splits bursts larger than one statement carries", async () => {
-    await fs.exists("/"); // resolve and cache the version id first
+    // resolve and cache the version id first
+    await fs.exists("/");
     events.length = 0;
     const paths = Array.from({ length: 300 }, (_, i) => `/d/n${i}.txt`);
     const found = await Promise.all(paths.map((p) => fs.exists(p)));
@@ -240,13 +244,17 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
     const READS = [
       "/d/f0.txt",
       "/d/f1.txt",
-      "/d/f1.txt", // duplicate in the same batch
+      // duplicate in the same batch
+      "/d/f1.txt",
       "/d/empty.txt",
       "/d/bin.dat",
-      "/d/big.txt", // over maxReadSize below
-      "/d/sub", // directory
+      // over maxReadSize below
+      "/d/big.txt",
+      // directory
+      "/d/sub",
       "/d/missing.txt",
-      "/d/secret.log", // excluded
+      // excluded
+      "/d/secret.log",
       "/d/link",
       "/d/broken",
       "/d/loop-a",
@@ -300,7 +308,8 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
     });
 
     it("splits bursts larger than one statement carries", async () => {
-      await reader.readFile("/d/f0.txt"); // resolve and cache the version id first
+      // resolve and cache the version id first
+      await reader.readFile("/d/f0.txt");
       events.length = 0;
       const paths = [
         ...Array.from({ length: 20 }, (_, i) => `/d/f${i}.txt`),

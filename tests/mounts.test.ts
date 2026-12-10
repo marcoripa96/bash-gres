@@ -105,8 +105,10 @@ describe.each(TEST_ADAPTERS)("native mounts [%s]", (_name, factory) => {
       "general",
       "users",
     ]);
-    expect(await fs.readdir("/users")).toEqual(["u1"]); // u2 hidden
-    expect(await fs.readdir("/clienti")).toEqual(["acme"]); // globex hidden
+    // u2 hidden
+    expect(await fs.readdir("/users")).toEqual(["u1"]);
+    // globex hidden
+    expect(await fs.readdir("/clienti")).toEqual(["acme"]);
     expect((await fs.readdir("/users/u1")).sort()).toEqual([
       "chats",
       "preferences",

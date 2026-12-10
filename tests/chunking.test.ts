@@ -76,7 +76,8 @@ describe("chunkMarkdown", () => {
     expect(preamble.content).toBe("Widget Co — About\n\nWe build widgets.");
 
     expect(team.headingPath).toBe("Widget Co — About > Team");
-    expect(team.startLine).toBe(8); // the heading line belongs to its section
+    // the heading line belongs to its section
+    expect(team.startLine).toBe(8);
     expect(team.body).toContain("## Team");
     expect(team.content.startsWith("Widget Co — About > Team\n\n")).toBe(true);
 
@@ -100,7 +101,8 @@ describe("chunkMarkdown", () => {
       "Doc",
       "Doc > Alpha",
       "Doc > Alpha > Deep",
-      "Doc > Beta", // Deep popped when the H2 arrived
+      // Deep popped when the H2 arrived
+      "Doc > Beta",
     ]);
   });
 
@@ -231,7 +233,8 @@ describe("chunkMarkdown", () => {
     });
     expect(fm!.content).not.toContain("fetchedAt");
     expect(fm!.content).toContain("Widget Co");
-    expect(fm!.content).toContain("- shipping"); // other keys untouched
+    // other keys untouched
+    expect(fm!.content).toContain("- shipping");
     // The body and line range still address the exact source slice.
     expect(fm!.body).toContain("fetchedAt");
     expect(fm!).toMatchObject({ startLine: 1, endLine: 7 });

@@ -365,12 +365,14 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
       expect(diff).toHaveLength(3);
 
       const doomed = diff.find((e) => e.path === "/doomed.txt")!;
-      expect(doomed.change).toBe("removed"); // present in a, deleted in b
+      // present in a, deleted in b
+      expect(doomed.change).toBe("removed");
       expect(doomed.beforeContent).toBe("doomed");
       expect(doomed.afterContent).toBeNull();
 
       const fresh = diff.find((e) => e.path === "/fresh.txt")!;
-      expect(fresh.change).toBe("added"); // absent in a, added in b
+      // absent in a, added in b
+      expect(fresh.change).toBe("added");
       expect(fresh.beforeContent).toBeNull();
       expect(fresh.afterContent).toBe("fresh");
 

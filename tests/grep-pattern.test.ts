@@ -144,7 +144,8 @@ describe("compileGrepPattern", () => {
       expect(() => ere(p)).toThrow(GrepPatternError);
     }
     expect(() => ere("(a")).toThrow(GrepPatternError);
-    expect(ere("a)")).toBe("a\\)"); // GNU: an unmatched ) is a literal in an ERE
+    // GNU: an unmatched ) is a literal in an ERE
+    expect(ere("a)")).toBe("a\\)");
     expect(() => bre("a\\)")).toThrow(GrepPatternError);
     expect(() => bre("\\(a")).toThrow(GrepPatternError);
     expect(() => compileGrepPattern([])).toThrow(GrepPatternError);

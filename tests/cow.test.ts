@@ -409,7 +409,8 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       // v2 inherits /shared.txt from v1; no v2 entry exists for it.
 
       const v3 = await v1.fork("v3");
-      await v3.writeFile("/another.txt", "still-needed"); // same blob hash
+      // same blob hash
+      await v3.writeFile("/another.txt", "still-needed");
 
       // Delete v3's active label. Its entries remain as retained history.
       await v1.deleteVersion("v3");
@@ -523,9 +524,12 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       await fs.writeFile("/b.txt", "b0");
 
       fs = await fs.fork("v1");
-      await fs.writeFile("/a.txt", "a1"); // modified
-      await fs.writeFile("/c.txt", "c1"); // added
-      await fs.rm("/b.txt"); // removed
+      // modified
+      await fs.writeFile("/a.txt", "a1");
+      // added
+      await fs.writeFile("/c.txt", "c1");
+      // removed
+      await fs.rm("/b.txt");
 
       const page = await fs.listHistory({ limit: 5, includeChanges: "paths" });
       const v1Entry = page.entries.find((e) => e.version === "v1")!;

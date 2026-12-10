@@ -261,7 +261,8 @@ describe.each(TEST_ADAPTERS)("readFiles [%s]", (_name, factory) => {
       workspaceId: WS,
     });
     expect(await cold.readFiles(paths)).toEqual(files.map((f) => f.content));
-    expect(counter.n).toBe(1); // the read resolves the version itself
+    // the read resolves the version itself
+    expect(counter.n).toBe(1);
   });
 
   it("loads a tree cold in two statements: walk, then readFiles", async () => {

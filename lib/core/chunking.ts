@@ -108,7 +108,8 @@ function stripFrontmatterKeys(
   for (let i = 0; i <= close; i++) {
     const line = lines[i]!;
     if (i === 0 || i === close) {
-      kept.push(line); // the --- fences
+      // the --- fences
+      kept.push(line);
       continue;
     }
     const key = /^(?<key>[^\s:][^:]*)\s*:/u.exec(line);

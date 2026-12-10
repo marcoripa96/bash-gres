@@ -152,7 +152,8 @@ const DEV_NULL_STAT: Readonly<FsStat> = {
   isFile: false,
   isDirectory: false,
   isSymbolicLink: false,
-  mode: 0o2_0666, // S_IFCHR | rw-rw-rw-
+  // S_IFCHR | rw-rw-rw-
+  mode: 0o2_0666,
   size: 0,
   mtime: new Date(0),
 };

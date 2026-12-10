@@ -51,9 +51,10 @@ async function measure(
   counter: { n: number },
   op: (i: number) => Promise<unknown>
 ): Promise<void> {
+  // Warm-up.
   for (let i = 0; i < 20; i++) {
     await op(-1 - i);
-  } // warm-up
+  }
   const times: number[] = [];
   counter.n = 0;
   for (let i = 0; i < ITER; i++) {

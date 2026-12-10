@@ -126,14 +126,18 @@ describe.each(TEST_ADAPTERS)("workspace usage [%s]", (_name, factory) => {
     await fs.mkdir("/db", { versioned: true });
     const dbMain = await fs.versioned("/db");
 
-    await dbMain.writeFile("/a.txt", "aaaa"); // 4 bytes
-    await dbMain.writeFile("/b.txt", "bbbb"); // 4 bytes
+    // 4 bytes
+    await dbMain.writeFile("/a.txt", "aaaa");
+    // 4 bytes
+    await dbMain.writeFile("/b.txt", "bbbb");
 
     const dbDraft = await dbMain.fork("draft");
-    await dbDraft.writeFile("/a.txt", "AAAAAA"); // 6 bytes — replaces a.txt in draft only
+    // 6 bytes — replaces a.txt in draft only
+    await dbDraft.writeFile("/a.txt", "AAAAAA");
 
     const dbStale = await dbMain.fork("stale");
-    await dbStale.rm("/b.txt"); // tombstones b.txt in stale; doesn't drop the blob
+    // tombstones b.txt in stale; doesn't drop the blob
+    await dbStale.rm("/b.txt");
 
     const mainUsage = await dbMain.getUsage({ includeAcrossVersions: true });
     const draftUsage = await dbDraft.getUsage({ includeAcrossVersions: true });
@@ -163,8 +167,10 @@ describe.each(TEST_ADAPTERS)("workspace usage [%s]", (_name, factory) => {
   it("scopes acrossVersions by path inside a versioned directory", async () => {
     await fs.mkdir("/db", { versioned: true });
     const dbMain = await fs.versioned("/db");
-    await dbMain.writeFile("/keep/k.txt", "kk"); // 2 bytes
-    await dbMain.writeFile("/drop/d.txt", "ddd"); // 3 bytes
+    // 2 bytes
+    await dbMain.writeFile("/keep/k.txt", "kk");
+    // 3 bytes
+    await dbMain.writeFile("/drop/d.txt", "ddd");
     await dbMain.fork("draft");
 
     const scoped = await dbMain.getUsage({

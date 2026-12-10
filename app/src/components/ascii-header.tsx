@@ -67,7 +67,8 @@ export function AsciiHeader() {
 
     // Pre-compute delay and state per cell
     const delays = new Float32Array(NON_SPACE.length);
-    const step = new Int8Array(NON_SPACE.length); // -1 = waiting, 0..STEPS-1 = animating, STEPS = done
+    // -1 = waiting, 0..STEPS-1 = animating, STEPS = done
+    const step = new Int8Array(NON_SPACE.length);
     step.fill(-1);
 
     for (let i = 0; i < NON_SPACE.length; i++) {

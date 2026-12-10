@@ -85,7 +85,8 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
     const chunks = await fs.readFileChunks("/content/about.md");
 
     expect(chunks.map((c) => c.chunkIndex)).toEqual([0, 1, 2, 3]);
-    expect(chunks[0]!.headingPath).toBeNull(); // front matter
+    // front matter
+    expect(chunks[0]!.headingPath).toBeNull();
     expect(chunks[0]!.content).toContain("summary:");
     expect(chunks[1]!.headingPath).toBe("Widget Co");
     expect(chunks[2]!.headingPath).toBe("Widget Co > Shipping");
@@ -108,9 +109,12 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
     const after = await chunkRowCount(client, WS);
     expect(after).toBeGreaterThan(0);
 
-    await fs.writeFile("/a.md", PAGE); // unchanged rewrite
-    await fs.writeFile("/b.md", PAGE); // same content, other path
-    await fs.cp("/a.md", "/c.md"); // blob-sharing copy
+    // unchanged rewrite
+    await fs.writeFile("/a.md", PAGE);
+    // same content, other path
+    await fs.writeFile("/b.md", PAGE);
+    // blob-sharing copy
+    await fs.cp("/a.md", "/c.md");
     expect(await chunkRowCount(client, WS)).toBe(after);
 
     // ...but all three paths resolve to the shared chunk set.
@@ -169,7 +173,8 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
       workspaceId: WS,
       trace: (e) => events.push(e),
     });
-    await traced.exists("/"); // resolve and cache the version id first
+    // resolve and cache the version id first
+    await traced.exists("/");
     events.length = 0;
     expect(await traced.readFileChunks("/content/about.md")).toEqual(
       await fs.readFileChunks("/content/about.md")
@@ -198,7 +203,8 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
     expect(await forked.readFileChunks("/a.md")).toEqual(
       await fs.readFileChunks("/a.md")
     );
-    expect(await chunkRowCount(client, WS)).toBe(rows); // nothing re-chunked
+    // nothing re-chunked
+    expect(await chunkRowCount(client, WS)).toBe(rows);
   });
 
   it("isolates workspaces", async () => {

@@ -232,7 +232,8 @@ describe.each(TEST_ADAPTERS)("collectOrphanBlobs [%s]", (_name, factory) => {
     const fs = await open();
     await fs.writeFile("/doc.md", "old text");
     await fs.writeFile("/doc.md", "new text");
-    await age(3_600_000); // "old text" is an old orphan now
+    // "old text" is an old orphan now
+    await age(3_600_000);
     const g = gate();
     const written = gate();
     // An undo: the writer stores the old content again and has not committed.

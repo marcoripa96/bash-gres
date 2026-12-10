@@ -265,8 +265,9 @@ export async function grepQuery(
   opts: GrepQueryOpts
 ): Promise<GrepLineRow[] | GrepCountRow[] | string[]> {
   const params = new Params();
-  params.add(workspaceId); // $1
-  params.add(versionId); // $2, named through versionIdSql(2)
+  // $1 workspace, $2 version (named through versionIdSql(2)).
+  params.add(workspaceId);
+  params.add(versionId);
   const scopes = `${params.add(opts.paths.map((p) => pathToLtree(p, workspaceId)))}::text[]::ltree[]`;
   const pred = predicates(pattern, opts.ignoreCase, params);
   const probe: GrepProbe =
@@ -539,15 +540,15 @@ export async function grepQuery(
   function perBlobSql(): string {
     // Counts capped at one without -v: whether the content matches.
     const contentOnly = !opts.invert && opts.maxPerFile === 1;
+    // Otherwise, the phantom flag (the empty piece after a final newline,
+    // counted as a selected line) is computed per blob in the function
+    // scan, so it runs in the workers; at the aggregate it would run in the
+    // leader's Finalize.
     const agg = (where: string) =>
       contentOnly
         ? `SELECT b.hash, 1::bigint AS c FROM fs_blobs b
            WHERE b.workspace_id = $1 AND ${where} AND ${blobMayMatch()}`
-        : // The phantom flag (the empty piece after a final newline, counted
-          // as a selected line) is computed per blob in the function scan,
-          // so it runs in the workers; at the aggregate it would run in
-          // the leader's Finalize.
-          `SELECT b.hash,
+        : `SELECT b.hash,
                   count(*) - CASE WHEN bool_or(t.nl) THEN 1 ELSE 0 END AS c
            FROM fs_blobs b,
                 unnest(ARRAY[CASE WHEN ${emptySelected()}

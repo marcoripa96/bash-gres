@@ -50,7 +50,8 @@ const TREE: Record<string, string> = {
     "export function getUserById(id: string): User {",
     "  return { id, isActive: true };",
     "}",
-  ].join("\n"), // no final newline
+    // no final newline
+  ].join("\n"),
   "src/lib/math.ts":
     "export const add = (a: number, b: number) => a + b;\nexport const PI = 3.14159;\n",
   "src/lib/empty.ts": "",

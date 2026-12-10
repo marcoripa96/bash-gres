@@ -163,7 +163,8 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
   it("writeFileWithBase of a path the merge writes waits, then sees the merge", async () => {
     let ours: string | null = null;
     const chat = await writeDuringMerge(async (w) => {
-      await w.readFile("/dir/doc.md"); // the writer's version id is cached: fast path first
+      // the writer's version id is cached: fast path first
+      await w.readFile("/dir/doc.md");
       return w.writeFileWithBase("/dir/doc.md", "from writer\n", {
         base: { content: "# Chat title\n\nbody\n" },
         resolve: (c) => {

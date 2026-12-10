@@ -267,7 +267,8 @@ describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
       workspaceId: WS,
       chunking: true,
     });
-    await seed(seeded); // real init + content via the real client
+    // real init + content via the real client
+    await seed(seeded);
     const fs = new PgFileSystem({
       runIo: trustedIo,
       db: missingChunkTableClient(client),

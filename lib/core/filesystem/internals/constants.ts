@@ -1,4 +1,5 @@
-export const DEFAULT_MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
+// 10 MB
+export const DEFAULT_MAX_FILE_SIZE = 10 * 1024 * 1024;
 export const DEFAULT_MAX_FILES = 10_000;
 export const DEFAULT_MAX_DEPTH = 50;
 export const DEFAULT_STATEMENT_TIMEOUT_MS = 5000;
