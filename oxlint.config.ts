@@ -24,6 +24,9 @@ export default defineConfig({
     "no-plusplus": "off",
     // At driver and row boundaries where the value is known present.
     "typescript/no-non-null-assertion": "off",
+    // `toSorted` is ES2023: the README supports Node.js 18, which lacks it,
+    // and tsconfig targets ES2022. Raising the floor is a separate decision.
+    "unicorn/no-array-sort": "off",
   },
   overrides: [
     {
