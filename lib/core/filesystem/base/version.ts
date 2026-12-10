@@ -401,7 +401,10 @@ export class FsVersionBase extends FsStateBase {
    * The count of visible (non-tombstone) entries in the version `versionSql`
    * names, under the handle's excludes and mounts, as a scalar subquery;
    * appends its parameters to `params` (`$1` is the workspace). The count
-   * `globalVisibleCount` and the node-count checks use.
+   * `globalVisibleCount` and the node-count checks use. Driven from the
+   * closure, each ancestor's entries by primary key (LATERAL, OFFSET 0):
+   * joined plainly, a new tenant's low estimate scans the workspace's
+   * entries and rescans the closure per entry.
    */
   protected visibleCountSql(versionSql: string, params: SqlParam[]): string {
     const exc = this.buildExcludeClause("e.path", params.length + 1);
@@ -410,12 +413,15 @@ export class FsVersionBase extends FsStateBase {
     params.push(...mnt.params);
     return `(SELECT COUNT(*)::int FROM (
          SELECT DISTINCT ON (e.path) e.node_type
-         FROM fs_entries e
-         JOIN version_ancestors a
-           ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
-          WHERE e.workspace_id = $1 AND a.descendant_id = ${versionSql}
-            AND ${exc.sql}
-            AND ${mnt.sql}
+         FROM version_ancestors a
+         CROSS JOIN LATERAL (
+           SELECT e.path, e.node_type FROM fs_entries e
+           WHERE e.workspace_id = $1 AND e.version_id = a.ancestor_id
+             AND ${exc.sql}
+             AND ${mnt.sql}
+           OFFSET 0
+         ) e
+          WHERE a.workspace_id = $1 AND a.descendant_id = ${versionSql}
           ORDER BY e.path, a.depth ASC
         ) v WHERE node_type != '${TOMBSTONE}')`;
   }

@@ -37,7 +37,9 @@ import type { FilesystemOpsContext } from "./context.js";
  * it does not apply and the conflict is held again.
  *
  * Plans: the trees are DISTINCT ON scans per version (one closure lookup,
- * then the entries' primary key per ancestor); every join between derived
+ * then the entries' primary key per ancestor, through a LATERAL with
+ * OFFSET 0: joined plainly, a low estimate for a new tenant's entries
+ * scans the workspace's entries and the closure once per entry); every join between derived
  * sets is a FULL JOIN (hash or merge join, whatever the estimates) with a
  * WHERE that keeps it one (non-strict), and the node count runs only when
  * there is something to write.
@@ -167,13 +169,18 @@ function visibleCte(name: string, versionSql: string, filter: string): string {
            SELECT DISTINCT ON (e.path)
                   e.path, e.node_type, e.blob_hash, e.symlink_target, e.mode,
                   e.size_bytes, e.mtime
-           FROM fs_entries e
-           JOIN version_ancestors a
-             ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
-           WHERE e.workspace_id = $1 AND a.workspace_id = $1
+           FROM version_ancestors a
+           CROSS JOIN LATERAL (
+             SELECT e.path, e.node_type, e.blob_hash, e.symlink_target,
+                    e.mode, e.size_bytes, e.mtime
+             FROM fs_entries e
+             WHERE e.workspace_id = $1 AND e.version_id = a.ancestor_id
+               AND e.path <@ $5::ltree
+               AND ${filter}
+             OFFSET 0
+           ) e
+           WHERE a.workspace_id = $1
              AND a.descendant_id = ${versionSql}
-             AND e.path <@ $5::ltree
-             AND ${filter}
              AND (SELECT s FROM pre) = 'go'
            ORDER BY e.path, a.depth ASC
          ) v

@@ -139,8 +139,14 @@ export function settleVersionSql(opts: { detach: boolean }): string {
                   e.path, e.blob_hash, e.node_type, e.symlink_target,
                   e.mode, e.size_bytes, e.mtime, e.version_id
            FROM version_ancestors a
-           JOIN fs_entries e
-             ON e.workspace_id = a.workspace_id AND e.version_id = a.ancestor_id
+           -- Each ancestor's entries by primary key, whatever the estimates.
+           CROSS JOIN LATERAL (
+             SELECT e.path, e.blob_hash, e.node_type, e.symlink_target,
+                    e.mode, e.size_bytes, e.mtime, e.version_id
+             FROM fs_entries e
+             WHERE e.workspace_id = $1 AND e.version_id = a.ancestor_id
+             OFFSET 0
+           ) e
            WHERE a.workspace_id = $1 AND a.descendant_id = ${V}
            ORDER BY e.path, a.depth ASC
          ) src
