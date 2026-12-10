@@ -6,7 +6,7 @@ import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { pgArrayLiteral } from "../../core/pg-array.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
-  VERSION_LOCK_SETTING,
+  locksVersionRow,
   settingsLiteralSql,
   settingsStatements,
 } from "../../core/tx-settings.js";
@@ -264,7 +264,7 @@ async function bunQueryWithSettings(
   for (const one of settled) {
     if (one.status === "rejected") throw one.reason;
   }
-  if (settings.some(([name]) => name === VERSION_LOCK_SETTING)) {
+  if (locksVersionRow(settings)) {
     await commit;
   }
   return (settled.at(-1) as PromiseFulfilledResult<unknown>).value;

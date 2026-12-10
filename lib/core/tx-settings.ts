@@ -74,6 +74,17 @@ const LOCK_PSEUDO_SETTINGS = new Set([
   VERSION_LOCK_LABEL_SETTING,
 ]);
 
+/**
+ * Whether `settings` lock a version row (by id or by label): the settings
+ * of a one-statement write, which an adapter resolves after its COMMIT.
+ */
+export function locksVersionRow(settings: TxSettings): boolean {
+  return settings.some(
+    ([name]) =>
+      name === VERSION_LOCK_SETTING || name === VERSION_LOCK_LABEL_SETTING
+  );
+}
+
 type VersionLock =
   | { kind: "id"; workspace: string; versionId: string }
   | { kind: "label"; workspace: string; root: string; label: string };

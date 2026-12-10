@@ -2,7 +2,7 @@ import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js
 import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
-  VERSION_LOCK_SETTING,
+  locksVersionRow,
   settingsLiteralSql,
   settingsStatements,
 } from "../../core/tx-settings.js";
@@ -202,7 +202,7 @@ interface PgResult {
  */
 /** Settings of a one-statement write: they lock the version row. */
 function isWrite(settings: TxSettings): boolean {
-  return settings.some(([name]) => name === VERSION_LOCK_SETTING);
+  return locksVersionRow(settings);
 }
 
 export async function nodePgQueryWithSettings(
