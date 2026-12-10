@@ -17,8 +17,6 @@ import { traceMethods, traceSqlClient } from "../../trace.js";
 import {
   BLOB_GUARD_SETTING,
   QUOTA_LOCK_SETTING,
-  VERSION_LOCK_LABEL_SETTING,
-  VERSION_LOCK_ROOT_SETTING,
   VERSION_LOCK_SETTING,
   queryWithSettings,
 } from "../../tx-settings.js";
@@ -289,7 +287,7 @@ export class FsStateBase {
       }
       // Each statement carries the extra settings with the workspace ones:
       // one round trip, and the statement is free to run in parallel.
-      return await fn(this.resolvingClient(this.readClientWith(settings)));
+      return await fn(this.resolvingClient(settings));
     } catch (error) {
       if (error instanceof SqlError && error.code === "25006") {
         throw readOnlyError(error);
@@ -336,7 +334,7 @@ export class FsStateBase {
       if (this.txClient) {
         return await fn(this.txClient);
       }
-      return await fn(this.resolvingClient(this.statementClient()));
+      return await fn(this.resolvingClient([]));
     } catch (error) {
       if (error instanceof SqlError && error.code === "25006") {
         throw readOnlyError(error);
@@ -403,25 +401,6 @@ export class FsStateBase {
   }
 
   /**
-   * `lockedWriteClient` for a handle that has not resolved its version id
-   * (outside a transaction facade): the lock statement finds the version
-   * row by root path and label (VERSION_LOCK_ROOT_SETTING,
-   * VERSION_LOCK_LABEL_SETTING). The statement it carries resolves the id
-   * itself (`resolvingClient`). `quota` as in `lockedWriteClient`.
-   */
-  protected labelLockedWriteClient(
-    rootLtree: string,
-    quota = false
-  ): SqlClient {
-    return this.readClientWith([
-      [BLOB_GUARD_SETTING, this.workspaceId],
-      ...(quota ? ([[QUOTA_LOCK_SETTING, this.workspaceId]] as const) : []),
-      [VERSION_LOCK_ROOT_SETTING, rootLtree],
-      [VERSION_LOCK_LABEL_SETTING, this.versionLabel],
-    ]);
-  }
-
-  /**
    * Columns a transaction's settings statement adds to look the handle's
    * version up (parameters from `$firstParam`), and what to do with its
    * row; null when there is nothing to look up (see `FsVersionBase`).
@@ -435,15 +414,15 @@ export class FsStateBase {
   }
 
   /**
-   * `client`, made able to resolve the version inside the statements it
-   * runs while the handle has not cached it (see `FsVersionBase`). The
-   * base class has nothing to resolve.
+   * The client for statements that run alone with `extra` settings
+   * (`statementClient`, `readClientWith`), made able to resolve the version
+   * inside its statements while the handle has not cached it (see
+   * `FsVersionBase`). The base class has nothing to resolve.
    */
-  protected resolvingClient(
-    client: SqlClient,
-    _rerun?: (versionId: number) => SqlClient
-  ): SqlClient {
-    return client;
+  protected resolvingClient(extra: TxSettings): SqlClient {
+    return extra.length === 0
+      ? this.statementClient()
+      : this.readClientWith(extra);
   }
 
   /**

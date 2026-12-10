@@ -13,6 +13,15 @@ export type SqlParam =
 export interface QueryResult<T> {
   rows: T[];
   rowCount: number | null;
+  /**
+   * `queryWithSettings` only: the first row (null: none) of the last
+   * statement the settings put ahead of the query
+   * (`settingsStatements(settings).at(-1)`). The core reads a new handle's
+   * version ids from it (see VERSION_RESOLVE_ROOT_SETTING), so an adapter
+   * that implements `queryWithSettings` must set it, and a wrapper must
+   * return it unchanged.
+   */
+  settingsRow?: Record<string, unknown> | null;
 }
 
 export interface SqlClient {
@@ -28,7 +37,10 @@ export interface SqlClient {
    * `settings` transaction-locally. Must give what
    * `transaction(async (tx) => { await tx.query(settings); return tx.query(text, params); })`
    * gives; an adapter implements it to send the exchange in fewer round
-   * trips. Absent, the core runs that transaction.
+   * trips. Absent, the core runs that transaction. The statements to send
+   * ahead of `text` are `settingsStatements(settings)` (or
+   * `settingsLiteralSql`), and the result carries the first row of the last
+   * one as `settingsRow`.
    */
   queryWithSettings?<T = Record<string, unknown>>(
     settings: TxSettings,

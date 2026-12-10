@@ -2,6 +2,8 @@ import { pathToLtree } from "../../path-encoding.js";
 import { FsError } from "../../types.js";
 import type { SqlClient } from "../../types.js";
 import type { FileReadRow } from "./rows.js";
+import { versionIdSql } from "./version-sql.js";
+import type { VersionIdParam } from "./version-sql.js";
 
 /** A `FileReadRow` from `fetchReadRows`: content only where `shipped`. */
 export type BatchReadRow = FileReadRow & { shipped: boolean };
@@ -27,7 +29,7 @@ export const UNBOUNDED = Number.MAX_SAFE_INTEGER;
 export async function fetchReadRows(
   tx: SqlClient,
   workspaceId: string,
-  versionId: number,
+  versionId: VersionIdParam,
   internals: string[],
   budget: ReadBudget
 ): Promise<Map<string, BatchReadRow>> {
@@ -50,7 +52,7 @@ export async function fetchReadRows(
        FROM e
        JOIN version_ancestors a
          ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
-       WHERE a.descendant_id = $3
+       WHERE a.descendant_id = ${versionIdSql(3)}
        ORDER BY e.path, a.depth ASC
      ),
      budgeted AS (

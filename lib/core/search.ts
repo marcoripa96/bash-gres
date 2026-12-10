@@ -1,5 +1,7 @@
 import { emptyExcludes, excludeWhereSql } from "./exclude.js";
 import type { CompiledExcludes } from "./exclude.js";
+import { versionIdSql } from "./filesystem/internals/version-sql.js";
+import type { VersionIdParam } from "./filesystem/internals/version-sql.js";
 import { emptyMounts, mountWhereSql } from "./mounts.js";
 import type { CompiledMounts } from "./mounts.js";
 import { pathToLtree, ltreeToPath } from "./path-encoding.js";
@@ -91,7 +93,7 @@ export interface ChunkSearchOpts {
  * paths never count), scoped to the $3 subtree and filtered by the
  * instance's excludes/mounts. Yields (path, blob_hash, node_type); callers
  * must still keep only `node_type = 'file'` rows. References $1
- * (workspace), $2 (version) and $3 (scope ltree); the exclude/mount params
+ * (workspace), $2 (version, a `VersionIdParam`) and $3 (scope ltree); the exclude/mount params
  * returned here are numbered from `paramStart`.
  */
 export function visibleEntriesSql(
@@ -118,7 +120,7 @@ export function visibleEntriesSql(
        JOIN version_ancestors a
          ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
        WHERE e.workspace_id = $1
-         AND a.descendant_id = $2
+         AND a.descendant_id = ${versionIdSql(2)}
          AND e.path <@ $3::ltree
          AND ${exc.sql}
          AND ${mnt.sql}
@@ -161,7 +163,7 @@ async function runChunkSearch(
   candidatesSql: string,
   signalParams: SqlParam[],
   workspaceId: string,
-  versionId: number,
+  versionId: VersionIdParam,
   opts: ChunkSearchOpts | undefined
 ): Promise<ChunkSearchResult[]> {
   const limit = clampLimit(opts?.limit, 20);
@@ -255,7 +257,7 @@ const TEXT_SCORED = `text_scored AS MATERIALIZED (
 export async function chunkTextSearch(
   client: SqlClient,
   workspaceId: string,
-  versionId: number,
+  versionId: VersionIdParam,
   query: string,
   opts?: ChunkSearchOpts
 ): Promise<ChunkSearchResult[]> {
@@ -295,7 +297,7 @@ export async function chunkTextSearch(
 export async function chunkSemanticSearch(
   client: SqlClient,
   workspaceId: string,
-  versionId: number,
+  versionId: VersionIdParam,
   embedding: number[],
   opts?: ChunkSearchOpts
 ): Promise<ChunkSearchResult[]> {
@@ -331,7 +333,7 @@ export async function chunkSemanticSearch(
 export async function chunkHybridSearch(
   client: SqlClient,
   workspaceId: string,
-  versionId: number,
+  versionId: VersionIdParam,
   query: string,
   embedding: number[],
   opts?: ChunkSearchOpts

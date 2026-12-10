@@ -1,5 +1,7 @@
 import { emptyExcludes, excludeWhereSql } from "./exclude.js";
 import type { CompiledExcludes } from "./exclude.js";
+import { versionIdSql } from "./filesystem/internals/version-sql.js";
+import type { VersionIdParam } from "./filesystem/internals/version-sql.js";
 import { GREP_ARE_PREFIX } from "./grep-pattern.js";
 import type { CompiledGrepPattern } from "./grep-pattern.js";
 import { emptyMounts, mountWhereSql } from "./mounts.js";
@@ -212,7 +214,7 @@ function visibleFilesSql(
        JOIN version_ancestors a
          ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
        WHERE e.workspace_id = $1
-         AND a.descendant_id = $2
+         AND a.descendant_id = ${versionIdSql(2)}
          AND e.path <@ ANY (${scopes})
          AND ${exc.sql}
          AND ${mnt.sql}
@@ -255,13 +257,13 @@ function visibleFilesSql(
 export async function grepQuery(
   client: SqlClient,
   workspaceId: string,
-  versionId: number,
+  versionId: VersionIdParam,
   pattern: CompiledGrepPattern,
   opts: GrepQueryOpts
 ): Promise<GrepLineRow[] | GrepCountRow[] | string[]> {
   const params = new Params();
   params.add(workspaceId); // $1
-  params.add(versionId); // $2
+  params.add(versionId); // $2, named through versionIdSql(2)
   const scopes = `${params.add(opts.paths.map((p) => pathToLtree(p, workspaceId)))}::text[]::ltree[]`;
   const pred = predicates(pattern, opts.ignoreCase, params);
   const probe: GrepProbe =
@@ -393,7 +395,7 @@ export async function grepQuery(
          JOIN version_ancestors a
            ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
          WHERE e.workspace_id = $1
-           AND a.descendant_id = $2
+           AND a.descendant_id = ${versionIdSql(2)}
            AND e.path = p.path
          ORDER BY a.depth
          LIMIT 1

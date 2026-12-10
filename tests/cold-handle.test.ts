@@ -8,11 +8,6 @@ import {
 } from "bun:test";
 
 import { PgFileSystem } from "../lib/core/filesystem.js";
-import {
-  VERSION_ID_PLACEHOLDER,
-  splitWith,
-  withVersionResolution,
-} from "../lib/core/filesystem/internals/version-resolve.js";
 import { dropWorkspace } from "../lib/core/index.js";
 import { queryWithSettings } from "../lib/core/tx-settings.js";
 import type {
@@ -354,39 +349,5 @@ describe.each(TEST_ADAPTERS)("cold handle [%s]", (_name, factory) => {
       "link",
       "n",
     ]);
-  });
-});
-
-describe("withVersionResolution", () => {
-  it("splits a WITH list from its main statement", () => {
-    expect(
-      splitWith(
-        "WITH RECURSIVE a(x, y) AS (SELECT ')' AS p), b AS MATERIALIZED (SELECT 1) -- c\nSELECT * FROM a"
-      )
-    ).toEqual({
-      recursive: true,
-      ctes: "a(x, y) AS (SELECT ')' AS p), b AS MATERIALIZED (SELECT 1)",
-      main: "SELECT * FROM a",
-    });
-    expect(splitWith("SELECT 1")).toBeNull();
-  });
-
-  it("replaces placeholder parameters and renumbers the rest", () => {
-    const r = withVersionResolution(
-      "SELECT $1, $2, $3, $12",
-      [
-        "ws",
-        VERSION_ID_PLACEHOLDER,
-        "x",
-        ...Array.from({ length: 8 }, () => 0),
-        "y",
-      ],
-      { kind: "label", workspaceId: "ws", rootLtree: "w_ws", label: "main" }
-    );
-    expect(r.text).toContain(
-      "__bg_main AS (SELECT $1, (SELECT id FROM __bg_v), $2, $11)"
-    );
-    expect(r.params).toHaveLength(14);
-    expect(r.params.slice(-3)).toEqual(["ws", "w_ws", "main"]);
   });
 });

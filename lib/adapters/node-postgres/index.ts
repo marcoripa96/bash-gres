@@ -2,6 +2,7 @@ import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js
 import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
+  firstRow,
   locksVersionRow,
   settingsLiteralSql,
   settingsStatements,
@@ -175,7 +176,11 @@ export function createNodePgClient(pool: NodePgPool): SqlClient {
                 text,
                 params
               );
-              return { rows: result.rows as T[], rowCount: result.rowCount };
+              return {
+                rows: result.rows as T[],
+                rowCount: result.rowCount,
+                settingsRow: result.settingsRow,
+              };
             } catch (error: unknown) {
               throw wrapError(error);
             }
@@ -193,8 +198,9 @@ interface PgResult {
 /**
  * [settings][query] as one transaction on a pooled client.
  * Pipelining client (pg >= 8.23, `pipeline: true`): BEGIN, settings (and
- * the version-row lock, VERSION_LOCK_SETTING), query and COMMIT leave in
- * one write. Otherwise: `BEGIN; settings[; lock]` as one simple-protocol
+ * the version statement: VERSION_LOCK_SETTING, VERSION_RESOLVE_*), query
+ * and COMMIT leave in one write; the version statement's row comes back as
+ * `settingsRow`. Otherwise: `BEGIN; settings[; version]` as one simple-protocol
  * message, the query, then COMMIT behind the result. A write (the
  * version-row lock is among the settings) resolves after its COMMIT, so a
  * read on another connection sees it and a failed COMMIT is reported; with
@@ -210,7 +216,7 @@ export async function nodePgQueryWithSettings(
   settings: TxSettings,
   text: string,
   params: SqlParam[]
-): Promise<PgResult> {
+): Promise<PgResult & { settingsRow: Record<string, unknown> | null }> {
   const c = await pool.connect();
   const release = (): void => c.release();
   const drop = (e: Error): void => c.release(e);
@@ -229,11 +235,20 @@ export async function nodePgQueryWithSettings(
     if (isWrite(settings)) {
       await commit;
     }
-    return (settled.at(-1) as PromiseFulfilledResult<PgResult>).value;
+    const [lastHead, result] = (
+      settled.slice(-2) as PromiseFulfilledResult<PgResult>[]
+    ).map((one) => one.value);
+    return { ...result!, settingsRow: firstRow(lastHead!.rows) };
   }
   let result: PgResult;
+  let settingsRow: Record<string, unknown> | null;
   try {
-    await c.query(`BEGIN; ${settingsLiteralSql(settings)}`);
+    // A multi-statement message: one result per statement.
+    const started: unknown = await c.query(
+      `BEGIN; ${settingsLiteralSql(settings)}`
+    );
+    const last: unknown = Array.isArray(started) ? started.at(-1) : started;
+    settingsRow = firstRow((last as PgResult | undefined)?.rows);
     result = await c.query(text, params as unknown[]);
   } catch (error: unknown) {
     void c.query("ROLLBACK").then(release, drop);
@@ -244,7 +259,7 @@ export async function nodePgQueryWithSettings(
   if (isWrite(settings)) {
     await commit;
   }
-  return result;
+  return { ...result, settingsRow };
 }
 
 // -- setup (node-postgres-native) ---------------------------------------------

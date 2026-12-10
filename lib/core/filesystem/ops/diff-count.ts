@@ -25,8 +25,10 @@ export const diffCount = op(
     const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
 
     return ctx.withReadOnlyWorkspace(async (tx) => {
-      const ourId = await ctx.getCurrentVersionId(tx);
+      // The label lookup first: on a new handle it resolves (and caches) this
+      // handle's version in the same statement.
       const theirId = await ctx.requireVersionIdByLabel(tx, other);
+      const ourId = await ctx.getCurrentVersionId(tx);
 
       const params: SqlParam[] = [ctx.workspaceId, ourId, theirId, scopeLtree];
       const exc = ctx.buildExcludeClause("e.path", params.length + 1);

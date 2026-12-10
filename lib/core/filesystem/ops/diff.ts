@@ -31,8 +31,10 @@ export const diff = op(
     const internalScope = ctx.toInternalPath(scopeUser);
 
     return ctx.withReadOnlyWorkspace(async (tx) => {
-      const ourId = await ctx.getCurrentVersionId(tx);
+      // The label lookup first: on a new handle it resolves (and caches) this
+      // handle's version in the same statement.
       const theirId = await ctx.requireVersionIdByLabel(tx, other);
+      const ourId = await ctx.getCurrentVersionId(tx);
       const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
       const { entries } = await fetchDiff(
         ctx,

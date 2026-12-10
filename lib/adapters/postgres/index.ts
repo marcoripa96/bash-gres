@@ -5,6 +5,7 @@ import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { arraysAsLiterals } from "../../core/pg-array.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
+  firstRow,
   settingsLiteralSql,
   settingsStatements,
 } from "../../core/tx-settings.js";
@@ -173,14 +174,18 @@ export function createPostgresClient<
             params: SqlParam[] = []
           ): Promise<QueryResult<T>> {
             try {
-              const result = await postgresJsQueryWithSettings(
+              const { result, settingsRow } = await postgresJsQueryWithSettings(
                 sql as unknown as PostgresJsLike,
                 settings,
                 text,
                 params,
                 queryOptions(params).prepare
               );
-              return { rows: [...result] as T[], rowCount: result.count };
+              return {
+                rows: [...result] as T[],
+                rowCount: result.count,
+                settingsRow,
+              };
             } catch (error: unknown) {
               throw wrapError(error);
             }
@@ -278,14 +283,17 @@ export async function postgresJsQueryWithSettings(
   text: string,
   params: SqlParam[],
   prepare: boolean
-): Promise<Record<string, unknown>[] & { count: number }> {
+): Promise<{
+  result: Record<string, unknown>[] & { count: number };
+  settingsRow: Record<string, unknown> | null;
+}> {
   const head = settingsStatements(settings);
   if (typeof sql.batch === "function") {
     const rs = await sql.batch([
       ...head.map((s) => sql.unsafe(s.text, s.params, { prepare })),
       sql.unsafe(text, arraysAsLiterals(params), { prepare }),
     ]);
-    return rs.at(-1)!;
+    return { result: rs.at(-1)!, settingsRow: firstRow(rs.at(-2)) };
   }
   const r = await sql.reserve();
   // Unprepared, a parameterized statement costs a Describe round trip and
@@ -308,11 +316,15 @@ export async function postgresJsQueryWithSettings(
   for (const one of settled) {
     if (one.status === "rejected") throw one.reason;
   }
-  return (
-    settled.at(-1) as PromiseFulfilledResult<
+  const values = (
+    settled as PromiseFulfilledResult<
       Record<string, unknown>[] & { count: number }
-    >
-  ).value;
+    >[]
+  ).map((one) => one.value);
+  // Unprepared, BEGIN and the settings came back as one multi-statement
+  // result: one row array per statement.
+  const lastHead: unknown = prepare ? values.at(-2) : values[0]!.at(-1);
+  return { result: values.at(-1)!, settingsRow: firstRow(lastHead) };
 }
 
 // -- setup (postgres.js-native) -----------------------------------------------

@@ -27,6 +27,7 @@ import type {
   EntryRow,
   SubtreeRow,
 } from "../internals/rows.js";
+import { versionIdSql } from "../internals/version-sql.js";
 import { FsVersionBase } from "./version.js";
 
 export class FsVisibilityBase extends FsVersionBase {
@@ -75,7 +76,7 @@ export class FsVisibilityBase extends FsVersionBase {
     if (this.isHiddenFromReads(posixPath)) {
       return null;
     }
-    const versionId = await this.getCurrentVersionId(tx);
+    const versionId = await this.versionIdParam(tx);
     const lt = pathToLtree(posixPath, this.workspaceId);
     // Flip: select entries at this exact path first (typically 1 row), then
     // join to the descendant's ancestor closure to pick the nearest ancestor
@@ -100,7 +101,7 @@ export class FsVisibilityBase extends FsVersionBase {
        FROM e
        JOIN version_ancestors a
          ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
-       WHERE a.descendant_id = $3
+       WHERE a.descendant_id = ${versionIdSql(3)}
        ORDER BY a.depth ASC
        LIMIT 1`,
       [this.workspaceId, lt, versionId]
@@ -154,7 +155,7 @@ export class FsVisibilityBase extends FsVersionBase {
       return out;
     }
 
-    const versionId = await this.getCurrentVersionId(tx);
+    const versionId = await this.versionIdParam(tx);
     const ltArray = lookups.map((l) => l.lt);
     // DISTINCT ON (path) over an ordered scan picks the nearest-ancestor row
     // per requested path. Same flip and same MATERIALIZED fence as
@@ -173,7 +174,7 @@ export class FsVisibilityBase extends FsVersionBase {
        FROM e
        JOIN version_ancestors a
          ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
-       WHERE a.descendant_id = $3
+       WHERE a.descendant_id = ${versionIdSql(3)}
        ORDER BY e.path, a.depth ASC`,
       [this.workspaceId, ltArray, versionId]
     );
@@ -254,7 +255,7 @@ export class FsVisibilityBase extends FsVersionBase {
     tx: SqlClient,
     parentPosix: string
   ): Promise<DirChildRow[]> {
-    const versionId = await this.getCurrentVersionId(tx);
+    const versionId = await this.versionIdParam(tx);
     const lt = pathToLtree(parentPosix, this.workspaceId);
     const baseParams: SqlParam[] = [this.workspaceId, versionId, lt, TOMBSTONE];
     const exc = this.buildExcludeClause("e.path", baseParams.length + 1);
@@ -276,7 +277,7 @@ export class FsVisibilityBase extends FsVersionBase {
          JOIN version_ancestors a
            ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
          WHERE e.workspace_id = $1
-           AND a.descendant_id = $2
+           AND a.descendant_id = ${versionIdSql(2)}
            AND e.path <@ $3::ltree
            AND e.path != $3::ltree
            AND nlevel(e.path) = nlevel($3::ltree) + 1
@@ -319,7 +320,7 @@ export class FsVisibilityBase extends FsVersionBase {
     if (this.isHiddenFromReads(dirPosix)) {
       throw new FsError("ENOENT", "no such file or directory", dirPosix);
     }
-    const versionId = await this.getCurrentVersionId(tx);
+    const versionId = await this.versionIdParam(tx);
     const lt = pathToLtree(dirPosix, this.workspaceId);
     const baseParams: SqlParam[] = [this.workspaceId, versionId, lt, TOMBSTONE];
     const exc = this.buildExcludeClause("e.path", baseParams.length + 1);
@@ -340,7 +341,7 @@ export class FsVisibilityBase extends FsVersionBase {
          FROM self_e s
          JOIN version_ancestors a
            ON a.workspace_id = $1 AND a.ancestor_id = s.version_id
-         WHERE a.descendant_id = $2
+         WHERE a.descendant_id = ${versionIdSql(2)}
          ORDER BY a.depth ASC
          LIMIT 1
        ),
@@ -359,7 +360,7 @@ export class FsVisibilityBase extends FsVersionBase {
            ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
          WHERE EXISTS (SELECT 1 FROM dir WHERE node_type = 'directory')
            AND e.workspace_id = $1
-           AND a.descendant_id = $2
+           AND a.descendant_id = ${versionIdSql(2)}
            AND e.path <@ $3::ltree
            AND e.path != $3::ltree
            ${scope === "children" ? "AND nlevel(e.path) = nlevel($3::ltree) + 1" : ""}
@@ -472,7 +473,7 @@ export class FsVisibilityBase extends FsVersionBase {
     rootPosix: string,
     includeRoot = false
   ): Promise<SubtreeRow[]> {
-    const versionId = await this.getCurrentVersionId(tx);
+    const versionId = await this.versionIdParam(tx);
     const lt = pathToLtree(rootPosix, this.workspaceId);
     const filter = includeRoot ? "" : "AND e.path != $3::ltree";
     const baseParams: SqlParam[] = [this.workspaceId, versionId, lt, TOMBSTONE];
@@ -496,7 +497,7 @@ export class FsVisibilityBase extends FsVersionBase {
          JOIN version_ancestors a
            ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
          WHERE e.workspace_id = $1
-           AND a.descendant_id = $2
+           AND a.descendant_id = ${versionIdSql(2)}
            AND e.path <@ $3::ltree
            ${filter}
            AND ${exc.sql}

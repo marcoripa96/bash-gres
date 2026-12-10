@@ -38,6 +38,45 @@ export const VERSION_LOCK_SETTING = "bash_gres.lock_version";
  */
 export const QUOTA_LOCK_SETTING = "bash_gres.quota_lock";
 
+/**
+ * Settings that carry the handle's version and version root ids to the
+ * statement sent with the settings when the handle has not resolved them (a
+ * new handle). That statement names its version through `versionIdSql`
+ * (`COALESCE($n::bigint, <setting>)`) and sends NULL in `$n`. The version
+ * statement (VERSION_RESOLVE_*) sets them; a handle that has resolved the
+ * ids sends them as plain settings to run such a statement again. Empty
+ * when the version statement found no row.
+ */
+export const VERSION_ID_SETTING = "bash_gres.version_id";
+export const VERSION_ROOT_ID_SETTING = "bash_gres.version_root_id";
+
+/**
+ * Pseudo-settings, never sent to `set_config`: they ask for the version
+ * statement, a statement of its own after the settings statement (RLS reads
+ * `app.workspace_id`) and before the statement sent with the settings. It
+ * looks up the version root by path (VERSION_RESOLVE_ROOT_SETTING, ltree
+ * text), and the version under it by live label
+ * (VERSION_RESOLVE_LABEL_SETTING) or by id (VERSION_RESOLVE_ID_SETTING); it
+ * sets VERSION_ID_SETTING and VERSION_ROOT_ID_SETTING transaction-locally
+ * and returns `root_id`, `version_id` and `label` (NULL where nothing was
+ * found) as its one row, which `queryWithSettings` returns as
+ * `settingsRow`. With VERSION_RESOLVE_LOCK_SETTING ("on") it also locks the
+ * version row FOR NO KEY UPDATE, as VERSION_LOCK_SETTING does for a known
+ * id: a one-statement write on a handle that has not resolved its version.
+ */
+export const VERSION_RESOLVE_ROOT_SETTING = "bash_gres.resolve_root";
+export const VERSION_RESOLVE_LABEL_SETTING = "bash_gres.resolve_label";
+export const VERSION_RESOLVE_ID_SETTING = "bash_gres.resolve_id";
+export const VERSION_RESOLVE_LOCK_SETTING = "bash_gres.resolve_lock";
+
+const VERSION_PSEUDO_SETTINGS = new Set([
+  VERSION_LOCK_SETTING,
+  VERSION_RESOLVE_ROOT_SETTING,
+  VERSION_RESOLVE_LABEL_SETTING,
+  VERSION_RESOLVE_ID_SETTING,
+  VERSION_RESOLVE_LOCK_SETTING,
+]);
+
 export interface SettingsStatement {
   text: string;
   params: string[];
@@ -59,83 +98,133 @@ function guardFrom(settings: TxSettings, value: (i: number) => string): string {
 }
 
 /**
- * Pseudo-settings, never sent to `set_config`: VERSION_LOCK_SETTING for a
- * handle that has not resolved its version id yet. The lock statement finds
- * the row by version root path (ltree text) and live label instead of by
- * id; the statement sent with the settings resolves the same row
- * (`withVersionResolution`), locked by then. Both must be present.
- */
-export const VERSION_LOCK_ROOT_SETTING = "bash_gres.lock_version_root";
-export const VERSION_LOCK_LABEL_SETTING = "bash_gres.lock_version_label";
-
-const LOCK_PSEUDO_SETTINGS = new Set([
-  VERSION_LOCK_SETTING,
-  VERSION_LOCK_ROOT_SETTING,
-  VERSION_LOCK_LABEL_SETTING,
-]);
-
-/**
- * Whether `settings` lock a version row (by id or by label): the settings
- * of a one-statement write, which an adapter resolves after its COMMIT.
+ * Whether `settings` lock a version row (by id, or as the version statement
+ * resolves it): the settings of a one-statement write, which an adapter
+ * resolves after its COMMIT.
  */
 export function locksVersionRow(settings: TxSettings): boolean {
   return settings.some(
     ([name]) =>
-      name === VERSION_LOCK_SETTING || name === VERSION_LOCK_LABEL_SETTING
+      name === VERSION_LOCK_SETTING || name === VERSION_RESOLVE_LOCK_SETTING
   );
 }
 
-type VersionLock =
-  | { kind: "id"; workspace: string; versionId: string }
-  | { kind: "label"; workspace: string; root: string; label: string };
+type ResolveStatement = {
+  workspace: string;
+  root: string;
+  by: "label" | "id";
+  key: string;
+  lock: boolean;
+};
 
-/** The settings, and the version row to lock (VERSION_LOCK_*), apart. */
-function splitLock(settings: TxSettings): {
+type VersionStatement =
+  | { kind: "lock"; workspace: string; versionId: string }
+  | ({ kind: "resolve" } & ResolveStatement);
+
+// Only digits reach the literal form's SQL text.
+const isId = (v: string | undefined): v is string =>
+  v !== undefined && /^[1-9]\d{0,18}$/u.test(v);
+
+/** The settings, and the version statement (VERSION_LOCK_*, VERSION_RESOLVE_*), apart. */
+function splitVersionStatement(settings: TxSettings): {
   set: TxSettings;
-  lock: VersionLock | null;
+  version: VersionStatement | null;
 } {
-  if (!settings.some(([name]) => LOCK_PSEUDO_SETTINGS.has(name))) {
-    return { set: settings, lock: null };
+  if (!settings.some(([name]) => VERSION_PSEUDO_SETTINGS.has(name))) {
+    return { set: settings, version: null };
   }
   const value = (name: string) => settings.find(([n]) => n === name)?.[1];
-  const set = settings.filter(([name]) => !LOCK_PSEUDO_SETTINGS.has(name));
+  const set = settings.filter(([name]) => !VERSION_PSEUDO_SETTINGS.has(name));
   const workspace = value("app.workspace_id");
-  const versionId = value(VERSION_LOCK_SETTING);
-  const root = value(VERSION_LOCK_ROOT_SETTING);
-  const label = value(VERSION_LOCK_LABEL_SETTING);
-  if (workspace !== undefined && root === undefined && label === undefined) {
-    // Only digits reach the literal form's SQL text.
-    if (versionId !== undefined && /^[1-9]\d{0,18}$/u.test(versionId)) {
-      return { set, lock: { kind: "id", workspace, versionId } };
+  const lockId = value(VERSION_LOCK_SETTING);
+  const root = value(VERSION_RESOLVE_ROOT_SETTING);
+  const label = value(VERSION_RESOLVE_LABEL_SETTING);
+  const id = value(VERSION_RESOLVE_ID_SETTING);
+  const lock = value(VERSION_RESOLVE_LOCK_SETTING);
+  if (workspace !== undefined && root === undefined) {
+    if (
+      label === undefined &&
+      id === undefined &&
+      lock === undefined &&
+      isId(lockId)
+    ) {
+      return { set, version: { kind: "lock", workspace, versionId: lockId } };
     }
   } else if (
     workspace !== undefined &&
-    versionId === undefined &&
     root !== undefined &&
-    label !== undefined
+    lockId === undefined &&
+    (lock === undefined || lock === "on")
   ) {
-    return { set, lock: { kind: "label", workspace, root, label } };
+    if (label !== undefined && id === undefined) {
+      return {
+        set,
+        version: {
+          kind: "resolve",
+          workspace,
+          root,
+          by: "label",
+          key: label,
+          lock: lock === "on",
+        },
+      };
+    }
+    if (label === undefined && isId(id)) {
+      return {
+        set,
+        version: {
+          kind: "resolve",
+          workspace,
+          root,
+          by: "id",
+          key: id,
+          lock: lock === "on",
+        },
+      };
+    }
   }
-  throw new Error(`invalid ${VERSION_LOCK_SETTING} setting`);
+  throw new Error("invalid version statement settings");
 }
 
 const lockSql = (workspace: string, versionId: string): string =>
   `SELECT 1 FROM fs_versions WHERE workspace_id = ${workspace} AND id = ${versionId} FOR NO KEY UPDATE`;
 
-const lockByLabelSql = (
+/**
+ * The version statement of a handle that has not resolved its version (see
+ * VERSION_RESOLVE_ROOT_SETTING): one row, always. `workspace`, `root` and
+ * `key` are SQL expressions (text; `key` a bigint for an id).
+ */
+function resolveSql(
+  r: ResolveStatement,
   workspace: string,
   root: string,
-  label: string
-): string =>
-  `SELECT 1 FROM fs_versions WHERE workspace_id = ${workspace} AND version_root_id = (SELECT id FROM fs_version_roots WHERE workspace_id = ${workspace} AND path = ${root}::ltree) AND label = ${label} AND deleted_at IS NULL FOR NO KEY UPDATE`;
+  key: string
+): string {
+  const match =
+    r.by === "label" ? `label = ${key} AND deleted_at IS NULL` : `id = ${key}`;
+  return `WITH r AS MATERIALIZED (
+  SELECT id FROM fs_version_roots WHERE workspace_id = ${workspace} AND path = ${root}::ltree
+), v AS MATERIALIZED (
+  SELECT id, label FROM fs_versions
+  WHERE workspace_id = ${workspace} AND version_root_id = (SELECT id FROM r) AND ${match}${
+    r.lock ? "\n  FOR NO KEY UPDATE" : ""
+  }
+)
+SELECT ids.root_id, ids.version_id, ids.label,
+       set_config('${VERSION_ROOT_ID_SETTING}', COALESCE(ids.root_id::text, ''), true) AS root_setting,
+       set_config('${VERSION_ID_SETTING}', COALESCE(ids.version_id::text, ''), true) AS version_setting
+FROM (SELECT (SELECT id FROM r) AS root_id, (SELECT id FROM v) AS version_id,
+             (SELECT label FROM v) AS label) AS ids`;
+}
 
 /**
  * The statements that open a settings transaction, in order: `SELECT
  * set_config($1, $2, true), ...` (one constant text per setting count),
- * then the version-row lock when VERSION_LOCK_SETTING is present.
+ * then the version statement when the settings ask for one (the version-row
+ * lock, VERSION_LOCK_SETTING, or the resolution, VERSION_RESOLVE_*).
  */
 export function settingsStatements(settings: TxSettings): SettingsStatement[] {
-  const { set, lock } = splitLock(settings);
+  const { set, version } = splitVersionStatement(settings);
   const statements: SettingsStatement[] = [
     {
       text: `SELECT ${set
@@ -147,15 +236,20 @@ export function settingsStatements(settings: TxSettings): SettingsStatement[] {
       params: set.flat(),
     },
   ];
-  if (lock?.kind === "id") {
+  if (version?.kind === "lock") {
     statements.push({
       text: lockSql("$1", "$2::bigint"),
-      params: [lock.workspace, lock.versionId],
+      params: [version.workspace, version.versionId],
     });
-  } else if (lock) {
+  } else if (version) {
     statements.push({
-      text: lockByLabelSql("$1", "$2", "$3::text"),
-      params: [lock.workspace, lock.root, lock.label],
+      text: resolveSql(
+        version,
+        "$1",
+        "$2",
+        version.by === "label" ? "$3::text" : "$3::bigint"
+      ),
+      params: [version.workspace, version.root, version.key],
     });
   }
   return statements;
@@ -174,19 +268,36 @@ const hex = (s: string): string =>
  * digits).
  */
 export function settingsLiteralSql(settings: TxSettings): string {
-  const { set, lock } = splitLock(settings);
+  const { set, version } = splitVersionStatement(settings);
   const lit = (s: string) => `convert_from(decode('${hex(s)}', 'hex'), 'UTF8')`;
   const text = `SELECT ${set
     .map(([name, value]) => `set_config(${lit(name)}, ${lit(value)}, true)`)
     .join(", ")}${quotaItem(set, (i) => lit(set[i]![1]))}${guardFrom(set, (i) =>
     lit(set[i]![1])
   )}`;
-  if (lock?.kind === "id") {
-    return `${text}; ${lockSql(lit(lock.workspace), lock.versionId)}`;
+  if (version?.kind === "lock") {
+    return `${text}; ${lockSql(lit(version.workspace), version.versionId)}`;
   }
-  return lock
-    ? `${text}; ${lockByLabelSql(lit(lock.workspace), lit(lock.root), lit(lock.label))}`
-    : text;
+  if (version) {
+    return `${text}; ${resolveSql(
+      version,
+      lit(version.workspace),
+      lit(version.root),
+      version.by === "label" ? lit(version.key) : version.key
+    )}`;
+  }
+  return text;
+}
+
+/**
+ * The first row of `rows` (a driver's row array), or null: an adapter's
+ * `settingsRow` from the last statement it sent ahead of the query.
+ */
+export function firstRow(rows: unknown): Record<string, unknown> | null {
+  const first: unknown = Array.isArray(rows) ? rows[0] : undefined;
+  return typeof first === "object" && first !== null
+    ? (first as Record<string, unknown>)
+    : null;
 }
 
 /** `client.queryWithSettings`, or the plain transaction when the client has none. */
@@ -200,9 +311,11 @@ export function queryWithSettings<T>(
     return client.queryWithSettings<T>(settings, text, params);
   }
   return client.transaction(async (tx) => {
+    let settingsRow: Record<string, unknown> | null = null;
     for (const s of settingsStatements(settings)) {
-      await tx.query(s.text, s.params);
+      settingsRow = firstRow((await tx.query(s.text, s.params)).rows);
     }
-    return tx.query<T>(text, params);
+    const result = await tx.query<T>(text, params);
+    return { ...result, settingsRow };
   });
 }

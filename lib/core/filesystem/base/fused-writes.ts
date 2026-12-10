@@ -14,13 +14,20 @@ import {
 import { TOMBSTONE } from "../internals/constants.js";
 import { bytesKey, sha256 } from "../internals/hashes.js";
 import type { PreparedBlob } from "../internals/hashes.js";
-import { VERSION_ID_PLACEHOLDER } from "../internals/version-resolve.js";
+import { versionIdSql } from "../internals/version-sql.js";
+import type { VersionIdParam } from "../internals/version-sql.js";
 import { frozenVersionError, readOnlyError } from "./state.js";
 import {
   FsWriteOpsBase,
   NODE_COUNT_HEADROOM,
   boundedBatches,
 } from "./write-ops.js";
+
+/**
+ * The version every fused statement writes: `$2`, a `VersionIdParam` (NULL
+ * on a handle that has not resolved its version, see `fusedTarget`).
+ */
+const V = versionIdSql(2);
 
 /**
  * One-statement forms of the mutations: `writeFile` (missing parents
@@ -115,7 +122,7 @@ export interface FusedWriteFilesResult {
 export class FsFusedWritesBase extends FsWriteOpsBase {
   private fusedTarget(
     quota = false
-  ): { client: SqlClient; versionId: number } | null {
+  ): { client: SqlClient; versionId: VersionIdParam } | null {
     if (!this.permissions.write) {
       return null;
     }
@@ -123,19 +130,13 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       return null;
     }
     if (this.cachedVersionId === null) {
-      // A handle that has not resolved its version: the lock finds the row
-      // by label and the statement resolves the id itself.
+      // A handle that has not resolved its version: the version statement
+      // finds and locks the row by label, and sets the id the statement
+      // reads (`V`, with `$2` NULL).
       if (this.txClient) {
         return null;
       }
-      const root = pathToLtree(this.versionRootPath, this.workspaceId);
-      return {
-        client: this.resolvingClient(
-          this.labelLockedWriteClient(root, quota),
-          (id) => this.lockedWriteClient(id, quota)
-        ),
-        versionId: VERSION_ID_PLACEHOLDER,
-      };
+      return { client: this.resolvingWriteClient(quota), versionId: null };
     }
     return {
       client: this.lockedWriteClient(this.cachedVersionId, quota),
@@ -186,7 +187,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          FROM ${prefix}e e
          JOIN version_ancestors a
            ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
-         WHERE a.descendant_id = $2
+         WHERE a.descendant_id = ${V}
          ORDER BY e.path, a.depth ASC
        ),
        ${prefix}live AS MATERIALIZED (
@@ -240,7 +241,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          JOIN version_ancestors a
            ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
          WHERE e.workspace_id = $1
-           AND a.descendant_id = $2
+           AND a.descendant_id = ${V}
            AND e.path <@ ${rootSql}
            AND ${exc.sql}
            AND ${mnt.sql}
@@ -261,7 +262,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            JOIN version_ancestors a
              ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
            WHERE e.workspace_id = $1
-             AND a.descendant_id = $2
+             AND a.descendant_id = ${V}
              AND e.path <@ ${dirSql}
              AND e.path != ${dirSql}
              AND nlevel(e.path) = nlevel(${dirSql}) + 1
@@ -288,7 +289,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
   private static bump(gate: string): string {
     return `version_bump AS (
          UPDATE fs_versions SET last_write_at = now()
-         WHERE workspace_id = $1 AND id = $2 AND ${gate}
+         WHERE workspace_id = $1 AND id = ${V} AND ${gate}
          RETURNING 1
        )`;
   }
@@ -299,12 +300,12 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
 
   /** Result columns every fused statement ends with. */
   private static readonly TAIL = `version_locked.bumped,
-         ${versionExistsColumn("$1", "$2")}`;
+         ${versionExistsColumn("$1", V)}`;
 
   /** Whether the (locked) version row is frozen, read only on a refusal. */
   private static readonly FROZEN = `CASE WHEN validation.status = 'ok' THEN false
            ELSE COALESCE((SELECT frozen_at IS NOT NULL FROM fs_versions
-                          WHERE workspace_id = $1 AND id = $2), false)
+                          WHERE workspace_id = $1 AND id = ${V}), false)
          END AS frozen`;
 
   /**
@@ -580,7 +581,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    * there (nothing written). `null` when the chunk rows do not fit.
    */
   private async fusedWriteFileStatement(
-    target: { client: SqlClient; versionId: number },
+    target: { client: SqlClient; versionId: VersionIdParam },
     path: string,
     blob: {
       hash: Uint8Array;
@@ -622,7 +623,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            INSERT INTO fs_entries
              (workspace_id, version_id, path, blob_hash, node_type,
               symlink_target, mode, size_bytes, mtime)
-           SELECT $1, $2, c.path, NULL, 'directory', NULL, ${DIR_MODE}, 0, now()
+           SELECT $1, ${V}, c.path, NULL, 'directory', NULL, ${DIR_MODE}, 0, now()
            FROM comp c CROSS JOIN version_locked
            WHERE version_locked.bumped > 0 AND c.node_type IS NULL
            ${FsFusedWritesBase.UPSERT_ENTRY}
@@ -648,7 +649,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
              THEN 'quota'`;
       quotaColumn = "(SELECT current FROM quota) AS quota_current";
     }
-    const nodes = this.statementNodeCheck("$2", params, optimistic);
+    const nodes = this.statementNodeCheck(V, params, optimistic);
     // The file is new: no visible entry at the path.
     const limit = `WHEN ${nodes.atLimit("t IS NULL")} THEN 'limit'`;
     const chunks = this.chunksCte(params, [
@@ -694,7 +695,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          INSERT INTO fs_entries
            (workspace_id, version_id, path, blob_hash, node_type,
             symlink_target, mode, size_bytes, mtime)
-         SELECT $1, $2, $4::ltree, $5, 'file', NULL, $9, $8, now()
+         SELECT $1, ${V}, $4::ltree, $5, 'file', NULL, $9, $8, now()
          FROM version_locked WHERE bumped > 0
          ${FsFusedWritesBase.UPSERT_ENTRY}
          RETURNING (xmax = 0) AS inserted
@@ -816,7 +817,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       ? "($5::int - (SELECT n FROM node_count))"
       : "$5::int";
     const countCte = counting
-      ? `node_count AS MATERIALIZED (SELECT ${this.visibleCountSql("$2", params)} AS n),`
+      ? `node_count AS MATERIALIZED (SELECT ${this.visibleCountSql(V, params)} AS n),`
       : "";
     const countColumn = counting
       ? "CASE WHEN validation.status = 'ok' THEN (SELECT n FROM node_count) END"
@@ -895,7 +896,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          INSERT INTO fs_entries
            (workspace_id, version_id, path, blob_hash, node_type,
             symlink_target, mode, size_bytes, mtime)
-         SELECT $1, $2, w.path, w.hash, w.node_type, NULL, w.mode, w.size_bytes,
+         SELECT $1, ${V}, w.path, w.hash, w.node_type, NULL, w.mode, w.size_bytes,
                 now()
          FROM (
            SELECT m.path, NULL::bytea AS hash, 'directory' AS node_type,
@@ -1007,7 +1008,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            INSERT INTO fs_entries
              (workspace_id, version_id, path, blob_hash, node_type,
               symlink_target, mode, size_bytes, mtime)
-           SELECT $1, $2, $4::ltree, NULL, 'directory', NULL, ${DIR_MODE}, 0, now()
+           SELECT $1, ${V}, $4::ltree, NULL, 'directory', NULL, ${DIR_MODE}, 0, now()
            FROM version_locked
            WHERE bumped > 0
            ${FsFusedWritesBase.UPSERT_ENTRY}
@@ -1062,7 +1063,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          INSERT INTO fs_entries
            (workspace_id, version_id, path, blob_hash, node_type,
             symlink_target, mode, size_bytes, mtime)
-         SELECT $1, $2, m.path, NULL, 'directory', NULL, ${DIR_MODE}, 0, now()
+         SELECT $1, ${V}, m.path, NULL, 'directory', NULL, ${DIR_MODE}, 0, now()
          FROM missing m CROSS JOIN version_locked
          WHERE version_locked.bumped > 0
          ${FsFusedWritesBase.UPSERT_ENTRY}
@@ -1135,7 +1136,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          INSERT INTO fs_entries
            (workspace_id, version_id, path, blob_hash, node_type, mode,
             size_bytes, mtime)
-         SELECT $1, $2, t.path, NULL, '${TOMBSTONE}', 0, 0, now()
+         SELECT $1, ${V}, t.path, NULL, '${TOMBSTONE}', 0, 0, now()
          FROM targets t CROSS JOIN version_locked
          WHERE version_locked.bumped > 0
          ON CONFLICT (workspace_id, version_id, path) DO UPDATE SET
@@ -1248,7 +1249,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          INSERT INTO fs_entries
            (workspace_id, version_id, path, blob_hash, node_type,
             symlink_target, mode, size_bytes, mtime)
-         SELECT $1, $2, w.path, w.blob_hash, w.node_type, w.symlink_target,
+         SELECT $1, ${V}, w.path, w.blob_hash, w.node_type, w.symlink_target,
                 w.mode, w.size_bytes, now()
          FROM (
            SELECT CASE WHEN m.path = $3::ltree THEN $5::ltree
@@ -1430,7 +1431,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
                 (SELECT v FROM missing_before) AS missing_before,
                 ${FsFusedWritesBase.FROZEN}`;
     }
-    const nodes = this.statementNodeCheck("$2", params, optimistic);
+    const nodes = this.statementNodeCheck(V, params, optimistic);
     let row: FusedRow & {
       counted: boolean;
       node_count: number | string | null;
@@ -1476,7 +1477,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            INSERT INTO fs_entries
              (workspace_id, version_id, path, blob_hash, node_type,
               symlink_target, mode, size_bytes, mtime)
-           SELECT $1, $2, w.path, w.blob_hash, w.node_type, w.symlink_target,
+           SELECT $1, ${V}, w.path, w.blob_hash, w.node_type, w.symlink_target,
                   w.mode, w.size_bytes, now()
            FROM (
              ${dirRows}
@@ -1601,7 +1602,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          INSERT INTO fs_entries
            (workspace_id, version_id, path, blob_hash, node_type,
             symlink_target, mode, size_bytes, mtime)
-         SELECT $1, $2, $4::ltree, NULL, 'symlink', $5::text, ${SYMLINK_MODE},
+         SELECT $1, ${V}, $4::ltree, NULL, 'symlink', $5::text, ${SYMLINK_MODE},
                 $6::bigint, now()
          FROM version_locked WHERE bumped > 0
          ${FsFusedWritesBase.UPSERT_ENTRY}
@@ -1659,7 +1660,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       pathToLtree(destParent, ws),
       pathToLtree(dest, ws),
     ];
-    const nodes = this.statementNodeCheck("$2", params);
+    const nodes = this.statementNodeCheck(V, params);
     const adds = "NOT EXISTS (SELECT 1 FROM live WHERE path = $5::ltree)";
     let row: FusedRow & {
       counted: boolean;
@@ -1694,7 +1695,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            INSERT INTO fs_entries
              (workspace_id, version_id, path, blob_hash, node_type,
               symlink_target, mode, size_bytes, mtime)
-           SELECT $1, $2, $5::ltree, s.blob_hash, s.node_type,
+           SELECT $1, ${V}, $5::ltree, s.blob_hash, s.node_type,
                   s.symlink_target, s.mode, s.size_bytes, now()
            FROM s CROSS JOIN version_locked
            WHERE version_locked.bumped > 0
@@ -1781,7 +1782,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          INSERT INTO fs_entries
            (workspace_id, version_id, path, blob_hash, node_type,
             symlink_target, mode, size_bytes, mtime)
-         SELECT $1, $2, $3::ltree, l.blob_hash, l.node_type, l.symlink_target,
+         SELECT $1, ${V}, $3::ltree, l.blob_hash, l.node_type, l.symlink_target,
                 ${isMode ? "$4::int" : "l.mode"}, l.size_bytes,
                 ${isMode ? "now()" : "$4::timestamptz"}
          FROM live l CROSS JOIN version_locked
@@ -1870,7 +1871,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     }
     // Without headroom in a cached count (a new handle, or near maxFiles)
     // the statement counts the nodes itself (`statementNodeCheck`).
-    const nodes = this.statementNodeCheck("$2", params);
+    const nodes = this.statementNodeCheck(V, params);
     let row: FusedRow & {
       existed: boolean;
       node_count: number | string | null;
@@ -1931,7 +1932,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            INSERT INTO fs_entries
              (workspace_id, version_id, path, blob_hash, node_type,
               symlink_target, mode, size_bytes, mtime)
-           SELECT $1, $2, $4::ltree, sha256(m.bytes), 'file', NULL, ${FILE_MODE},
+           SELECT $1, ${V}, $4::ltree, sha256(m.bytes), 'file', NULL, ${FILE_MODE},
                   octet_length(m.bytes), now()
            FROM merged m CROSS JOIN version_locked
            WHERE version_locked.bumped > 0

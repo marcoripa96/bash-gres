@@ -5,6 +5,7 @@ import type {
   VersionDiffOptions,
 } from "../../types.js";
 import { diffContentMode } from "../internals/entry-shapes.js";
+import { versionRootIdSql } from "../internals/version-sql.js";
 import { op } from "./context.js";
 import type { FilesystemOpsContext } from "./context.js";
 import { fetchDiff } from "./fetch-diff.js";
@@ -72,10 +73,10 @@ async function requireVersionsInRoot<TFs>(
   tx: SqlClient,
   ids: number[]
 ): Promise<void> {
-  const versionRootId = await ctx.getVersionRootId(tx);
+  const versionRootId = await ctx.versionRootIdParam(tx);
   const r = await tx.query<IdRow>(
     `SELECT id FROM fs_versions
-      WHERE workspace_id = $1 AND version_root_id = $2 AND id = ANY($3::bigint[])`,
+      WHERE workspace_id = $1 AND version_root_id = ${versionRootIdSql(2)} AND id = ANY($3::bigint[])`,
     [ctx.workspaceId, versionRootId, ids]
   );
   const found = new Set(r.rows.map((row) => Number(row.id)));

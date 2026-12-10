@@ -6,6 +6,7 @@ import type {
 } from "../../types.js";
 import { TOMBSTONE } from "../internals/constants.js";
 import type { UsageRow } from "../internals/rows.js";
+import { versionIdSql, versionRootIdSql } from "../internals/version-sql.js";
 import { op } from "./context.js";
 
 /**
@@ -24,8 +25,8 @@ export const getUsage = op(
     ctx.guardRead(scopeUser);
     const scopeInternal = ctx.toInternalPath(scopeUser);
     return ctx.withReadOnlyWorkspace(async (tx) => {
-      const versionRootId = await ctx.getVersionRootId(tx);
-      const versionId = await ctx.getCurrentVersionId(tx);
+      const versionRootId = await ctx.versionRootIdParam(tx);
+      const versionId = await ctx.versionIdParam(tx);
       const scopeLtree = pathToLtree(scopeInternal, ctx.workspaceId);
       const baseParams: SqlParam[] = [
         ctx.workspaceId,
@@ -44,12 +45,12 @@ export const getUsage = op(
       // estimates.
       const inRoot = `(e.version_id IN (
            SELECT id FROM fs_versions
-           WHERE workspace_id = $1 AND version_root_id = $5)) IS TRUE`;
+           WHERE workspace_id = $1 AND version_root_id = ${versionRootIdSql(5)})) IS TRUE`;
       const acrossSelectSql = options?.includeAcrossVersions
         ? `,
          versions_in_root AS (
            SELECT id FROM fs_versions
-           WHERE workspace_id = $1 AND version_root_id = $5 AND deleted_at IS NULL
+           WHERE workspace_id = $1 AND version_root_id = ${versionRootIdSql(5)} AND deleted_at IS NULL
          ),
          across_visible_blobs AS (
            SELECT DISTINCT picked.blob_hash
@@ -91,7 +92,7 @@ export const getUsage = op(
              ON a.workspace_id = e.workspace_id
             AND a.ancestor_id = e.version_id
            WHERE e.workspace_id = $1
-              AND a.descendant_id = $2
+              AND a.descendant_id = ${versionIdSql(2)}
               AND e.path <@ $4::ltree
               AND ${exc.sql}
               AND ${mnt.sql}
@@ -108,7 +109,7 @@ export const getUsage = op(
            WHERE node_type = 'file' AND blob_hash IS NOT NULL
           )${acrossSelectSql}
           SELECT
-            (SELECT COUNT(*) FROM fs_versions WHERE workspace_id = $1 AND version_root_id = $5 AND deleted_at IS NULL) AS versions,
+            (SELECT COUNT(*) FROM fs_versions WHERE workspace_id = $1 AND version_root_id = ${versionRootIdSql(5)} AND deleted_at IS NULL) AS versions,
             (SELECT COUNT(*)
              FROM fs_entries e
              WHERE e.workspace_id = $1 AND ${inRoot}) AS entry_rows,

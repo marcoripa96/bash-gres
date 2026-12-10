@@ -6,6 +6,7 @@ import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { pgArrayLiteral } from "../../core/pg-array.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
+  firstRow,
   locksVersionRow,
   settingsLiteralSql,
   settingsStatements,
@@ -240,7 +241,7 @@ async function bunQueryWithSettings(
   settings: TxSettings,
   text: string,
   values: unknown[]
-): Promise<unknown> {
+): Promise<{ value: unknown; settingsRow: Record<string, unknown> | null }> {
   const r = await sql.reserve();
   const run = (q: BunQuery): Promise<unknown> => Promise.resolve(q.execute());
   const head =
@@ -267,7 +268,16 @@ async function bunQueryWithSettings(
   if (locksVersionRow(settings)) {
     await commit;
   }
-  return (settled.at(-1) as PromiseFulfilledResult<unknown>).value;
+  const [lastHead, value] = (
+    settled.slice(-2) as PromiseFulfilledResult<unknown>[]
+  ).map((one) => one.value);
+  // Unprepared, BEGIN and the settings came back as one multi-statement
+  // result: one row array per statement.
+  const rows: unknown =
+    sql.options?.prepare === false && Array.isArray(lastHead)
+      ? lastHead.at(-1)
+      : lastHead;
+  return { value, settingsRow: firstRow(rows) };
 }
 
 // -- Public -------------------------------------------------------------------
@@ -305,31 +315,34 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
       try {
         const values = params.map(toDriverValue);
         if (driver === "bun") {
-          return normalizeResult<T>(
-            await bunQueryWithSettings(
-              raw as BunSqlLike,
-              settings,
-              text,
-              values
-            )
+          const { value, settingsRow } = await bunQueryWithSettings(
+            raw as BunSqlLike,
+            settings,
+            text,
+            values
           );
+          return { ...normalizeResult<T>(value), settingsRow };
         }
         if (driver === "postgres-js") {
           const sql = raw as PostgresJsLike & {
             options?: { prepare?: boolean };
           };
-          const result = await postgresJsQueryWithSettings(
+          const { result, settingsRow } = await postgresJsQueryWithSettings(
             sql,
             settings,
             text,
             values as SqlParam[],
             sql.options?.prepare !== false && values.length <= 32
           );
-          return { rows: [...result] as T[], rowCount: result.count };
+          return {
+            rows: [...result] as T[],
+            rowCount: result.count,
+            settingsRow,
+          };
         }
         // Any other driver: one Drizzle transaction, both statements started
         // before either is awaited (pipelined where the driver does that).
-        const result: unknown = await db.transaction(async (tx) => {
+        const [lastHead, result] = await db.transaction(async (tx) => {
           const head = settingsStatements(settings).map((s) =>
             Promise.resolve(tx.execute(buildQuery(s.text, s.params)))
           );
@@ -338,9 +351,14 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
           for (const one of settled) {
             if (one.status === "rejected") throw one.reason;
           }
-          return (settled.at(-1) as PromiseFulfilledResult<unknown>).value;
+          return (settled.slice(-2) as PromiseFulfilledResult<unknown>[]).map(
+            (one) => one.value
+          );
         });
-        return normalizeResult<T>(result);
+        return {
+          ...normalizeResult<T>(result),
+          settingsRow: firstRow(normalizeResult(lastHead).rows),
+        };
       } catch (error: unknown) {
         throw wrapError(error);
       }

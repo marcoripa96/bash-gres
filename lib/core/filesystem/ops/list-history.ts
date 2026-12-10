@@ -5,6 +5,7 @@ import type {
   VersionHistoryOptions,
   VersionHistoryResult,
 } from "../../types.js";
+import { versionIdSql, versionRootIdSql } from "../internals/version-sql.js";
 import { op } from "./context.js";
 import { fetchPageChanges } from "./fetch-page-changes.js";
 
@@ -32,8 +33,8 @@ export const listHistory = op(
     const changesMode: false | "paths" | true = opts?.includeChanges ?? false;
 
     return ctx.withReadOnlyWorkspace(async (tx) => {
-      const versionRootId = await ctx.getVersionRootId(tx);
-      const currentId = await ctx.getCurrentVersionId(tx);
+      const versionRootId = await ctx.versionRootIdParam(tx);
+      const currentId = await ctx.versionIdParam(tx);
       // Walk parent_version_id (not the ancestor closure, which
       // materialize()/compactHistory() trim) from the current version, or from
       // the cursor's version when the cursor names one.
@@ -52,7 +53,7 @@ export const listHistory = op(
 
       const versions = await tx.query<HistoryVersionRow>(
         `WITH RECURSIVE chain(id, depth) AS (
-         SELECT $2::bigint, $4::int
+         SELECT ${versionIdSql(2)}, $4::int
          UNION ALL
          SELECT v.parent_version_id, c.depth + 1
          FROM chain c
@@ -83,7 +84,7 @@ export const listHistory = op(
        LEFT JOIN fs_versions p
          ON p.workspace_id = v.workspace_id
         AND p.id = v.parent_version_id
-       WHERE v.version_root_id = $3
+       WHERE v.version_root_id = ${versionRootIdSql(3)}
          AND c.depth >= $5
        ORDER BY c.depth ASC`,
         params

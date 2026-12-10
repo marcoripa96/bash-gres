@@ -1,17 +1,22 @@
 import { pathToLtree } from "../../path-encoding.js";
-import type { QueryResult, SqlClient, SqlParam } from "../../types.js";
+import {
+  BLOB_GUARD_SETTING,
+  QUOTA_LOCK_SETTING,
+  VERSION_ID_SETTING,
+  VERSION_LOCK_SETTING,
+  VERSION_RESOLVE_ID_SETTING,
+  VERSION_RESOLVE_LABEL_SETTING,
+  VERSION_RESOLVE_LOCK_SETTING,
+  VERSION_RESOLVE_ROOT_SETTING,
+  VERSION_ROOT_ID_SETTING,
+} from "../../tx-settings.js";
+import type { SqlClient, SqlParam, TxSettings } from "../../types.js";
 import { FsError } from "../../types.js";
 import type { BumpedRow } from "../internals/bump-version.js";
 import { DEFAULT_VERSION, TOMBSTONE } from "../internals/constants.js";
 import type { VersionRootRow } from "../internals/rows.js";
-import {
-  VERSION_ID_PLACEHOLDER,
-  VERSION_ROOT_ID_PLACEHOLDER,
-  placeholdersIn,
-  substitutePlaceholders,
-  takeResolution,
-  withVersionResolution,
-} from "../internals/version-resolve.js";
+import { versionRootIdSql } from "../internals/version-sql.js";
+import type { VersionIdParam } from "../internals/version-sql.js";
 import { FsStateBase } from "./state.js";
 
 /**
@@ -27,16 +32,22 @@ function missingVersionError(label: string, workspaceId: string): Error {
   );
 }
 
-/** Clients made by `resolvingClient`: version lookups hand them placeholders. */
-const resolvingClients = new WeakSet<SqlClient>();
+/** Which ids a client's statements name (see `FsVersionBase.resolvingClient`). */
+interface VersionUse {
+  version: boolean;
+  root: boolean;
+}
+
+/** Clients made to resolve the version in their statements, and what they named. */
+const coldClients = new WeakMap<SqlClient, VersionUse>();
+
+const toId = (v: unknown): number | null =>
+  v === null || v === undefined ? null : Number(v);
 
 export class FsVersionBase extends FsStateBase {
   protected async getVersionRootId(tx: SqlClient): Promise<number> {
     if (this.cachedVersionRootId !== null) {
       return this.cachedVersionRootId;
-    }
-    if (resolvingClients.has(tx)) {
-      return VERSION_ROOT_ID_PLACEHOLDER;
     }
     if (this.requestedVersionId === null) {
       // The labeled version comes with the root at no extra cost; the
@@ -119,37 +130,166 @@ export class FsVersionBase extends FsStateBase {
   }
 
   /**
-   * While the handle has not cached its version, a client whose statements
-   * resolve it themselves: version lookups against it (`getCurrentVersionId`,
-   * `getVersionRootId`) return placeholders instead of running a statement,
-   * and a statement carrying one is rewritten (`withVersionResolution`) to
-   * look the version up by label (or requested id) in a first CTE and
-   * return the ids, which the handle caches. A first call then costs what a
-   * warm one does. Once cached, placeholders are replaced by the ids.
-   *
-   * When the lookup finds no row (no root, no live version under the
-   * label), the result is dropped and the ids are resolved the usual way,
-   * which throws the usual error (`missingVersionError`, ENOTVERSIONED,
-   * EPERM on a read-only handle with no root), or, in a race with a
-   * version just created, returns the ids and the statement runs again
-   * with them, through `rerun(versionId)` (default: `client`). A statement
-   * whose version is missing changes nothing: every write gates its
-   * inserts on the version row's bump.
+   * The version id as a parameter of a statement sent through `tx`: the
+   * cached id, or, on a client that resolves the version itself
+   * (`resolvingClient`), null, and the statement must name the version as
+   * `versionIdSql(n)`, which reads it from the setting the version
+   * statement sets ahead of it. Elsewhere `getCurrentVersionId`. Only a
+   * builder whose parameter type is `VersionIdParam` may take the result.
    */
-  protected override resolvingClient(
-    client: SqlClient,
-    rerun: (versionId: number) => SqlClient = () => client
-  ): SqlClient {
-    if (this.cachedVersionId !== null && this.cachedVersionRootId !== null) {
-      return client;
+  protected async versionIdParam(tx: SqlClient): Promise<VersionIdParam> {
+    if (this.cachedVersionId !== null) {
+      return this.cachedVersionId;
     }
-    const resolving: SqlClient = {
-      query: <T>(text: string, params: SqlParam[] = []) =>
-        this.queryResolving<T>(client, rerun, text, params),
-      transaction: client.transaction.bind(client),
+    const use = coldClients.get(tx);
+    if (use) {
+      use.version = true;
+      return null;
+    }
+    return await this.getCurrentVersionId(tx);
+  }
+
+  /** `versionIdParam` for the version root id (`versionRootIdSql`). */
+  protected async versionRootIdParam(tx: SqlClient): Promise<VersionIdParam> {
+    if (this.cachedVersionRootId !== null) {
+      return this.cachedVersionRootId;
+    }
+    const use = coldClients.get(tx);
+    if (use) {
+      use.root = true;
+      return null;
+    }
+    return await this.getVersionRootId(tx);
+  }
+
+  /**
+   * The client for statements that run alone with `extra` settings
+   * (`readClientWith`). While the handle has not cached its version, a
+   * client whose statements resolve it themselves: `versionIdParam` and
+   * `versionRootIdParam` give it null, and every statement it sends after
+   * one of them was called carries the version statement
+   * (VERSION_RESOLVE_*) between its settings and itself, which sets the
+   * ids for `versionIdSql` / `versionRootIdSql` and returns them, so the
+   * handle caches them from the same round trip.
+   *
+   * When the version statement finds no row (no root, no live version under
+   * the label) and the statement needed it, the result is dropped and the
+   * ids are resolved the usual way, which throws the usual error
+   * (`missingVersionError`, ENOTVERSIONED, EPERM on a read-only handle with
+   * no root), or, in a race with a version just created, returns the ids:
+   * the statement then runs again with them as settings. A statement whose
+   * version is missing changes nothing: every write gates its inserts on
+   * the version row's bump.
+   */
+  protected override resolvingClient(extra: TxSettings): SqlClient {
+    if (this.cachedVersionId !== null && this.cachedVersionRootId !== null) {
+      return super.resolvingClient(extra);
+    }
+    return this.coldClient(extra, false, { version: false, root: false });
+  }
+
+  /**
+   * `resolvingClient` for a one-statement write (`FsFusedWritesBase`) on a
+   * handle that has not resolved its version: the version statement also
+   * locks the version row (VERSION_RESOLVE_LOCK_SETTING), after the blob
+   * guard and, with `quota`, the quota lock, as `lockedWriteClient` does by
+   * id. The statement names its version through `versionIdSql`.
+   */
+  protected resolvingWriteClient(quota: boolean): SqlClient {
+    return this.coldClient(
+      [
+        [BLOB_GUARD_SETTING, this.workspaceId],
+        ...(quota ? ([[QUOTA_LOCK_SETTING, this.workspaceId]] as const) : []),
+      ],
+      true,
+      { version: true, root: false }
+    );
+  }
+
+  private coldClient(
+    extra: TxSettings,
+    lock: boolean,
+    use: VersionUse
+  ): SqlClient {
+    const resolve: TxSettings = [
+      ...extra,
+      [
+        VERSION_RESOLVE_ROOT_SETTING,
+        pathToLtree(this.versionRootPath, this.workspaceId),
+      ],
+      this.requestedVersionId === null
+        ? [VERSION_RESOLVE_LABEL_SETTING, this.versionLabel]
+        : [VERSION_RESOLVE_ID_SETTING, String(this.requestedVersionId)],
+      ...(lock ? ([[VERSION_RESOLVE_LOCK_SETTING, "on"]] as const) : []),
+    ];
+    const resolving = this.readClientWith(resolve);
+    const plain = this.readClientWith(extra);
+    const client: SqlClient = {
+      query: async <T>(text: string, params: SqlParam[] = []) => {
+        if (!use.version && !use.root) {
+          // Nothing in it names the version (yet).
+          return plain.query<T>(text, params);
+        }
+        const result = await resolving.query<T>(text, params);
+        if (this.cacheResolved(result.settingsRow, use)) {
+          return result;
+        }
+        // Not found: resolve the usual way, for its errors (or a race).
+        const lookup = this.statementClient();
+        const rootId = use.root ? await this.getVersionRootId(lookup) : null;
+        const versionId = use.version
+          ? await this.getCurrentVersionId(lookup)
+          : null;
+        const ids: TxSettings = [
+          [VERSION_ROOT_ID_SETTING, String(rootId ?? "")],
+          [VERSION_ID_SETTING, String(versionId ?? "")],
+        ];
+        const rerun = this.readClientWith([
+          ...extra,
+          ...ids,
+          ...(lock && versionId !== null
+            ? ([[VERSION_LOCK_SETTING, String(versionId)]] as const)
+            : []),
+        ]);
+        return rerun.query<T>(text, params);
+      },
+      transaction: plain.transaction.bind(plain),
     };
-    resolvingClients.add(resolving);
-    return resolving;
+    coldClients.set(client, use);
+    return client;
+  }
+
+  /**
+   * Cache the ids a version statement returned (`settingsRow`); true when
+   * the statement had what it needed (`use`).
+   */
+  private cacheResolved(
+    row: Record<string, unknown> | null | undefined,
+    use: VersionUse
+  ): boolean {
+    if (row === undefined) {
+      // Without it the handle cannot tell a missing version from a found one.
+      throw new Error(
+        "queryWithSettings must return settingsRow (see QueryResult.settingsRow)"
+      );
+    }
+    const rootId = toId(row?.["root_id"]);
+    const versionId = toId(row?.["version_id"]);
+    if (rootId === null) {
+      return false;
+    }
+    this.cachedVersionRootId ??= rootId;
+    if (versionId === null) {
+      return !use.version;
+    }
+    if (this.cachedVersionId === null) {
+      this.cachedVersionId = versionId;
+      const label = row?.["label"];
+      if (this.requestedVersionId !== null && typeof label === "string") {
+        this.versionLabel = label;
+      }
+    }
+    return true;
   }
 
   /**
@@ -210,75 +350,6 @@ export class FsVersionBase extends FsStateBase {
         }
       },
     };
-  }
-
-  private async queryResolving<T>(
-    client: SqlClient,
-    rerun: (versionId: number) => SqlClient,
-    text: string,
-    params: SqlParam[]
-  ): Promise<QueryResult<T>> {
-    const use = placeholdersIn(params);
-    if (!use.version && !use.root) {
-      return client.query<T>(text, params);
-    }
-    const run = (versionId: number | null, rootId: number | null) =>
-      (versionId === null ? client : rerun(versionId)).query<T>(
-        text,
-        substitutePlaceholders(params, versionId, rootId)
-      );
-    if (
-      (!use.version || this.cachedVersionId !== null) &&
-      (!use.root || this.cachedVersionRootId !== null)
-    ) {
-      return run(
-        use.version ? this.cachedVersionId : null,
-        this.cachedVersionRootId
-      );
-    }
-    const rootLtree = pathToLtree(this.versionRootPath, this.workspaceId);
-    const rewritten = withVersionResolution(
-      text,
-      params,
-      this.requestedVersionId === null
-        ? {
-            kind: "label",
-            workspaceId: this.workspaceId,
-            rootLtree,
-            label: this.versionLabel,
-          }
-        : {
-            kind: "id",
-            workspaceId: this.workspaceId,
-            rootLtree,
-            versionId: this.requestedVersionId,
-          }
-    );
-    const { resolved, result } = takeResolution<T>(
-      await client.query(rewritten.text, rewritten.params)
-    );
-    if (resolved.versionId !== null && resolved.rootId !== null) {
-      if (this.cachedVersionId === null) {
-        this.cachedVersionId = resolved.versionId;
-        this.cachedVersionRootId = resolved.rootId;
-        if (this.requestedVersionId !== null && resolved.label !== null) {
-          this.versionLabel = resolved.label;
-        }
-      }
-      return result;
-    }
-    if (resolved.rootId !== null) {
-      this.cachedVersionRootId ??= resolved.rootId;
-      if (!use.version) {
-        return result;
-      }
-    }
-    // Not found: resolve the usual way, for its errors (or a race).
-    const rootId = use.root ? await this.getVersionRootId(client) : null;
-    const versionId = use.version
-      ? await this.getCurrentVersionId(client)
-      : null;
-    return run(versionId, rootId);
   }
 
   /**
@@ -430,9 +501,6 @@ export class FsVersionBase extends FsStateBase {
     if (this.cachedVersionId !== null) {
       return this.cachedVersionId;
     }
-    if (resolvingClients.has(tx)) {
-      return VERSION_ID_PLACEHOLDER;
-    }
     if (this.requestedVersionId !== null) {
       const rootLtree = pathToLtree(this.versionRootPath, this.workspaceId);
       const requested = await tx.query<{
@@ -555,11 +623,11 @@ export class FsVersionBase extends FsStateBase {
     tx: SqlClient,
     label: string
   ): Promise<number | null> {
-    const versionRootId = await this.getVersionRootId(tx);
+    const versionRootId = await this.versionRootIdParam(tx);
     const r = await tx.query<{ id: number }>(
       `SELECT id FROM fs_versions
-        WHERE workspace_id = $1 AND version_root_id = $2 AND label = $3
-          AND deleted_at IS NULL
+        WHERE workspace_id = $1 AND version_root_id = ${versionRootIdSql(2)}
+          AND label = $3 AND deleted_at IS NULL
         LIMIT 1`,
       [this.workspaceId, versionRootId, label]
     );

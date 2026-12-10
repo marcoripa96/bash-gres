@@ -5,6 +5,7 @@ import type {
   VersionDiffOptions,
 } from "../../types.js";
 import { diffContentMode } from "../internals/entry-shapes.js";
+import { versionRootIdSql } from "../internals/version-sql.js";
 import { op } from "./context.js";
 import type { FilesystemOpsContext } from "./context.js";
 import { fetchVersionChanges } from "./fetch-version-changes.js";
@@ -61,10 +62,10 @@ export async function resolveParentVersionId<TFs>(
   tx: SqlClient,
   versionId: number
 ): Promise<number | null> {
-  const versionRootId = await ctx.getVersionRootId(tx);
+  const versionRootId = await ctx.versionRootIdParam(tx);
   const r = await tx.query<VersionRow>(
     `SELECT parent_version_id FROM fs_versions
-      WHERE workspace_id = $1 AND version_root_id = $2 AND id = $3
+      WHERE workspace_id = $1 AND version_root_id = ${versionRootIdSql(2)} AND id = $3
       LIMIT 1`,
     [ctx.workspaceId, versionRootId, versionId]
   );

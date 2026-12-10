@@ -137,7 +137,7 @@ async function readBatch<TFs, T>(
         }
         wanted.add(slot.internal);
       }
-      const versionId = await ctx.getCurrentVersionId(tx);
+      const versionId = await ctx.versionIdParam(tx);
       const rows = await fetchReadRows(
         tx,
         ctx.workspaceId,

@@ -1,3 +1,4 @@
+import { versionIdSql } from "../internals/version-sql.js";
 import { op } from "./context.js";
 
 interface LastWriteRow {
@@ -22,10 +23,10 @@ interface LastWriteRow {
  */
 export const getLastModified = op(async (ctx): Promise<Date | null> =>
   ctx.withReadOnlyWorkspace(async (tx) => {
-    const versionId = await ctx.getCurrentVersionId(tx);
+    const versionId = await ctx.versionIdParam(tx);
     const r = await tx.query<LastWriteRow>(
       `SELECT last_write_at FROM fs_versions
-       WHERE workspace_id = $1 AND id = $2
+       WHERE workspace_id = $1 AND id = ${versionIdSql(2)}
        LIMIT 1`,
       [ctx.workspaceId, versionId]
     );

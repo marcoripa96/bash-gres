@@ -2,6 +2,7 @@ import type { RenameVersionResult, SqlClient, SqlParam } from "../../types.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
 import type { PreparedBlob } from "../internals/hashes.js";
 import type { EntryRow } from "../internals/rows.js";
+import type { VersionIdParam } from "../internals/version-sql.js";
 
 export const filesystemOpsContext: unique symbol = Symbol(
   "filesystemOpsContext"
@@ -91,6 +92,10 @@ export interface FilesystemOpsContext<TFs> {
    */
   forgetVersionError(): Error;
   getCurrentVersionId(tx: SqlClient): Promise<number>;
+  /** See `FsVersionBase.versionIdParam`: null on a client that resolves the version itself. */
+  versionIdParam(tx: SqlClient): Promise<VersionIdParam>;
+  /** See `FsVersionBase.versionRootIdParam`. */
+  versionRootIdParam(tx: SqlClient): Promise<VersionIdParam>;
   requireVersionIdByLabel(tx: SqlClient, label: string): Promise<number>;
   lockVersions(tx: SqlClient, versionIds: number[]): Promise<void>;
   findLCA(tx: SqlClient, idA: number, idB: number): Promise<number | null>;

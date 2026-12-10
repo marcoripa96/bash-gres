@@ -101,6 +101,8 @@ import type {
   EntryRow,
   FileReadRow,
 } from "./filesystem/internals/rows.js";
+import { versionIdSql } from "./filesystem/internals/version-sql.js";
+import type { VersionIdParam } from "./filesystem/internals/version-sql.js";
 import { filesystemOpsContext } from "./filesystem/ops/context.js";
 import type { FilesystemOpsContext } from "./filesystem/ops/context.js";
 import {
@@ -207,6 +209,8 @@ export class PgFileSystem extends FsFusedWritesBase {
       getVersionRootId: (tx) => self.getVersionRootId(tx),
       forgetVersionError: () => self.forgetVersionError(),
       getCurrentVersionId: (tx) => self.getCurrentVersionId(tx),
+      versionIdParam: (tx) => self.versionIdParam(tx),
+      versionRootIdParam: (tx) => self.versionRootIdParam(tx),
       requireVersionIdByLabel: (tx, label) =>
         self.requireVersionIdByLabel(tx, label),
       lockVersions: (tx, versionIds) => self.lockVersions(tx, versionIds),
@@ -467,7 +471,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     tx: SqlClient,
     internals: string[]
   ): Promise<Map<string, FileReadRow>> {
-    const versionId = await this.getCurrentVersionId(tx);
+    const versionId = await this.versionIdParam(tx);
     return fetchReadRows(tx, this.workspaceId, versionId, internals, {
       maxShipSize: this.maxReadSize,
       maxBytes: UNBOUNDED,
@@ -478,7 +482,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     tx: SqlClient,
     internal: string
   ): Promise<FileReadRow | null> {
-    const versionId = await this.getCurrentVersionId(tx);
+    const versionId = await this.versionIdParam(tx);
     const lt = pathToLtree(internal, this.workspaceId);
     // Same flip as resolveEntry, with the CTE materialized as a planner fence
     // so prepared-statement plan caching can't invert the join order. The
@@ -495,7 +499,7 @@ export class PgFileSystem extends FsFusedWritesBase {
          FROM e
          JOIN version_ancestors a
            ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
-         WHERE a.descendant_id = $3
+         WHERE a.descendant_id = ${versionIdSql(3)}
          ORDER BY a.depth ASC
          LIMIT 1
        )
@@ -535,7 +539,7 @@ export class PgFileSystem extends FsFusedWritesBase {
       throw new FsError("ENOENT", "no such file or directory", userPath);
     }
 
-    const versionId = await this.getCurrentVersionId(tx);
+    const versionId = await this.versionIdParam(tx);
     const lt = pathToLtree(internal, this.workspaceId);
     const sqlOffset = (options?.offset ?? 0) + 1;
     const sqlLimit = options?.limit;
@@ -570,7 +574,7 @@ export class PgFileSystem extends FsFusedWritesBase {
          FROM e
          JOIN version_ancestors a
            ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
-         WHERE a.descendant_id = $3
+         WHERE a.descendant_id = ${versionIdSql(3)}
          ORDER BY a.depth ASC
          LIMIT 1
        )
@@ -663,7 +667,7 @@ export class PgFileSystem extends FsFusedWritesBase {
       throw new FsError("ENOENT", "no such file or directory", userPath);
     }
 
-    const versionId = await this.getCurrentVersionId(tx);
+    const versionId = await this.versionIdParam(tx);
     const lt = pathToLtree(internal, this.workspaceId);
     const end = limit === undefined ? null : start + limit - 1;
     // $1 workspace_id, $2 path, $3 versionId, $4 start, [$5 end]
@@ -691,7 +695,7 @@ export class PgFileSystem extends FsFusedWritesBase {
          FROM e
          JOIN version_ancestors a
            ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
-         WHERE a.descendant_id = $3
+         WHERE a.descendant_id = ${versionIdSql(3)}
          ORDER BY a.depth ASC
          LIMIT 1
        ),
@@ -859,7 +863,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     entry: Pick<EntryRow, "node_type" | "symlink_target" | "blob_hash"> | null;
     chunks: ChunkRow[] | null;
   }> {
-    const versionId = await this.getCurrentVersionId(tx);
+    const versionId = await this.versionIdParam(tx);
     let r;
     try {
       r = await tx.query<
@@ -877,7 +881,7 @@ export class PgFileSystem extends FsFusedWritesBase {
            FROM e
            JOIN version_ancestors a
              ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
-           WHERE a.descendant_id = $3
+           WHERE a.descendant_id = ${versionIdSql(3)}
            ORDER BY a.depth ASC
            LIMIT 1
          )
@@ -1009,7 +1013,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     // the embedder's network calls; the cache is append-only and inserts
     // use ON CONFLICT DO NOTHING, so concurrent passes are safe.
     const { total, misses } = await this.withReadOnlyWorkspace(async (tx) => {
-      const versionId = await this.getCurrentVersionId(tx);
+      const versionId = await this.versionIdParam(tx);
       const scopeLtree = pathToLtree(
         this.toInternalPath("/"),
         this.workspaceId
@@ -1919,7 +1923,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     opts: SearchOptions | undefined,
     run: (
       tx: SqlClient,
-      versionId: number,
+      versionId: VersionIdParam,
       searchOpts: ChunkSearchOpts
     ) => Promise<ChunkSearchResult[]>
   ): Promise<ChunkSearchResult[]> {
@@ -1927,7 +1931,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     this.guardRead(scopePath);
     const internalScope = this.toInternalPath(scopePath);
     return this.withReadOnlyWorkspace(async (tx) => {
-      const versionId = await this.getCurrentVersionId(tx);
+      const versionId = await this.versionIdParam(tx);
       let results;
       try {
         results = await run(tx, versionId, {
@@ -2063,7 +2067,7 @@ export class PgFileSystem extends FsFusedWritesBase {
       tx: SqlClient,
       retried: boolean
     ): Promise<GrepLineRow[] | GrepCount[] | string[]> => {
-      const versionId = await this.getCurrentVersionId(tx);
+      const versionId = await this.versionIdParam(tx);
       const access = await grepAccess(this.client, tx);
       let rows;
       try {
@@ -2123,12 +2127,12 @@ export class PgFileSystem extends FsFusedWritesBase {
     const queryPlan = analyzeGlobPattern(pattern, literalPrefix);
 
     return this.withReadOnlyWorkspace(async (tx) => {
-      const versionId = await this.getCurrentVersionId(tx);
+      const versionId = await this.versionIdParam(tx);
       const scopeLtree = pathToLtree(internalScope, this.workspaceId);
 
       const where = [
         `e.workspace_id = $1`,
-        `a.descendant_id = $2`,
+        `a.descendant_id = ${versionIdSql(2)}`,
         queryPlan.exact ? `e.path = $3::ltree` : `e.path <@ $3::ltree`,
       ];
       const params: SqlParam[] = [this.workspaceId, versionId, scopeLtree];
