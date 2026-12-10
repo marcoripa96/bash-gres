@@ -77,14 +77,36 @@ const fs = new PgFileSystem({
   there.
 - **`statCacheMs`**: `du`, `ls *.ts`, `cp -r` and globs list a directory,
   then stat each entry, a query each; `cp` and `mv` stat each path twice.
-  With this, the listing answers those stats, and a path stat'ed again
-  reuses its first answer. Any write to the workspace through a `PgFileSystem` in the same
+  With this, the listing answers those stats and a later `readdir` of the
+  same directory, and a path stat'ed again reuses its first answer. A walk
+  (`ls -R`, `find`, `du`) that lists a directory and then one of its
+  subdirectories fetches the first one's whole subtree in that statement
+  when it holds up to 2000 entry rows, so the rest of the walk needs no
+  query. Any write to the workspace through a `PgFileSystem` in the same
   process drops the cache at once; a write from another process or raw SQL
   is seen after at most `statCacheMs`.
 
-On a 30-file tree, `du -s` went from 43 queries to 6, `ls dir/*.ts` from 24
-to 1, a 10-file `for` loop of `wc -l` from 50 to 11, `pwd` from 3 to 0,
-`cp a b` from 9 to 3.
+On a 40-file tree of 6 directories, on a new handle, `du -sh .` went from 70
+queries to 3, `ls -R` from 22 to 3, `find . -name '*.ts'` from 14 to 3,
+`pwd` from 3 to 0, `cp a b` from 9 to 5.
+
+`createReadCommands({ fs })` (`bash-gres/just-bash`) cuts the reads too:
+`cat a b c`, `wc -l *.ts` and `xargs cat` read their files one at a time.
+These commands (`cat head tail wc sort diff cut nl md5sum sha256sum`) hand
+their arguments to `fs.prefetchFiles(paths)` first, one statement for all
+of them (up to 1000 paths and 8 MiB), then run just-bash's built-in, whose
+reads that answers under the `statCacheMs` rule. Output, options and errors
+are the built-in's. `cat src/*.ts` (8 files) went from 15 queries to 2,
+`find src -name '*.ts' | xargs cat` (24 files) from 41 to 4.
+
+```ts
+import { createGrepCommand, createReadCommands } from "bash-gres/just-bash"
+
+const bash = new Bash({
+  fs,
+  customCommands: [createGrepCommand({ fs }), ...createReadCommands({ fs })],
+})
+```
 
 ### With node-postgres (pg)
 
@@ -665,7 +687,7 @@ bash-gres                PgFileSystem, setup(), search, types
 bash-gres/postgres       postgres.js adapter (setup, PgFileSystem, createPostgresClient)
 bash-gres/node-postgres  node-postgres (pg) adapter (setup, PgFileSystem, createNodePgClient)
 bash-gres/drizzle        Drizzle adapter (setup, PgFileSystem, createDrizzleClient, createSchema)
-bash-gres/just-bash      trustedIo, createGrepCommand, createSemgrepCommand (just-bash sessions)
+bash-gres/just-bash      trustedIo, createGrepCommand, createReadCommands, createSemgrepCommand (just-bash sessions)
 ```
 
 ## Development

@@ -523,8 +523,37 @@ export class PgFileSystem extends FsFusedWritesBase {
       throw new FsError("ENOENT", "no such file or directory", path);
     }
     // Before any await, so concurrent reads (grep -r, wc *) share a query.
-    const row = await this.fileReads.load(internal);
+    const hit = this.cachedRead(internal);
+    const row = hit === undefined ? await this.fileReads.load(internal) : hit;
     return this.contentOfReadRow(row, internal, path, this.maxSymlinkDepth);
+  }
+
+  /**
+   * Fetch `paths` in one statement for the reads that follow: with
+   * `statCacheMs`, readFile / readFileBuffer of each then answer without a
+   * query, under the stat cache's rule (within `statCacheMs`, on the same
+   * version, with no write to the workspace since). A command given many
+   * files reads them one at a time; `createReadCommands` (bash-gres/
+   * just-bash) calls this with their operands first. Never fails for a
+   * path: one that does not exist, is a directory, a symlink, over
+   * `maxReadSize` or past the bounds (1000 paths, 8 MiB of content) is
+   * left to its read. A no-op without `statCacheMs` or in `transaction()`.
+   */
+  async prefetchFiles(paths: readonly string[]): Promise<void> {
+    const internals: string[] = [];
+    for (const path of paths) {
+      if (isDevNull(path)) {
+        continue;
+      }
+      try {
+        internals.push(this.guardRead(path));
+      } catch (error) {
+        if (!(error instanceof FsError)) {
+          throw error;
+        }
+      }
+    }
+    await this.prefetchReads(internals);
   }
 
   /** Coalesces concurrent `readFile` fetches; see `Coalescer`. */
@@ -1429,6 +1458,14 @@ export class PgFileSystem extends FsFusedWritesBase {
       return new Uint8Array(0);
     }
     const internal = this.guardRead(path);
+    const hit = this.cachedRead(internal);
+    if (hit !== undefined) {
+      // Never a symlink: checkReadRow returns the file or throws.
+      const step = checkReadRow(hit, path, undefined);
+      if ("file" in step) {
+        return rowBytes(step.file);
+      }
+    }
     return this.withReadOnlyWorkspace(async (tx) =>
       this.internalReadFileBuffer(tx, internal, path)
     );
@@ -1750,6 +1787,10 @@ export class PgFileSystem extends FsFusedWritesBase {
 
   async readdir(path: string): Promise<string[]> {
     const internal = this.guardRead(path);
+    const cached = this.cachedChildren(internal);
+    if (cached) {
+      return cached.map((c) => ltreeFileName(c.path));
+    }
     return this.withReadOnlyWorkspace(async (tx) => {
       const children = await this.listDirectory(tx, internal, path);
       return children.map((c) => ltreeFileName(c.path));
@@ -1758,6 +1799,10 @@ export class PgFileSystem extends FsFusedWritesBase {
 
   async readdirWithFileTypes(path: string): Promise<DirentEntry[]> {
     const internal = this.guardRead(path);
+    const cached = this.cachedChildren(internal);
+    if (cached) {
+      return cached.map((c) => mapDirChildToDirent(c));
+    }
     return this.withReadOnlyWorkspace(async (tx) => {
       const children = await this.listDirectory(tx, internal, path);
       return children.map((c) => mapDirChildToDirent(c));
@@ -1766,6 +1811,10 @@ export class PgFileSystem extends FsFusedWritesBase {
 
   async readdirWithStats(path: string): Promise<DirentStatEntry[]> {
     const internal = this.guardRead(path);
+    const cached = this.cachedChildren(internal);
+    if (cached) {
+      return cached.map((c) => mapDirChildToStatEntry(c));
+    }
     return this.withReadOnlyWorkspace(async (tx) => {
       const children = await this.listDirectory(tx, internal, path);
       return children.map((c) => mapDirChildToStatEntry(c));

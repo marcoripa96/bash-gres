@@ -46,6 +46,17 @@ version and the target, oldest first.
   once it returns, before your COMMIT; a listing read in between is served
   until it expires. Recommended for agent sessions: `{ commandDirs: false,
   statCacheMs: 100 }`.
+- With `statCacheMs`, `readdir` / `readdirWithFileTypes` / `readdirWithStats`
+  answer from a cached listing too, and listing a directory right after its
+  parent (a walk: `ls -R`, `find`, `du`) fetches the parent's whole subtree
+  in that statement when it holds up to 2000 entry rows, caching a listing
+  for every directory in it. Same results.
+- New `PgFileSystem.prefetchFiles(paths)`: fetches many files in one
+  statement for the reads that follow (with `statCacheMs`; a no-op
+  without). Never fails for a path. `createReadCommands({ fs })` from
+  `bash-gres/just-bash` wraps just-bash's `cat head tail wc sort diff cut nl
+  md5sum sha256sum` with it, so `cat *.ts` and `xargs cat` cost one read
+  query: add `...createReadCommands({ fs })` to `customCommands`.
 - `stat` of a symlink now looks each hop up the way `stat` looks up its
   path, so the hops of concurrent `stat` calls share a query. Same results.
 

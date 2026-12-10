@@ -234,6 +234,15 @@ describe("plans for a workspace the statistics do not know", () => {
       version,
     });
 
+  /** A handle with the stat cache, whose walks fetch subtrees whole. */
+  const cached = (version?: string) =>
+    new PgFileSystem({
+      db: explaining(client, log),
+      workspaceId: NEW,
+      statCacheMs: 1000,
+      ...(version === undefined ? {} : { version }),
+    });
+
   /** Each read, with the number of files it has to look at. */
   const cases: [string, number, (fs: PgFileSystem) => Promise<unknown>][] = [
     [
@@ -242,6 +251,38 @@ describe("plans for a workspace the statistics do not know", () => {
       (h) => h.readFiles(Array.from({ length: 50 }, (_, k) => pathOf(k * 3))),
     ],
     ["getUsage", FILES, (h) => h.getUsage({ includeAcrossVersions: true })],
+    [
+      "prefetchFiles",
+      50,
+      async () => {
+        const h = cached();
+        await h.exists("/");
+        return h.prefetchFiles(
+          Array.from({ length: 50 }, (_, k) => pathOf(k * 3))
+        );
+      },
+    ],
+    // Listing /src after / fetches the subtree of / (about 1500 rows).
+    [
+      "walk prefetch",
+      FILES,
+      async () => {
+        const h = cached();
+        await h.readdir("/");
+        return h.readdir("/src");
+      },
+    ],
+    // On "big" / holds past WALK_PREFETCH_ROWS rows: the probe stops
+    // there and /src's children are listed alone.
+    [
+      "walk prefetch past the bound",
+      FILES,
+      async () => {
+        const h = cached("big");
+        await h.readdir("/");
+        return h.readdir("/src");
+      },
+    ],
     // Each link of the chain is one lookup in the same statement.
     ["readFile", 1, (h) => h.readFile(pathOf(3))],
     [

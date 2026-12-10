@@ -22,10 +22,12 @@ import { FsError } from "../../types.js";
 import { Coalescer } from "../internals/coalescer.js";
 import { TOMBSTONE } from "../internals/constants.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
+import { fetchReadRows } from "../internals/read-rows.js";
 import type {
   BlobRow,
   DirChildRow,
   EntryRow,
+  FileReadRow,
   SubtreeRow,
 } from "../internals/rows.js";
 import { versionIdSql } from "../internals/version-sql.js";
@@ -38,6 +40,24 @@ import { FsVersionBase } from "./version.js";
 
 /** Most rows the stat cache holds, listings' children and lookups together. */
 const STAT_CACHE_MAX_ROWS = 10_000;
+
+/**
+ * Entry rows (all versions the handle reads, tombstones included) a
+ * subtree may hold for a walk to fetch it whole (`listDirectory`).
+ */
+export const WALK_PREFETCH_ROWS = 2000;
+
+/** Most subtrees remembered as too large to prefetch (`bigTrees`). */
+const BIG_TREES_MAX = 1000;
+
+/** Paths one `prefetchReads` call fetches at most; the rest are skipped. */
+const PREFETCH_MAX_PATHS = 1000;
+
+/** Content bytes one `prefetchReads` statement carries at most. */
+const PREFETCH_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Content bytes the read cache holds; past it, it starts over. */
+const READ_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 
 /** When a stat cache entry's statement was sent, and on which version. */
 interface CacheStamp {
@@ -58,6 +78,12 @@ interface CachedListing extends CacheStamp {
 /** One `lookupEntry` answer in the stat cache (`FsVisibilityBase.points`). */
 interface CachedLookup extends CacheStamp {
   row: DirChildRow | null;
+}
+
+/** One prefetched read in the read cache (`FsVisibilityBase.reads`). */
+interface CachedRead extends CacheStamp {
+  /** The file with its content, a directory, or null: nothing there. */
+  row: FileReadRow | null;
 }
 
 /** Taken before a statement is sent: what its answer is valid from. */
@@ -130,6 +156,192 @@ export class FsVisibilityBase extends FsVersionBase {
   private readonly listings = new Map<string, CachedListing>();
   private readonly points = new Map<string, CachedLookup>();
   private cachedRows = 0;
+  /** Subtrees past `WALK_PREFETCH_ROWS`, by internal path, while valid. */
+  private readonly bigTrees = new Map<string, CacheStamp>();
+  /**
+   * Walk statements in flight, by walk root: settled once their listings
+   * are cached, so a sibling listed meanwhile (`find` lists siblings
+   * concurrently) waits for them instead of fetching the subtree again.
+   */
+  private readonly walks = new Map<string, Promise<void>>();
+  /**
+   * The read cache: rows `prefetchReads` fetched, by internal path, for
+   * readFile / readFileBuffer to answer from under the stat cache's rule.
+   * Only what a prefetch asked for lands here: reads never fill it.
+   */
+  private readonly reads = new Map<string, CachedRead>();
+  private readBytes = 0;
+
+  /**
+   * The prefetched row for `internal` (null: nothing there), undefined
+   * when not cached. Never a symlink or a file without its content.
+   */
+  protected cachedRead(internal: string): FileReadRow | null | undefined {
+    if (!this.statCacheActive) {
+      return undefined;
+    }
+    const hit = this.reads.get(internal);
+    if (hit && !this.stampValid(hit, monotonicNow())) {
+      this.reads.delete(internal);
+      this.readBytes -= hit.row ? Number(hit.row.size_bytes) : 0;
+      return undefined;
+    }
+    return hit?.row;
+  }
+
+  /**
+   * Fetch the files at `internals` in one statement into the read cache,
+   * for reads that follow (a command given many files reads them one at a
+   * time). Up to PREFETCH_MAX_PATHS paths and PREFETCH_MAX_BYTES of
+   * content in path order; files past that, over `maxReadSize`, symlinks
+   * and paths hidden from reads are left to the reads themselves. A no-op
+   * without the stat cache.
+   */
+  protected async prefetchReads(internals: string[]): Promise<void> {
+    if (!this.statCacheActive) {
+      return;
+    }
+    const paths = [
+      ...new Set(internals.filter((p) => !this.isHiddenFromReads(p))),
+    ].slice(0, PREFETCH_MAX_PATHS);
+    if (paths.length === 0) {
+      return;
+    }
+    const stamp = cacheStamp();
+    const rows = await this.withReadOnlyWorkspace(async (tx) =>
+      fetchReadRows(
+        tx,
+        this.workspaceId,
+        await this.versionIdParam(tx),
+        paths,
+        {
+          maxShipSize: this.maxReadSize,
+          maxBytes: PREFETCH_MAX_BYTES,
+        }
+      )
+    );
+    const at = { ...stamp, versionId: this.cachedVersionId };
+    if (!this.stampValid(at, monotonicNow())) {
+      return;
+    }
+    for (const path of paths) {
+      const found = rows.get(path);
+      const row = found ? { ...found } : null;
+      if (
+        row &&
+        (row.node_type === "symlink" ||
+          (row.node_type === "file" && !found?.shipped))
+      ) {
+        continue;
+      }
+      const bytes = row ? Number(row.size_bytes) : 0;
+      const old = this.reads.get(path);
+      if (old) {
+        this.reads.delete(path);
+        this.readBytes -= old.row ? Number(old.row.size_bytes) : 0;
+      }
+      if (
+        this.readBytes + bytes > READ_CACHE_MAX_BYTES ||
+        this.reads.size >= STAT_CACHE_MAX_ROWS
+      ) {
+        this.reads.clear();
+        this.readBytes = 0;
+      }
+      this.reads.set(path, { ...at, row });
+      this.readBytes += bytes;
+    }
+  }
+
+  /** A valid cached listing of `dirPosix`, else undefined. */
+  private validListing(dirPosix: string): CachedListing | undefined {
+    const listing = this.listings.get(dirPosix);
+    if (listing && !this.stampValid(listing, monotonicNow())) {
+      this.listings.delete(dirPosix);
+      this.cachedRows -= listing.children.size;
+      return undefined;
+    }
+    return listing;
+  }
+
+  /**
+   * The children of directory `dirPosix` from the stat cache, in listing
+   * order; undefined when not cached. readdir* answer from it.
+   */
+  protected cachedChildren(dirPosix: string): DirChildRow[] | undefined {
+    if (!this.statCacheActive) {
+      return undefined;
+    }
+    const listing = this.validListing(dirPosix);
+    return listing ? [...listing.children.values()] : undefined;
+  }
+
+  /**
+   * The subtree to fetch whole when listing `dirPosix`: its parent, when
+   * the parent's listing is cached and shows `dirPosix` as a directory (a
+   * walk going down) and the parent's subtree is not known to be large.
+   */
+  private walkRoot(dirPosix: string): string | null {
+    if (!this.statCacheActive || dirPosix === "/") {
+      return null;
+    }
+    const parent = parentPath(dirPosix);
+    const listing = this.validListing(parent);
+    if (listing?.children.get(fileName(dirPosix))?.node_type !== "directory") {
+      return null;
+    }
+    const big = this.bigTrees.get(parent);
+    if (big) {
+      if (this.stampValid(big, monotonicNow())) {
+        return null;
+      }
+      this.bigTrees.delete(parent);
+    }
+    return parent;
+  }
+
+  private markBigTree(root: string, stamp: CacheStamp): void {
+    const mark = { ...stamp, versionId: this.cachedVersionId };
+    if (!this.stampValid(mark, monotonicNow())) {
+      return;
+    }
+    if (this.bigTrees.size >= BIG_TREES_MAX) {
+      this.bigTrees.clear();
+    }
+    this.bigTrees.set(root, mark);
+  }
+
+  /**
+   * Cache a listing for `root` and for every directory in `rows`, its
+   * subtree without it; returns the children of `dirPosix` in row order.
+   * A directory's children are the rows one level under it; a row under
+   * something that is not a directory row (a tombstoned directory's older
+   * children) goes to no listing.
+   */
+  private cacheSubtree(
+    root: string,
+    dirPosix: string,
+    rows: DirChildRow[],
+    stamp: CacheStamp
+  ): DirChildRow[] {
+    const rootLt = pathToLtree(root, this.workspaceId);
+    const byParent = new Map<string, DirChildRow[]>([[rootLt, []]]);
+    for (const r of rows) {
+      if (r.node_type === "directory") {
+        byParent.set(r.path, []);
+      }
+    }
+    for (const r of rows) {
+      byParent.get(r.path.slice(0, r.path.lastIndexOf(".")))?.push(r);
+    }
+    for (const [lt, children] of byParent) {
+      this.cacheListing(
+        lt === rootLt ? root : ltreeToPath(lt),
+        children,
+        stamp
+      );
+    }
+    return byParent.get(pathToLtree(dirPosix, this.workspaceId)) ?? [];
+  }
 
   /** Whether the stat cache serves and keeps answers on this handle. */
   private get statCacheActive(): boolean {
@@ -158,13 +370,8 @@ export class FsVisibilityBase extends FsVersionBase {
       this.cachedRows -= 1;
       point = undefined;
     }
-    const dir = parentPath(posixPath);
-    let listing = posixPath === "/" ? undefined : this.listings.get(dir);
-    if (listing && !this.stampValid(listing, now)) {
-      this.listings.delete(dir);
-      this.cachedRows -= listing.children.size;
-      listing = undefined;
-    }
+    const listing =
+      posixPath === "/" ? undefined : this.validListing(parentPath(posixPath));
     if (listing && (!point || listing.tick > point.tick)) {
       return listing.children.get(fileName(posixPath)) ?? null;
     }
@@ -498,12 +705,92 @@ export class FsVisibilityBase extends FsVersionBase {
     if (this.isHiddenFromReads(dirPosix)) {
       throw new FsError("ENOENT", "no such file or directory", dirPosix);
     }
+    let walkRoot = scope === "children" ? this.walkRoot(dirPosix) : null;
+    const pending = walkRoot === null ? undefined : this.walks.get(walkRoot);
+    if (pending) {
+      await pending;
+      const listed = this.cachedChildren(dirPosix);
+      if (listed) {
+        return listed;
+      }
+      walkRoot = null;
+    }
+    if (walkRoot === null) {
+      return this.listDirectoryStatement(tx, dirPosix, userPath, scope, null);
+    }
+    let settle = (): void => undefined;
+    const root = walkRoot;
+    this.walks.set(
+      root,
+      new Promise((resolve) => {
+        settle = resolve;
+      })
+    );
+    try {
+      return await this.listDirectoryStatement(
+        tx,
+        dirPosix,
+        userPath,
+        scope,
+        root
+      );
+    } finally {
+      this.walks.delete(root);
+      settle();
+    }
+  }
+
+  private async listDirectoryStatement(
+    tx: SqlClient,
+    dirPosix: string,
+    userPath: string,
+    scope: "children" | "subtree",
+    walkRoot: string | null
+  ): Promise<DirChildRow[] | SubtreeRow[]> {
     // Taken before the statement is sent: a write that ends after this
     // keeps the listing out of the stat cache.
     const stamp = cacheStamp();
     const versionId = await this.versionIdParam(tx);
     const lt = pathToLtree(dirPosix, this.workspaceId);
     const baseParams: SqlParam[] = [this.workspaceId, versionId, lt, TOMBSTONE];
+    if (walkRoot !== null) {
+      baseParams.push(pathToLtree(walkRoot, this.workspaceId));
+    }
+    // A walk going down (walkRoot): the statement also counts the walk
+    // root's entry rows up to WALK_PREFETCH_ROWS + 1 (an index scan that
+    // stops there) and, under the bound, lists its whole subtree instead
+    // of this directory's children, for the stat cache to answer the rest
+    // of the walk. Past it, the children as usual.
+    const walk =
+      walkRoot === null
+        ? null
+        : {
+            ctes: `,
+       probe AS MATERIALIZED (
+         SELECT count(*) <= ${WALK_PREFETCH_ROWS} AS small
+         FROM (
+           SELECT 1
+           FROM fs_entries e
+           WHERE e.workspace_id = $1
+             AND e.path <@ $5::ltree
+             AND (e.version_id IN (
+               SELECT a.ancestor_id
+               FROM version_ancestors a
+               WHERE a.workspace_id = $1
+                 AND a.descendant_id = ${versionIdSql(2)}
+             )) IS TRUE
+           LIMIT ${WALK_PREFETCH_ROWS + 1}
+         ) bounded
+       ),
+       root AS MATERIALIZED (
+         SELECT small, CASE WHEN small THEN $5::ltree ELSE $3::ltree END AS lt
+         FROM probe
+       )`,
+            under: "(SELECT lt FROM root)",
+            level:
+              "((SELECT small FROM root) OR nlevel(e.path) = nlevel($3::ltree) + 1)",
+            flag: "(SELECT small FROM root)",
+          };
     const exc = this.buildExcludeClause("e.path", baseParams.length + 1);
     const mnt = this.buildMountClause(
       "e.path",
@@ -511,7 +798,9 @@ export class FsVisibilityBase extends FsVersionBase {
     );
     // `self_e` keeps resolveEntry's MATERIALIZED path-lookup-first shape so
     // the generic plan can't invert the join (see resolveEntry).
-    const r = await tx.query<SubtreeRow & { self: number }>(
+    const r = await tx.query<
+      SubtreeRow & { self: number; prefetched?: boolean | null }
+    >(
       `${STAT_READ_TAG}
        WITH self_e AS MATERIALIZED (
          SELECT version_id, node_type
@@ -526,7 +815,7 @@ export class FsVisibilityBase extends FsVersionBase {
          WHERE a.descendant_id = ${versionIdSql(2)}
          ORDER BY a.depth ASC
          LIMIT 1
-       ),
+       )${walk?.ctes ?? ""},
        visible AS (
          SELECT DISTINCT ON (e.path)
            e.path::text AS path,
@@ -543,9 +832,9 @@ export class FsVisibilityBase extends FsVersionBase {
          WHERE EXISTS (SELECT 1 FROM dir WHERE node_type = 'directory')
            AND e.workspace_id = $1
            AND a.descendant_id = ${versionIdSql(2)}
-           AND e.path <@ $3::ltree
-           AND e.path != $3::ltree
-           ${scope === "children" ? "AND nlevel(e.path) = nlevel($3::ltree) + 1" : ""}
+           AND e.path <@ ${walk?.under ?? "$3::ltree"}
+           AND e.path != ${walk?.under ?? "$3::ltree"}
+           ${scope === "children" ? `AND ${walk?.level ?? "nlevel(e.path) = nlevel($3::ltree) + 1"}` : ""}
            AND ${exc.sql}
            AND ${mnt.sql}
          ORDER BY e.path, a.depth ASC
@@ -553,11 +842,16 @@ export class FsVisibilityBase extends FsVersionBase {
        SELECT 0 AS self, NULL::text AS path, node_type,
               NULL::bytea AS blob_hash, NULL::text AS symlink_target,
               NULL::int AS mode, NULL::bigint AS size_bytes,
-              NULL::timestamptz AS mtime, NULL::int AS depth_in_subtree
+              NULL::timestamptz AS mtime, NULL::int AS depth_in_subtree${
+                walk
+                  ? `,
+              ${walk.flag} AS prefetched`
+                  : ""
+              }
        FROM dir
        UNION ALL
        SELECT 1, path, node_type, blob_hash, symlink_target, mode,
-              size_bytes, mtime, depth_in_subtree
+              size_bytes, mtime, depth_in_subtree${walk ? ", NULL" : ""}
        FROM visible WHERE node_type != $4
        ORDER BY self, path`,
       [...baseParams, ...exc.params, ...mnt.params]
@@ -580,6 +874,12 @@ export class FsVisibilityBase extends FsVersionBase {
       throw new FsError("ENOTDIR", "not a directory, scandir", userPath);
     }
     const rows = r.rows.slice(1);
+    if (walkRoot !== null && self.prefetched === true) {
+      return this.cacheSubtree(walkRoot, dirPosix, rows, stamp);
+    }
+    if (walkRoot !== null) {
+      this.markBigTree(walkRoot, stamp);
+    }
     if (scope === "children" && this.statCacheActive) {
       this.cacheListing(dirPosix, rows, stamp);
     }

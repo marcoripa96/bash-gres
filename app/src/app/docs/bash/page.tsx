@@ -96,6 +96,43 @@ await bash.exec("grep -rn -C1 'TODO' src docs")`}
 
       <section className="space-y-4">
         <h2 className="text-xl font-semibold tracking-tight">
+          Reading many files
+        </h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          <code className="text-foreground/80 font-mono">cat a b c</code>,{" "}
+          <code className="text-foreground/80 font-mono">wc -l *.ts</code> and{" "}
+          <code className="text-foreground/80 font-mono">xargs cat</code> read
+          their files one at a time, a query each.{" "}
+          <code className="text-foreground/80 font-mono">
+            createReadCommands
+          </code>{" "}
+          wraps just-bash&apos;s{" "}
+          <code className="text-foreground/80 font-mono">
+            cat head tail wc sort diff cut nl md5sum sha256sum
+          </code>
+          : each first fetches all its files in one statement (
+          <code className="text-foreground/80 font-mono">fs.prefetchFiles</code>
+          , up to 1000 paths and 8 MiB), then runs the built-in, whose reads
+          that answers. Output, options and errors are the built-in&apos;s. It
+          needs{" "}
+          <code className="text-foreground/80 font-mono">statCacheMs</code> on
+          the handle.
+        </p>
+        <CodeBlock
+          code={`import { createGrepCommand, createReadCommands } from "bash-gres/just-bash"
+
+const fs = new PgFileSystem({ db, runIo: trustedIo, commandDirs: false, statCacheMs: 100 })
+const bash = new Bash({
+  fs,
+  customCommands: [createGrepCommand({ fs }), ...createReadCommands({ fs })],
+})
+
+await bash.exec("find src -name '*.ts' | xargs cat | wc -l")`}
+        />
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-xl font-semibold tracking-tight">
           semgrep: Semantic Grep
         </h2>
         <p className="text-muted-foreground text-sm leading-relaxed">

@@ -184,3 +184,8 @@ export {
   GREP_COMMAND_MAX_LINES,
   type CreateGrepCommandOptions,
 } from "./grep-command.js";
+export {
+  createReadCommands,
+  READ_COMMAND_NAMES,
+  type CreateReadCommandsOptions,
+} from "./read-commands.js";

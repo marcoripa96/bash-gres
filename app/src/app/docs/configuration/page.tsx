@@ -170,10 +170,11 @@ export default function ConfigurationPage() {
                   <code className="font-mono">exists</code>,{" "}
                   <code className="font-mono">stat</code> and{" "}
                   <code className="font-mono">lstat</code> of its children, and
-                  those calls reuse their own answers, without a query. A write
-                  through any handle of the workspace in the process drops them
-                  at once; a write from another process is seen once they
-                  expire. 0 turns it off
+                  those calls reuse their own answers, without a query; a
+                  listing also answers a later readdir, and a walk fetches a
+                  subtree of up to 2000 rows whole. A write through any handle
+                  of the workspace in the process drops them at once; a write
+                  from another process is seen once they expire. 0 turns it off
                 </td>
               </tr>
               <tr className="border-border/30 border-b">
