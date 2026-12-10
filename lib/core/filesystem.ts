@@ -36,6 +36,9 @@ import type {
 import { FsError, SqlError } from "./types.js";
 
 const GREP_DEFAULT_LIMIT = 1000;
+
+/** A read row, with the rows its symlinks lead to when fetched with it. */
+type ChainedReadRow = FileReadRow & { hops?: ChainHops };
 const GREP_MAX_LIMIT = 100_000;
 
 /** The probe function's signature, as `to_regprocedure` takes it. */
@@ -76,6 +79,7 @@ import {
   type BumpedRow,
 } from "./filesystem/internals/bump-version.js";
 import { Coalescer } from "./filesystem/internals/coalescer.js";
+import { TOMBSTONE } from "./filesystem/internals/constants.js";
 import {
   encodeBasenameForLtree,
   globToRegex,
@@ -95,6 +99,8 @@ import type {
   EntryRow,
   FileReadRow,
 } from "./filesystem/internals/rows.js";
+import { fetchSymlinkChain } from "./filesystem/internals/symlink-chain.js";
+import type { ChainHops } from "./filesystem/internals/symlink-chain.js";
 import { versionIdSql } from "./filesystem/internals/version-sql.js";
 import type { VersionIdParam } from "./filesystem/internals/version-sql.js";
 import { filesystemOpsContext } from "./filesystem/ops/context.js";
@@ -446,7 +452,7 @@ export class PgFileSystem extends FsFusedWritesBase {
    * (`checkReadRow`); a symlink is followed from here, against `tx` when given.
    */
   private async contentOfReadRow(
-    row: FileReadRow | null,
+    row: ChainedReadRow | null,
     internal: string,
     userPath: string,
     maxDepth: number,
@@ -460,11 +466,41 @@ export class PgFileSystem extends FsFusedWritesBase {
       throw symlinkLoopError(userPath);
     }
     const target = this.resolveLinkTargetPath(internal, step.follow);
+    const hop = this.prefetchedHop(row, target, userPath);
+    if (hop !== undefined) {
+      return this.contentOfReadRow(hop, target, userPath, maxDepth - 1, tx);
+    }
     return tx
       ? this.internalReadFile(tx, target, userPath, maxDepth - 1)
       : this.withReadOnlyWorkspace((t) =>
           this.internalReadFile(t, target, userPath, maxDepth - 1)
         );
+  }
+
+  /**
+   * The row at `target` when the statement that fetched `row` followed the
+   * link there (`fetchSymlinkChain`): null for no entry, undefined when it
+   * did not get there. Throws ENOENT for a target hidden from reads, as
+   * `internalReadFile` does before its lookup.
+   */
+  private prefetchedHop(
+    row: ChainedReadRow | null,
+    target: string,
+    userPath: string
+  ): ChainedReadRow | null | undefined {
+    const hops = row?.hops;
+    if (!hops) {
+      return undefined;
+    }
+    if (this.isHiddenFromReads(target)) {
+      throw new FsError("ENOENT", "no such file or directory", userPath);
+    }
+    const lt = pathToLtree(target, this.workspaceId);
+    if (!hops.has(lt)) {
+      return undefined;
+    }
+    const hop = hops.get(lt) ?? null;
+    return hop === null ? null : { ...hop, hops };
   }
 
   /**
@@ -483,44 +519,27 @@ export class PgFileSystem extends FsFusedWritesBase {
     });
   }
 
+  /**
+   * The visible row at `internal` with its blob, and when it is a symlink
+   * the rows its links lead to, in the same statement (`fetchSymlinkChain`,
+   * as `hops`): a read through symlinks costs one round trip.
+   */
   private async fetchReadRow(
     tx: SqlClient,
     internal: string
-  ): Promise<FileReadRow | null> {
+  ): Promise<ChainedReadRow | null> {
     const versionId = await this.versionIdParam(tx);
-    const lt = pathToLtree(internal, this.workspaceId);
-    // Same flip as resolveEntry, with the CTE materialized as a planner fence
-    // so prepared-statement plan caching can't invert the join order. The
-    // LEFT JOIN to fs_blobs runs once against the winning row (after LIMIT 1).
-    const r = await tx.query<FileReadRow>(
-      `WITH e AS MATERIALIZED (
-         SELECT workspace_id, version_id, path, blob_hash, node_type,
-                symlink_target, size_bytes
-         FROM fs_entries
-         WHERE workspace_id = $1 AND path = $2::ltree
-       ),
-       picked AS (
-         SELECT e.path, e.blob_hash, e.node_type, e.symlink_target, e.size_bytes
-         FROM e
-         JOIN version_ancestors a
-           ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
-         WHERE a.descendant_id = ${versionIdSql(3)}
-         ORDER BY a.depth ASC
-         LIMIT 1
-       )
-       SELECT picked.path::text AS path,
-              picked.blob_hash,
-              picked.node_type,
-              picked.symlink_target,
-              picked.size_bytes,
-              b.content AS blob_content,
-              b.binary_data AS blob_binary_data
-       FROM picked
-       LEFT JOIN fs_blobs b
-         ON b.workspace_id = $1 AND b.hash = picked.blob_hash`,
-      [this.workspaceId, lt, versionId]
-    );
-    return r.rows[0] ?? null;
+    const { first, hops } = await fetchSymlinkChain(tx, {
+      workspaceId: this.workspaceId,
+      versionId,
+      path: internal,
+      rootDir: this.rootDir,
+      maxHops: this.maxSymlinkDepth,
+      excludes: this.excludes,
+      mounts: this.mounts,
+      content: true,
+    });
+    return first === null ? null : { ...first, hops };
   }
 
   async readFileRange(
@@ -1143,13 +1162,17 @@ export class PgFileSystem extends FsFusedWritesBase {
     tx: SqlClient,
     internal: string,
     userPath: string,
-    maxDepth: number = this.maxSymlinkDepth
+    maxDepth: number = this.maxSymlinkDepth,
+    prefetched?: ChainedReadRow | null
   ): Promise<Uint8Array> {
     if (this.isHiddenFromReads(internal)) {
       throw new FsError("ENOENT", "no such file or directory", userPath);
     }
 
-    const row = await this.fetchReadRow(tx, internal);
+    const row =
+      prefetched === undefined
+        ? await this.fetchReadRow(tx, internal)
+        : prefetched;
     const step = checkReadRow(row, userPath, undefined);
     if ("file" in step) {
       return rowBytes(step.file);
@@ -1157,12 +1180,9 @@ export class PgFileSystem extends FsFusedWritesBase {
     if (maxDepth <= 0) {
       throw symlinkLoopError(userPath);
     }
-    return this.internalReadFileBuffer(
-      tx,
-      this.resolveLinkTargetPath(internal, step.follow),
-      userPath,
-      maxDepth - 1
-    );
+    const target = this.resolveLinkTargetPath(internal, step.follow);
+    const hop = this.prefetchedHop(row, target, userPath);
+    return this.internalReadFileBuffer(tx, target, userPath, maxDepth - 1, hop);
   }
 
   async writeFile(
@@ -1330,30 +1350,60 @@ export class PgFileSystem extends FsFusedWritesBase {
     });
   }
 
+  /**
+   * The links from `path` are read in one statement (`fetchSymlinkChain`);
+   * a hop it did not reach is looked up on its own (`resolveEntry`).
+   */
   private async internalRealpath(
     tx: SqlClient,
     path: string,
     maxDepth: number = this.maxSymlinkDepth
   ): Promise<string> {
-    const node = await this.resolveEntry(tx, path);
-    if (!node) {
-      throw new FsError("ENOENT", "no such file or directory, realpath", path);
+    let hops: ChainHops = new Map();
+    /** `resolveEntry`, from the statement's rows where it got there. */
+    const visible = async (at: string): Promise<EntryRow | null> => {
+      if (this.isHiddenFromReads(at)) {
+        return null;
+      }
+      const lt = pathToLtree(at, this.workspaceId);
+      if (!hops.has(lt)) {
+        return this.resolveEntry(tx, at);
+      }
+      const row = hops.get(lt) ?? null;
+      return row === null || row.node_type === TOMBSTONE ? null : row;
+    };
+    if (!this.isHiddenFromReads(path)) {
+      ({ hops } = await fetchSymlinkChain(tx, {
+        workspaceId: this.workspaceId,
+        versionId: await this.versionIdParam(tx),
+        path,
+        rootDir: this.rootDir,
+        maxHops: maxDepth,
+        excludes: this.excludes,
+        mounts: this.mounts,
+        content: false,
+      }));
     }
-    if (node.node_type === "symlink" && node.symlink_target) {
-      if (maxDepth <= 0) {
+    let at = path;
+    let depth = maxDepth;
+    for (;;) {
+      const node = await visible(at);
+      if (!node) {
+        throw new FsError("ENOENT", "no such file or directory, realpath", at);
+      }
+      if (node.node_type !== "symlink" || !node.symlink_target) {
+        return ltreeToPath(node.path);
+      }
+      if (depth <= 0) {
         throw new FsError(
           "ELOOP",
           "too many levels of symbolic links, realpath",
-          path
+          at
         );
       }
-      return this.internalRealpath(
-        tx,
-        this.resolveLinkTargetPath(path, node.symlink_target),
-        maxDepth - 1
-      );
+      at = this.resolveLinkTargetPath(at, node.symlink_target);
+      depth--;
     }
-    return ltreeToPath(node.path);
   }
 
   // -- Public API: Directory operations ---------------------------------------

@@ -1,4 +1,5 @@
 import { pathToLtree, normalizePath } from "../../path-encoding.js";
+import { FsError, SqlError } from "../../types.js";
 import type { VersionDiffEntry, VersionDiffOptions } from "../../types.js";
 import { diffContentMode } from "../internals/entry-shapes.js";
 import { op } from "./context.js";
@@ -30,22 +31,54 @@ export const diff = op(
     ctx.guardRead(scopeUser);
     const internalScope = ctx.toInternalPath(scopeUser);
 
-    return ctx.withReadOnlyWorkspace(async (tx) => {
-      // The label lookup first: on a new handle it resolves (and caches) this
-      // handle's version in the same statement.
-      const theirId = await ctx.requireVersionIdByLabel(tx, other);
-      const ourId = await ctx.getCurrentVersionId(tx);
-      const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
-      const { entries } = await fetchDiff(
-        ctx,
-        tx,
-        ourId,
-        theirId,
-        scopeLtree,
-        null,
-        diffContentMode(opts)
+    const missing = () =>
+      new Error(
+        `Version '${other}' does not exist in workspace '${ctx.workspaceId}'.`
       );
-      return entries;
+    return ctx.withReadOnlyWorkspace(async (tx) => {
+      const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
+      // One statement: `other` is looked up in it, and on a new handle the
+      // handle's version is resolved ahead of it (settings pipeline).
+      const ours = await ctx.versionIdParam(tx);
+      const root = await ctx.versionRootIdParam(tx);
+      let result;
+      try {
+        result = await fetchDiff(
+          ctx,
+          tx,
+          { handle: ours },
+          { label: other, root },
+          scopeLtree,
+          null,
+          diffContentMode(opts)
+        );
+      } catch (error) {
+        if (
+          ours === null &&
+          !(error instanceof FsError) &&
+          !(error instanceof SqlError)
+        ) {
+          // A new handle whose own version is missing: look `other` up
+          // first, as before, so the error is the one it always was.
+          const theirId = await ctx.requireVersionIdByLabel(tx, other);
+          const ourId = await ctx.getCurrentVersionId(tx);
+          result = await fetchDiff(
+            ctx,
+            tx,
+            ourId,
+            theirId,
+            scopeLtree,
+            null,
+            diffContentMode(opts)
+          );
+        } else {
+          throw error;
+        }
+      }
+      if (!result.theirsFound) {
+        throw missing();
+      }
+      return result.entries;
     });
   }
 );

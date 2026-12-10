@@ -10,7 +10,20 @@ import {
 } from "../internals/entry-shapes.js";
 import type { DiffContentMode } from "../internals/entry-shapes.js";
 import type { DiffRow } from "../internals/rows.js";
+import { versionIdSql, versionRootIdSql } from "../internals/version-sql.js";
+import type { VersionIdParam } from "../internals/version-sql.js";
 import { op } from "./context.js";
+
+/**
+ * A side of `fetchDiff`: a version id, the handle's own version as a
+ * `VersionIdParam` (`{ handle }`, named through `versionIdSql`), or a live
+ * label under the handle's version root (`{ label, root }`), looked up in
+ * the statement itself.
+ */
+export type DiffSide =
+  | number
+  | { handle: VersionIdParam }
+  | { label: string; root: VersionIdParam };
 
 const NULL_O_CONTENT_COLS = `
   NULL::text  AS o_content,
@@ -43,14 +56,51 @@ export const fetchDiff = op(
   async (
     ctx,
     tx: SqlClient,
-    ourId: number,
-    theirId: number,
+    ours: DiffSide,
+    theirs: DiffSide,
     scopeLtree: string,
     page: { cursor: string | null; limit: number } | null,
     contentMode: DiffContentMode = NO_DIFF_CONTENT
-  ): Promise<{ entries: VersionDiffEntry[]; lastLtree: string | null }> => {
+  ): Promise<{
+    entries: VersionDiffEntry[];
+    lastLtree: string | null;
+    /** False when `theirs` is a label no live version has (no entries then). */
+    theirsFound: boolean;
+  }> => {
     const includeContent = needsBlobContent(contentMode);
-    const params: SqlParam[] = [ctx.workspaceId, ourId, theirId, scopeLtree];
+    const sideParam = (side: DiffSide): SqlParam =>
+      typeof side === "number"
+        ? side
+        : "handle" in side
+          ? side.handle
+          : side.label;
+    const params: SqlParam[] = [
+      ctx.workspaceId,
+      sideParam(ours),
+      sideParam(theirs),
+      scopeLtree,
+    ];
+    /** The id expression of the side in `$n`. */
+    const sideSql = (side: DiffSide, n: number): string =>
+      typeof side === "number"
+        ? `$${n}`
+        : "handle" in side
+          ? versionIdSql(n)
+          : "(SELECT id FROM their_v)";
+    // A label is looked up once, ahead of the diff; the statement returns
+    // one row flagged `their_missing` when no live version has it.
+    const byLabel = typeof theirs === "object" && "label" in theirs;
+    let theirV = "";
+    if (typeof theirs === "object" && "label" in theirs) {
+      params.push(theirs.root);
+      theirV = `their_v AS MATERIALIZED (
+        SELECT (SELECT id FROM fs_versions
+                WHERE workspace_id = $1
+                  AND version_root_id = ${versionRootIdSql(params.length)}
+                  AND label = $3::text AND deleted_at IS NULL
+                LIMIT 1) AS id
+      ),`;
+    }
     let cursorClause = "";
     let limitClause = "";
     if (page) {
@@ -77,8 +127,9 @@ export const fetchDiff = op(
       ? blobLookup("tb", "theirs.blob_hash")
       : "";
 
-    const sql = `
-      WITH ours_raw AS (
+    const ctes = `
+      WITH ${theirV}
+      ours_raw AS (
         SELECT DISTINCT ON (e.path)
           e.path,
           e.node_type,
@@ -91,7 +142,7 @@ export const fetchDiff = op(
         JOIN version_ancestors a
           ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
         WHERE e.workspace_id = $1
-          AND a.descendant_id = $2
+          AND a.descendant_id = ${sideSql(ours, 2)}
           AND e.path <@ $4::ltree
           AND ${exc.sql}
           AND ${mnt.sql}
@@ -111,13 +162,14 @@ export const fetchDiff = op(
         JOIN version_ancestors a
           ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
         WHERE e.workspace_id = $1
-          AND a.descendant_id = $3
+          AND a.descendant_id = ${sideSql(theirs, 3)}
           AND e.path <@ $4::ltree
           AND ${exc.sql}
           AND ${mnt.sql}
         ORDER BY e.path, a.depth ASC
       ),
-      theirs AS (SELECT * FROM theirs_raw WHERE node_type != 'tombstone')
+      theirs AS (SELECT * FROM theirs_raw WHERE node_type != 'tombstone')`;
+    const select = `
       SELECT
         path::text AS path,
         ours.node_type AS o_type,
@@ -150,10 +202,28 @@ export const fetchDiff = op(
       ORDER BY path
       ${limitClause}
     `;
+    // By label: one row at least, the diff's rows (none when the label
+    // has no version) joined to the lookup.
+    const sql = byLabel
+      ? `${ctes}
+      SELECT d.*, t.id IS NULL AS their_missing
+      FROM their_v t
+      LEFT JOIN LATERAL (${select}) d ON t.id IS NOT NULL
+      ORDER BY d.path`
+      : `${ctes}${select}`;
 
-    const result = await tx.query<DiffRow>(sql, params);
+    const result = await tx.query<DiffRow & { their_missing?: boolean }>(
+      sql,
+      params
+    );
+    if (result.rows[0]?.their_missing === true) {
+      return { entries: [], lastLtree: null, theirsFound: false };
+    }
+    const rows = byLabel
+      ? result.rows.filter((row) => row.path !== null)
+      : result.rows;
     const entries: VersionDiffEntry[] = [];
-    for (const row of result.rows) {
+    for (const row of rows) {
       const before = mapDiffSide(
         row.o_type,
         row.o_hash,
@@ -186,7 +256,7 @@ export const fetchDiff = op(
       }
       entries.push(entry);
     }
-    const lastLtree = result.rows.length > 0 ? result.rows.at(-1)!.path : null;
-    return { entries, lastLtree };
+    const lastLtree = rows.length > 0 ? rows.at(-1)!.path : null;
+    return { entries, lastLtree, theirsFound: true };
   }
 );
