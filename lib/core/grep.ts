@@ -302,22 +302,23 @@ export async function grepQuery(
     /**
      * The in-scope paths with an entry pointing at a matching blob, sorted
      * (the CTE keeps the order, so a LIMIT on the output ends early). Read
-     * one of two ways, picked at run time as `grep_mode` is: a lookup per
-     * matching blob (idx_fs_entries_blob_hash), or, when the scope has fewer
-     * than a quarter as many entries as there are matching blobs (counted
-     * up to that), its entries with a hashed membership test on probe.
-     * Neither is a join a low estimate can turn into rescans: the lookups
-     * are fenced by OFFSET 0, and the scan reads probe once. The scan's
-     * LIMIT never cuts (the branch runs only below it) but caps its
-     * estimate, which otherwise prices the per-path lookups that follow
-     * high enough to start JIT.
+     * one of two ways, picked at run time as `grep_mode` is: when the scope
+     * has fewer entries than a quarter of the matching blobs (`inv_scope`
+     * reads up to that many), from those entries with a hashed membership
+     * test on probe; otherwise with a lookup per matching blob
+     * (idx_fs_entries_blob_hash). Neither is a join a low estimate can turn
+     * into rescans: the lookups are fenced by OFFSET 0, and probe is hashed
+     * once.
      */
     const invPathsCtes = (): string[] => [
-      `inv_by_scope AS MATERIALIZED (
-       SELECT count(*) < (SELECT count(*) FROM probe) / 4 AS v
-       FROM (SELECT 1 FROM fs_entries e
-             WHERE e.workspace_id = $1 AND e.path <@ ANY (${scopes})
-             LIMIT (SELECT count(*) FROM probe) / 4) s
+      `inv_scope AS MATERIALIZED (
+       SELECT e.path, e.blob_hash
+       FROM fs_entries e
+       WHERE e.workspace_id = $1
+         AND e.path <@ ANY (${scopes})
+         AND ${exc.sql}
+         AND ${mnt.sql}
+       LIMIT (SELECT n FROM probe_size) / 4
      )`,
       `inv_paths AS MATERIALIZED (
        (SELECT DISTINCT e.path
@@ -332,22 +333,14 @@ export async function grepQuery(
             AND ${mnt.sql}
           OFFSET 0
         ) e
-        WHERE NOT (SELECT v FROM inv_by_scope)
+        WHERE (SELECT count(*) FROM inv_scope) >= (SELECT n FROM probe_size) / 4
         ORDER BY e.path)
        UNION ALL
-       (SELECT DISTINCT e.path
-        FROM (
-          SELECT e.path, e.blob_hash
-          FROM fs_entries e
-          WHERE e.workspace_id = $1
-            AND e.path <@ ANY (${scopes})
-            AND ${exc.sql}
-            AND ${mnt.sql}
-          LIMIT ${limit} / 4
-        ) e
-        WHERE (SELECT v FROM inv_by_scope)
-          AND (e.blob_hash IN (SELECT hash FROM probe)) IS TRUE
-        ORDER BY e.path)
+       (SELECT DISTINCT s.path
+        FROM inv_scope s
+        WHERE (SELECT count(*) FROM inv_scope) < (SELECT n FROM probe_size) / 4
+          AND (s.blob_hash IN (SELECT hash FROM probe)) IS TRUE
+        ORDER BY s.path)
        ORDER BY path
      )`,
     ];
@@ -355,7 +348,8 @@ export async function grepQuery(
       probe === "function"
         ? `probe AS MATERIALIZED (
        SELECT h AS hash FROM ${pred.probeCall(`${limit} + 1`)} AS h
-     )`
+     ),
+     probe_size AS MATERIALIZED (SELECT count(*) AS n FROM probe)`
         : `matching_blobs AS MATERIALIZED (
        -- Planned without the LIMIT below: under a LIMIT the planner
        -- expects a seq scan to find the rows early and skips the index.
@@ -365,7 +359,8 @@ export async function grepQuery(
      ),
      probe AS MATERIALIZED (
        SELECT hash FROM matching_blobs LIMIT ${limit} + 1
-     )`,
+     ),
+     probe_size AS MATERIALIZED (SELECT count(*) AS n FROM probe)`,
       `grep_mode AS MATERIALIZED (
        SELECT CASE
          WHEN EXISTS (
@@ -380,7 +375,7 @@ export async function grepQuery(
               AND NOT row_security_active('fs_blobs')`
                   : ""
               }
-         THEN (SELECT count(*) FROM probe) <= ${limit}
+         THEN (SELECT n FROM probe_size) <= ${limit}
          ELSE false
        END AS inverted
      )`,
