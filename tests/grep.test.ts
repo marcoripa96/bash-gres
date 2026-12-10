@@ -423,6 +423,39 @@ describe.each(TEST_ADAPTERS)("grep [%s]", (_name, factory) => {
       ]);
     });
 
+    it("finds the matches of a small scope among many more matching blobs", async () => {
+      // More than four matching blobs per entry in /narrow: the index
+      // branch reads /narrow's entries instead of a lookup per blob.
+      await fs.writeFiles([
+        ...Array.from({ length: 40 }, (_, i) => ({
+          path: `/wide/w${i}.txt`,
+          content: `shared needle ${i}\n`,
+        })),
+        { path: "/narrow/a.txt", content: "shared needle a\n" },
+        { path: "/narrow/b.txt", content: "no match here\n" },
+        { path: "/narrow/skip/c.txt", content: "shared needle c\n" },
+      ]);
+      // A newer version moves one match out: only the handle's version counts.
+      await fs.writeFile("/narrow/a.txt", "changed\n");
+      await fs.writeFile("/narrow/d.txt", "shared needle d\n");
+      const scope = { path: "/narrow" };
+      expect(await fs.grepFiles("shared needle", scope)).toEqual([
+        "/narrow/d.txt",
+        "/narrow/skip/c.txt",
+      ]);
+      expect(
+        (await fs.grep("shared needle", scope)).map((h) => h.path)
+      ).toEqual(["/narrow/d.txt", "/narrow/skip/c.txt"]);
+      const excluded = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        exclude: ["skip"],
+      });
+      expect(await excluded.grepFiles("shared needle", scope)).toEqual([
+        "/narrow/d.txt",
+      ]);
+    });
+
     it("does not take the end of a final newline for an empty line, in whole-file tests", async () => {
       await fs.writeFile("/e/no-empty.txt", "a\n");
       await fs.writeFile("/e/empty.txt", "a\n\nb\n");

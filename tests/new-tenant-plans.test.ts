@@ -37,6 +37,13 @@ const TABLES = [
 ];
 /** Buffers per file a read may touch (good plans: about 10). */
 const PER_FILE = 40;
+/**
+ * Join-filtered rows per file: a visible-tree scan filters each entry
+ * against the version's ancestors, so a few per file and version are
+ * normal. A collapsed plan removes about as many per file as there are
+ * files.
+ */
+const FILTERED_PER_FILE = 8;
 
 const DIRS = ["docs", "src/app", "src/lib", "notes", "data"];
 const pathOf = (i: number) =>
@@ -59,6 +66,13 @@ async function seed(client: SqlClient, ws: string): Promise<void> {
     Array.from({ length: FILES }, (_, i) => ({
       path: pathOf(i),
       content: body(i),
+    }))
+  );
+  // A small directory: grep reads its entries, not a lookup per matching blob.
+  await fs.writeFiles(
+    Array.from({ length: 10 }, (_, k) => ({
+      path: `/tiny/t${k}.md`,
+      content: body(k),
     }))
   );
   await fs.fork("fork");
@@ -183,6 +197,12 @@ describe("plans for a workspace the statistics do not know", () => {
     ["grepCount", FILES, () => fs.grepCount("TODO revisit", { path: "/" })],
     ["grepFiles", FILES, () => fs.grepFiles("TODO revisit", { path: "/" })],
     [
+      "grepFiles (small directory)",
+      // The probe reads every matching blob of the workspace.
+      FILES,
+      () => fs.grepFiles("TODO revisit", { path: "/tiny" }),
+    ],
+    [
       "grepFiles -L",
       FILES,
       () => fs.grepFiles("TODO revisit", { path: "/", withMatch: false }),
@@ -237,7 +257,9 @@ describe("plans for a workspace the statistics do not know", () => {
     await run();
     for (const e of log) {
       expect(e.buffers, e.sql).toBeLessThan(PER_FILE * scale + 200);
-      expect(e.joinFiltered, e.sql).toBeLessThan(scale + 200);
+      expect(e.joinFiltered, e.sql).toBeLessThan(
+        FILTERED_PER_FILE * scale + 200
+      );
     }
   }
 
