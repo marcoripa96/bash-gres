@@ -514,7 +514,7 @@ export async function grepQuery(
          ${scanMatches(`NOT ${inverted}`)}`;
     return `${withCtes([scopeSizeCte(), `matches AS MATERIALIZED (${matches})`])}SELECT v.path::text AS path,
               ${cap()} > 0 AND (v.blob_hash IN (SELECT hash FROM matches)) IS TRUE AS v
-       FROM (SELECT * FROM (${files}) f OFFSET 0) v
+       FROM (SELECT * FROM (${files}) f ORDER BY f.path OFFSET 0) v
        WHERE ${textFile("v.blob_hash")}
        ORDER BY v.path`;
   }
