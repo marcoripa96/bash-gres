@@ -34,9 +34,9 @@ function counting(inner: SqlClient, counter: { n: number }): SqlClient {
       counter.n += 2;
       return inner.transaction((tx) => fn(counting(tx, counter)));
     },
-    queryWithSettings: (settings, text, params) => {
+    queryWithSettings: (settings, text, params, plan) => {
       counter.n++;
-      return queryWithSettings(inner, settings, text, params);
+      return queryWithSettings(inner, settings, text, params, plan);
     },
   };
 }

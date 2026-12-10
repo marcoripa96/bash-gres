@@ -52,10 +52,10 @@ function counting(inner: SqlClient, inTx = false): SqlClient {
     ...(inTx
       ? {}
       : {
-          queryWithSettings: (s, t, p) => {
+          queryWithSettings: (s, t, p, plan) => {
             c.n++;
             trace("qs", t);
-            return queryWithSettings(inner, s, t, p);
+            return queryWithSettings(inner, s, t, p, plan);
           },
         }),
   };

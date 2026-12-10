@@ -73,14 +73,9 @@ import {
   visibleEntriesSql,
 } from "./search.js";
 import type { ChunkSearchOpts } from "./search.js";
-import {
-  BLOB_GUARD_SETTING,
-  PROBE_FUNCTION_CHECK_SETTING,
-  WRITE_SETTING,
-} from "./tx-settings.js";
 import type {
   SqlClient,
-  TxSettings,
+  TxPlan,
   FsStat,
   DirentEntry,
   DirentStatEntry,
@@ -119,7 +114,7 @@ const GREP_PROBE_SIGNATURE = `${GREP_PROBE_FUNCTION}(text,text,integer)`;
  * Per database client (the `db` a handle was built on, shared by every
  * handle and transaction facade on it): whether the trigram probe function
  * exists. Absent until known. Outside a transaction, a grep that does not
- * know asks in its own settings statement (PROBE_FUNCTION_CHECK_SETTING)
+ * know asks in its own settings statement (`TxPlan.probe`)
  * and runs inline meanwhile; in a transaction facade, it looks it up in a
  * statement first. Row-level security is not cached: the statement tests
  * it at run time (`row_security_active`), so roles may differ per
@@ -399,10 +394,10 @@ export class PgFileSystem extends FsFusedWritesBase {
       // the insert empty: the full path then finds it. The settings take
       // the blob guard shared, as the full path's transaction does, so a
       // concurrent dropWorkspace waits for it.
-      const client = this.readClientWith([
-        [BLOB_GUARD_SETTING, this.workspaceId],
-        [WRITE_SETTING, "on"],
-      ]);
+      const client = this.readClientWith([], {
+        blobGuard: "shared",
+        write: true,
+      });
       const r = await client.query<{
         root_id: number | string | null;
         version_id: number | string | null;
@@ -1269,8 +1264,7 @@ export class PgFileSystem extends FsFusedWritesBase {
       // shared, as a write transaction's first statement does (so
       // dropWorkspace waits for it). In a facade, its transaction.
       const client =
-        this.txClient ??
-        this.readClientWith([[BLOB_GUARD_SETTING, this.workspaceId]]);
+        this.txClient ?? this.readClientWith([], { blobGuard: "shared" });
       try {
         await client.query(
           `INSERT INTO fs_chunk_embeddings (workspace_id, content_hash, embedding)
@@ -2307,7 +2301,7 @@ export class PgFileSystem extends FsFusedWritesBase {
         }
       }
       // Its own settings statement reports whether the function exists
-      // (`probe_fn`, PROBE_FUNCTION_CHECK_SETTING) when not known yet.
+      // (`probe_fn`, `TxPlan.probe`) when not known yet.
       const client: SqlClient =
         probeFunction === undefined
           ? {
@@ -2359,18 +2353,17 @@ export class PgFileSystem extends FsFusedWritesBase {
         throw error;
       }
     };
-    const probeCheck: TxSettings =
+    const probeCheck: TxPlan | undefined =
       cacheKey && grepProbeFunctionCache.get(cacheKey) === undefined
-        ? [[PROBE_FUNCTION_CHECK_SETTING, GREP_PROBE_SIGNATURE]]
-        : [];
+        ? { probe: GREP_PROBE_SIGNATURE }
+        : undefined;
     // Lines: one serial statement in path order, which a LIMIT ends early.
     // Counts and file lists read every file in scope: in a transaction of
     // their own, so the planner may spread the matching over workers.
     return this.withParallelRead(
       run,
-      mode.kind === "lines"
-        ? probeCheck
-        : [...GREP_PARALLEL_SETTINGS, ...probeCheck]
+      mode.kind === "lines" ? [] : GREP_PARALLEL_SETTINGS,
+      probeCheck
     );
   }
 

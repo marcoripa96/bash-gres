@@ -19,6 +19,7 @@ import type {
   SetupOptions,
   DropWorkspaceOptions,
   DropWorkspaceResult,
+  TxPlan,
   TxSettings,
 } from "../../core/types.js";
 import { SqlError } from "../../core/types.js";
@@ -230,15 +231,16 @@ function isPostgresJs(raw: unknown): raw is PostgresJsLike {
  * and the first `.then()` would otherwise decide the wire order).
  * With prepared statements (Bun's default) BEGIN and COMMIT go as tagged
  * queries, which Bun pipelines with the statements between them (settings,
- * the version-row lock when VERSION_LOCK_SETTING asks for it, query): one
- * round trip. `unsafe("BEGIN")` is a simple-protocol message, which Bun
- * does not pipeline. A write (the version-row lock is among the settings)
- * resolves after its COMMIT, so a read on another connection sees it and a
- * failed COMMIT is reported; its reply comes in the same round trip.
+ * the version statement when the plan has one, query): one round trip.
+ * `unsafe("BEGIN")` is a simple-protocol message, which Bun does not
+ * pipeline. A write (`awaitsCommit(plan)`) resolves after its COMMIT, so a
+ * read on another connection sees it and a failed COMMIT is reported; its
+ * reply comes in the same round trip.
  */
 async function bunQueryWithSettings(
   bunSql: BunSqlLike,
   settings: TxSettings,
+  plan: TxPlan | undefined,
   text: string,
   values: unknown[]
 ): Promise<{ value: unknown; settingsRow: Record<string, unknown> | null }> {
@@ -246,10 +248,10 @@ async function bunQueryWithSettings(
   const run = (q: BunQuery): Promise<unknown> => Promise.resolve(q.execute());
   const head =
     bunSql.options?.prepare === false
-      ? [run(r.unsafe(`BEGIN; ${settingsLiteralSql(settings)}`))]
+      ? [run(r.unsafe(`BEGIN; ${settingsLiteralSql(settings, plan)}`))]
       : [
           run(r`BEGIN`),
-          ...settingsStatements(settings).map((s) =>
+          ...settingsStatements(settings, plan).map((s) =>
             run(r.unsafe(s.text, s.params))
           ),
         ];
@@ -267,7 +269,7 @@ async function bunQueryWithSettings(
       throw one.reason;
     }
   }
-  if (awaitsCommit(settings)) {
+  if (awaitsCommit(plan)) {
     await commit;
   }
   const [lastHead, value] = (
@@ -313,7 +315,8 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
     async queryWithSettings<T = Record<string, unknown>>(
       settings: TxSettings,
       text: string,
-      params: SqlParam[] = []
+      params: SqlParam[] = [],
+      plan?: TxPlan
     ): Promise<QueryResult<T>> {
       try {
         const values = params.map(toDriverValue);
@@ -321,6 +324,7 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
           const { value, settingsRow } = await bunQueryWithSettings(
             raw as BunSqlLike,
             settings,
+            plan,
             text,
             values
           );
@@ -333,6 +337,7 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
           const { result, settingsRow } = await postgresJsQueryWithSettings(
             postgresJs,
             settings,
+            plan,
             text,
             values as SqlParam[],
             postgresJs.options?.prepare !== false && values.length <= 32
@@ -346,7 +351,7 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
         // Any other driver: one Drizzle transaction, both statements started
         // before either is awaited (pipelined where the driver does that).
         const [lastHead, result] = await db.transaction(async (tx) => {
-          const head = settingsStatements(settings).map((s) =>
+          const head = settingsStatements(settings, plan).map((s) =>
             Promise.resolve(tx.execute(buildQuery(s.text, s.params)))
           );
           const query = Promise.resolve(tx.execute(buildQuery(text, params)));

@@ -1,4 +1,10 @@
-import type { QueryResult, SqlClient, SqlParam, TxSettings } from "./types.js";
+import type {
+  QueryResult,
+  SqlClient,
+  SqlParam,
+  TxPlan,
+  TxSettings,
+} from "./types.js";
 
 /**
  * Runs one piece of driver I/O. See `PgFileSystemOptions.runIo`.
@@ -18,9 +24,10 @@ export function runIoSqlClient(client: SqlClient, runIo: RunIo): SqlClient {
     wrapped.queryWithSettings = <T = Record<string, unknown>>(
       settings: TxSettings,
       text: string,
-      params?: SqlParam[]
+      params?: SqlParam[],
+      plan?: TxPlan
     ): Promise<QueryResult<T>> =>
-      runIo(() => withSettings<T>(settings, text, params));
+      runIo(() => withSettings<T>(settings, text, params, plan));
   }
   return wrapped;
 }
@@ -63,8 +70,10 @@ export function sandboxHintSqlClient(client: SqlClient): SqlClient {
     wrapped.queryWithSettings = <T = Record<string, unknown>>(
       settings: TxSettings,
       text: string,
-      params?: SqlParam[]
-    ): Promise<QueryResult<T>> => hint(withSettings<T>(settings, text, params));
+      params?: SqlParam[],
+      plan?: TxPlan
+    ): Promise<QueryResult<T>> =>
+      hint(withSettings<T>(settings, text, params, plan));
   }
   return wrapped;
 }

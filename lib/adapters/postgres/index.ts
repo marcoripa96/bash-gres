@@ -17,6 +17,7 @@ import type {
   PgFileSystemOptions,
   DropWorkspaceOptions,
   DropWorkspaceResult,
+  TxPlan,
   TxSettings,
 } from "../../core/types.js";
 import { SqlError } from "../../core/types.js";
@@ -171,12 +172,14 @@ export function createPostgresClient<
           async queryWithSettings<T = Record<string, unknown>>(
             settings: TxSettings,
             text: string,
-            params: SqlParam[] = []
+            params: SqlParam[] = [],
+            plan?: TxPlan
           ): Promise<QueryResult<T>> {
             try {
               const { result, settingsRow } = await postgresJsQueryWithSettings(
                 sql as unknown as PostgresJsLike,
                 settings,
+                plan,
                 text,
                 params,
                 queryOptions(params).prepare
@@ -288,6 +291,7 @@ export interface PostgresJsLike {
 export async function postgresJsQueryWithSettings(
   sql: PostgresJsLike,
   settings: TxSettings,
+  plan: TxPlan | undefined,
   text: string,
   params: SqlParam[],
   prepare: boolean
@@ -295,7 +299,7 @@ export async function postgresJsQueryWithSettings(
   result: Record<string, unknown>[] & { count: number };
   settingsRow: Record<string, unknown> | null;
 }> {
-  const head = settingsStatements(settings);
+  const head = settingsStatements(settings, plan);
   if (typeof sql.batch === "function") {
     const rs = await sql.batch([
       ...head.map((s) => sql.unsafe(s.text, s.params, { prepare })),
@@ -312,7 +316,7 @@ export async function postgresJsQueryWithSettings(
         r.unsafe("BEGIN").execute(),
         ...head.map((s) => r.unsafe(s.text, s.params, { prepare }).execute()),
       ]
-    : [r.unsafe(`BEGIN; ${settingsLiteralSql(settings)}`).execute()];
+    : [r.unsafe(`BEGIN; ${settingsLiteralSql(settings, plan)}`).execute()];
   const query = r.unsafe(text, arraysAsLiterals(params), { prepare }).execute();
   // COMMIT also ends a failed transaction (as a rollback). The connection is
   // released before this resolves: postgres.js 3.x `sql.end()` never returns

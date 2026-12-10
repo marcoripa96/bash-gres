@@ -9,7 +9,12 @@ import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { setup } from "../lib/core/setup.js";
 import { settingsStatements } from "../lib/core/tx-settings.js";
-import type { SqlClient, SqlParam, TxSettings } from "../lib/core/types.js";
+import type {
+  SqlClient,
+  SqlParam,
+  TxPlan,
+  TxSettings,
+} from "../lib/core/types.js";
 
 const DB = process.env["EXPLAIN_DB"] ?? "bashgres_explain_cold";
 const FILES = Number(process.env["BENCH_FILES"] ?? 2000);
@@ -102,6 +107,7 @@ if (STATS === "analyzed") {
 
 interface Captured {
   settings: TxSettings | null;
+  plan?: TxPlan;
   text: string;
   params: SqlParam[];
 }
@@ -112,9 +118,9 @@ const capturing: SqlClient = {
     return raw.query(text, params);
   },
   transaction: (fn) => raw.transaction(fn),
-  queryWithSettings: (settings, text, params = []) => {
-    captured.push({ settings, text, params });
-    return raw.queryWithSettings!(settings, text, params);
+  queryWithSettings: (settings, text, params, plan) => {
+    captured.push({ settings, text, params: params ?? [], plan });
+    return raw.queryWithSettings!(settings, text, params, plan);
   },
 };
 
@@ -241,7 +247,9 @@ async function explain(c: Captured): Promise<{ ms: number; plan: string }> {
       // The statements sent ahead of it (settings, and the version statement
       // that sets a new handle's version id), so it plans as it runs.
       await tx.unsafe(`SELECT set_config('app.workspace_id', 'ws', true)`);
-      for (const s of c.settings ? settingsStatements(c.settings) : []) {
+      for (const s of c.settings
+        ? settingsStatements(c.settings, c.plan)
+        : []) {
         await tx.unsafe(s.text, s.params);
       }
       await tx.unsafe(`SET LOCAL plan_cache_mode = force_generic_plan`);

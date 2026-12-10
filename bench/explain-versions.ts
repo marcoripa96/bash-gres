@@ -235,14 +235,18 @@ async function main(): Promise<void> {
   const catching: SqlClient = {
     query: (t, p) => raw.query(t, p),
     transaction: (fn) => raw.transaction(fn),
-    queryWithSettings: (settings, text, params) => {
+    queryWithSettings: (settings, text, params, plan) => {
       if (armed) {
         armed = false;
-        const v = settings.find(([n]) => n === "bash_gres.lock_version");
-        caught = { text, params: params ?? [], lock: v ? v[1] : null };
+        const v = plan?.version;
+        caught = {
+          text,
+          params: params ?? [],
+          lock: v?.kind === "lock" ? String(v.versionId) : null,
+        };
         return Promise.reject(CAUGHT);
       }
-      return raw.queryWithSettings!(settings, text, params);
+      return raw.queryWithSettings!(settings, text, params, plan);
     },
   };
   console.log(

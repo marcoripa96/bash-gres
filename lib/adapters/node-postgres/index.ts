@@ -15,6 +15,7 @@ import type {
   PgFileSystemOptions,
   DropWorkspaceOptions,
   DropWorkspaceResult,
+  TxPlan,
   TxSettings,
 } from "../../core/types.js";
 import { SqlError } from "../../core/types.js";
@@ -167,12 +168,14 @@ export function createNodePgClient(pool: NodePgPool): SqlClient {
           async queryWithSettings<T = Record<string, unknown>>(
             settings: TxSettings,
             text: string,
-            params: SqlParam[] = []
+            params: SqlParam[] = [],
+            plan?: TxPlan
           ): Promise<QueryResult<T>> {
             try {
               const result = await nodePgQueryWithSettings(
                 pool,
                 settings,
+                plan,
                 text,
                 params
               );
@@ -198,22 +201,23 @@ interface PgResult {
 /**
  * [settings][query] as one transaction on a pooled client.
  * Pipelining client (pg >= 8.23, `pipeline: true`): BEGIN, settings (and
- * the version statement: VERSION_LOCK_SETTING, VERSION_RESOLVE_*), query
- * and COMMIT leave in one write; the version statement's row comes back as
- * `settingsRow`. Otherwise: `BEGIN; settings[; version]` as one simple-protocol
- * message, the query, then COMMIT behind the result. A write (the
- * version-row lock is among the settings) resolves after its COMMIT, so a
- * read on another connection sees it and a failed COMMIT is reported; with
- * the pipeline its reply comes in the same round trip.
+ * the version statement, `TxPlan.version`), query and COMMIT leave in one
+ * write; the version statement's row comes back as `settingsRow`.
+ * Otherwise: `BEGIN; settings[; version]` as one simple-protocol message,
+ * the query, then COMMIT behind the result. A write (`awaitsCommit(plan)`)
+ * resolves after its COMMIT, so a read on another connection sees it and a
+ * failed COMMIT is reported; with the pipeline its reply comes in the same
+ * round trip.
  */
 /** Settings of a one-statement write (`awaitsCommit`). */
-function isWrite(settings: TxSettings): boolean {
-  return awaitsCommit(settings);
+function isWrite(plan: TxPlan | undefined): boolean {
+  return awaitsCommit(plan);
 }
 
 export async function nodePgQueryWithSettings(
   pool: NodePgPool,
   settings: TxSettings,
+  plan: TxPlan | undefined,
   text: string,
   params: SqlParam[]
 ): Promise<PgResult & { settingsRow: Record<string, unknown> | null }> {
@@ -223,7 +227,9 @@ export async function nodePgQueryWithSettings(
   if (c.pipeline === true) {
     const head = [
       c.query("BEGIN"),
-      ...settingsStatements(settings).map((s) => c.query(s.text, s.params)),
+      ...settingsStatements(settings, plan).map((s) =>
+        c.query(s.text, s.params)
+      ),
     ];
     const query = c.query(text, params as unknown[]);
     const commit = c.query("COMMIT");
@@ -234,7 +240,7 @@ export async function nodePgQueryWithSettings(
         throw one.reason;
       }
     }
-    if (isWrite(settings)) {
+    if (isWrite(plan)) {
       await commit;
     }
     const [lastHead, result] = (
@@ -247,7 +253,7 @@ export async function nodePgQueryWithSettings(
   try {
     // A multi-statement message: one result per statement.
     const started: unknown = await c.query(
-      `BEGIN; ${settingsLiteralSql(settings)}`
+      `BEGIN; ${settingsLiteralSql(settings, plan)}`
     );
     const last: unknown = Array.isArray(started) ? started.at(-1) : started;
     settingsRow = firstRow((last as PgResult | undefined)?.rows);
@@ -258,7 +264,7 @@ export async function nodePgQueryWithSettings(
   }
   const commit = c.query("COMMIT");
   void commit.then(release, drop);
-  if (isWrite(settings)) {
+  if (isWrite(plan)) {
     await commit;
   }
   return { ...result, settingsRow };

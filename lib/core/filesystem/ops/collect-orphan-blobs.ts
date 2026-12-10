@@ -55,7 +55,7 @@ function orphanSql(minAgeParam: string): string {
  *   1. candidates, without any lock: up to `batchSize` unreferenced,
  *      old-enough hashes, keyset by hash;
  *   2. a transaction whose settings statement takes the guard exclusive with
- *      `pg_try_advisory_xact_lock` (BLOB_GUARD_TRY_SETTING, no shared hold),
+ *      `pg_try_advisory_xact_lock` (`TxPlan.blobGuard: "try"`, no shared hold),
  *      which succeeds only while no write transaction in the workspace is
  *      open. It never queues, so writers never wait behind a collector that
  *      is waiting; on failure it backs off and retries until `lockTimeoutMs`;

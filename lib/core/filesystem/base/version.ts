@@ -1,16 +1,15 @@
 import { pathToLtree } from "../../path-encoding.js";
 import {
-  BLOB_GUARD_SETTING,
-  QUOTA_LOCK_SETTING,
   VERSION_ID_SETTING,
-  VERSION_LOCK_SETTING,
-  VERSION_RESOLVE_ID_SETTING,
-  VERSION_RESOLVE_LABEL_SETTING,
-  VERSION_RESOLVE_LOCK_SETTING,
-  VERSION_RESOLVE_ROOT_SETTING,
   VERSION_ROOT_ID_SETTING,
 } from "../../tx-settings.js";
-import type { SqlClient, SqlParam, TxSettings } from "../../types.js";
+import type {
+  SqlClient,
+  SqlParam,
+  TxPlan,
+  TxSettings,
+  TxVersionStatement,
+} from "../../types.js";
 import { FsError } from "../../types.js";
 import type { BumpedRow } from "../internals/bump-version.js";
 import { DEFAULT_VERSION, TOMBSTONE } from "../internals/constants.js";
@@ -212,7 +211,7 @@ export class FsVersionBase extends FsStateBase {
    * client whose statements resolve it themselves: `versionIdParam` and
    * `versionRootIdParam` give it null, and every statement it sends after
    * one of them was called carries the version statement
-   * (VERSION_RESOLVE_*) between its settings and itself, which sets the
+   * (`TxPlan.version`) between its settings and itself, which sets the
    * ids for `versionIdSql` / `versionRootIdSql` and returns them, so the
    * handle caches them from the same round trip.
    *
@@ -225,49 +224,43 @@ export class FsVersionBase extends FsStateBase {
    * version is missing changes nothing: every write gates its inserts on
    * the version row's bump.
    */
-  protected override resolvingClient(extra: TxSettings): SqlClient {
+  protected override resolvingClient(
+    extra: TxSettings,
+    plan?: TxPlan
+  ): SqlClient {
     if (this.cachedVersionId !== null && this.cachedVersionRootId !== null) {
-      return super.resolvingClient(extra);
+      return super.resolvingClient(extra, plan);
     }
-    return this.coldClient(extra, false, { version: false, root: false });
+    return this.coldClient(extra, plan, false, { version: false, root: false });
   }
 
   /**
    * `resolvingClient` for a one-statement write (`FsFusedWritesBase`) on a
    * handle that has not resolved its version: the version statement also
-   * locks the version row (VERSION_RESOLVE_LOCK_SETTING), after the blob
-   * guard and, with `quota`, the quota lock, as `lockedWriteClient` does by
-   * id. The statement names its version through `versionIdSql`.
+   * locks the version row (`lock`), after the blob guard and, with `quota`,
+   * the quota lock, as `lockedWriteClient` does by id. The statement names
+   * its version through `versionIdSql`.
    */
   protected resolvingWriteClient(quota: boolean): SqlClient {
-    return this.coldClient(
-      [
-        [BLOB_GUARD_SETTING, this.workspaceId],
-        ...(quota ? ([[QUOTA_LOCK_SETTING, this.workspaceId]] as const) : []),
-      ],
-      true,
-      { version: true, root: false }
-    );
+    return this.coldClient([], { blobGuard: "shared", quota }, true, {
+      version: true,
+      root: false,
+    });
   }
 
   private coldClient(
     extra: TxSettings,
+    plan: TxPlan | undefined,
     lock: boolean,
     use: VersionUse
   ): SqlClient {
-    const resolve: TxSettings = [
-      ...extra,
-      [
-        VERSION_RESOLVE_ROOT_SETTING,
-        pathToLtree(this.versionRootPath, this.workspaceId),
-      ],
+    const root = pathToLtree(this.versionRootPath, this.workspaceId);
+    const version: TxVersionStatement =
       this.requestedVersionId === null
-        ? [VERSION_RESOLVE_LABEL_SETTING, this.versionLabel]
-        : [VERSION_RESOLVE_ID_SETTING, String(this.requestedVersionId)],
-      ...(lock ? ([[VERSION_RESOLVE_LOCK_SETTING, "on"]] as const) : []),
-    ];
-    const resolving = this.readClientWith(resolve);
-    const plain = this.readClientWith(extra);
+        ? { kind: "label", root, label: this.versionLabel, lock }
+        : { kind: "id", root, versionId: this.requestedVersionId, lock };
+    const resolving = this.readClientWith(extra, { ...plan, version });
+    const plain = this.readClientWith(extra, plan);
     const client: SqlClient = {
       query: async <T>(text: string, params: SqlParam[] = []) => {
         if (!use.version && !use.root) {
@@ -288,13 +281,12 @@ export class FsVersionBase extends FsStateBase {
           [VERSION_ROOT_ID_SETTING, String(rootId ?? "")],
           [VERSION_ID_SETTING, String(versionId ?? "")],
         ];
-        const rerun = this.readClientWith([
-          ...extra,
-          ...ids,
-          ...(lock && versionId !== null
-            ? ([[VERSION_LOCK_SETTING, String(versionId)]] as const)
-            : []),
-        ]);
+        const rerun = this.readClientWith(
+          [...extra, ...ids],
+          lock && versionId !== null
+            ? { ...plan, version: { kind: "lock", versionId } }
+            : plan
+        );
         return rerun.query<T>(text, params);
       },
       transaction: plain.transaction.bind(plain),

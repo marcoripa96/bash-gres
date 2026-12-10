@@ -1,10 +1,6 @@
 import { chunkMarkdown } from "../../chunking.js";
 import { ltreeToPath, parentPath, pathToLtree } from "../../path-encoding.js";
-import {
-  BLOB_GUARD_HELD_SETTING,
-  BLOB_GUARD_TRY_SETTING,
-  WRITE_SETTING,
-} from "../../tx-settings.js";
+import { blobGuardTrySql } from "../../tx-settings.js";
 import type {
   CpOptions,
   MkdirOptions,
@@ -12,7 +8,6 @@ import type {
   SqlParam,
 } from "../../types.js";
 import { FsError, FsQuotaError, SqlError } from "../../types.js";
-import { BLOB_GUARD_LOCK_KEY } from "../internals/blob-guard.js";
 import {
   VERSION_LOCKED_CTE,
   versionExistsColumn,
@@ -173,14 +168,14 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    * a handle with `maxWorkspaceBytes`, the quota lock), so the op's
    * snapshot comes after every write to it that committed and none commits
    * until it ends (`lockedWriteClient`, `resolvingWriteClient`). Without:
-   * marked a write (WRITE_SETTING), so the adapter resolves it after its
+   * marked a write (`TxPlan.write`), so the adapter resolves it after its
    * COMMIT. In a facade: the open transaction, with the quota lock taken
    * once and the version row lock ahead of each statement.
    *
    * `tryBlobGuard` (not with `lock`): the blob guard is tried exclusive
-   * ahead of the statements (BLOB_GUARD_TRY_SETTING; in a facade, a
+   * ahead of the statements (`TxPlan.blobGuard: "try"`; in a facade, a
    * statement of its own), and BLOB_GUARD_HELD_SETTING says whether it was
-   * taken, for a statement that deletes blobs (`blobGuardHeldSql`).
+   * taken, for a statement that deletes blobs (the hard `deleteVersion`).
    */
   protected async versionOpClient(
     opts: VersionOpOptions = {}
@@ -188,10 +183,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     const tx = this.txClient;
     if (tx) {
       if (opts.tryBlobGuard) {
-        await tx.query(
-          `SELECT set_config('${BLOB_GUARD_HELD_SETTING}', pg_try_advisory_xact_lock(hashtext($1), ${BLOB_GUARD_LOCK_KEY})::text, true)`,
-          [this.workspaceId]
-        );
+        await tx.query(`SELECT ${blobGuardTrySql("$1")}`, [this.workspaceId]);
       }
       if (!opts.lock) {
         return tx;
@@ -202,12 +194,10 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       return this.lockedWriteClient(await this.getCurrentVersionId(tx));
     }
     if (!opts.lock) {
-      return this.resolvingClient([
-        [WRITE_SETTING, "on"],
-        ...(opts.tryBlobGuard
-          ? ([[BLOB_GUARD_TRY_SETTING, this.workspaceId]] as const)
-          : []),
-      ]);
+      return this.resolvingClient(
+        [],
+        opts.tryBlobGuard ? { write: true, blobGuard: "try" } : { write: true }
+      );
     }
     const quota = opts.quota === true && this.maxWorkspaceBytes !== undefined;
     return this.cachedVersionId === null

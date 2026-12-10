@@ -14,16 +14,12 @@ import { normalizePath } from "../../path-encoding.js";
 import { readonlySqlClient } from "../../readonly.js";
 import { runIoSqlClient, sandboxHintSqlClient } from "../../run-io.js";
 import { traceMethods, traceSqlClient } from "../../trace.js";
-import {
-  BLOB_GUARD_SETTING,
-  QUOTA_LOCK_SETTING,
-  VERSION_LOCK_SETTING,
-  queryWithSettings,
-} from "../../tx-settings.js";
+import { queryWithSettings } from "../../tx-settings.js";
 import type {
   PgFileSystemOptions,
   SqlClient,
   SqlParam,
+  TxPlan,
   TxSettings,
 } from "../../types.js";
 import { FsError, SqlError } from "../../types.js";
@@ -250,12 +246,13 @@ export class FsStateBase {
    * `withReadOnlyWorkspace` with more transaction-local settings (planner
    * knobs) on every statement `fn` sends. The settings go in a statement
    * of their own, so the read is free to run in parallel workers, which
-   * inherit them. In a transaction facade, `fn` runs in the open
-   * transaction as is.
+   * inherit them. `plan` goes with them (`readClientWith`). In a
+   * transaction facade, `fn` runs in the open transaction as is.
    */
   protected async withParallelRead<T>(
     fn: (tx: SqlClient) => Promise<T>,
-    settings: readonly (readonly [string, string])[]
+    settings: TxSettings,
+    plan?: TxPlan
   ): Promise<T> {
     try {
       if (this.txClient) {
@@ -263,7 +260,7 @@ export class FsStateBase {
       }
       // Each statement carries the extra settings with the workspace ones:
       // one round trip, and the statement is free to run in parallel.
-      return await fn(this.resolvingClient(settings));
+      return await fn(this.resolvingClient(settings, plan));
     } catch (error) {
       if (error instanceof SqlError && error.code === "25006") {
         throw readOnlyError(error);
@@ -336,11 +333,11 @@ export class FsStateBase {
    * locked FOR NO KEY UPDATE before their snapshot and every write to the
    * version bumps that row. Outside a transaction facade, a `statementClient`
    * whose settings statement also takes the blob guard shared
-   * (BLOB_GUARD_SETTING) and is followed by the row lock
-   * (VERSION_LOCK_SETTING), all sent with the statement. In a facade (whose
+   * (`TxPlan.blobGuard`) and is followed by the row lock
+   * (`TxPlan.version`), all sent with the statement. In a facade (whose
    * first statement took the blob guard), the lock as a statement of its own
    * in the open transaction, then the statement. Writable handles only.
-   * `quota` also takes the workspace byte quota lock (QUOTA_LOCK_SETTING)
+   * `quota` also takes the workspace byte quota lock (`TxPlan.quota`)
    * ahead of the row lock, as `lockWorkspaceQuota` does; not in a facade.
    */
   protected lockedWriteClient(versionId: number, quota = false): SqlClient {
@@ -367,11 +364,11 @@ export class FsStateBase {
     if (cached?.versionId === versionId && cached.quota === quota) {
       return cached.client;
     }
-    const client = this.readClientWith([
-      [BLOB_GUARD_SETTING, this.workspaceId],
-      ...(quota ? ([[QUOTA_LOCK_SETTING, this.workspaceId]] as const) : []),
-      [VERSION_LOCK_SETTING, String(versionId)],
-    ]);
+    const client = this.readClientWith([], {
+      blobGuard: "shared",
+      quota,
+      version: { kind: "lock", versionId },
+    });
     this.cachedLockedWriteClient = { versionId, quota, client };
     return client;
   }
@@ -395,19 +392,19 @@ export class FsStateBase {
    * inside its statements while the handle has not cached it (see
    * `FsVersionBase`). The base class has nothing to resolve.
    */
-  protected resolvingClient(extra: TxSettings): SqlClient {
-    return extra.length === 0
+  protected resolvingClient(extra: TxSettings, plan?: TxPlan): SqlClient {
+    return extra.length === 0 && plan === undefined
       ? this.statementClient()
-      : this.readClientWith(extra);
+      : this.readClientWith(extra, plan);
   }
 
   /**
    * A client whose every statement is a transaction of its own: a settings
-   * statement (workspace, timeout, `extra`), then the statement, sent
-   * together (`queryWithSettings`). A read-only handle adds
-   * `transaction_read_only`, which is what `readonlySqlClient` sets.
+   * statement (workspace, timeout, `extra`, and what `plan` asks for), then
+   * the statement, sent together (`queryWithSettings`). A read-only handle
+   * adds `transaction_read_only`, which is what `readonlySqlClient` sets.
    */
-  protected readClientWith(extra: TxSettings): SqlClient {
+  protected readClientWith(extra: TxSettings, plan?: TxPlan): SqlClient {
     const guarded = this.client;
     const wire = this.wireClient;
     const settings: TxSettings = [
@@ -420,7 +417,7 @@ export class FsStateBase {
     ];
     return {
       query: (text, params = []) =>
-        queryWithSettings(wire, settings, text, params),
+        queryWithSettings(wire, settings, text, params, plan),
       transaction: guarded.transaction.bind(guarded),
     };
   }

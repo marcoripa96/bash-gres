@@ -130,9 +130,9 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
             counter.n += 2;
             return client.transaction(fn);
           },
-          queryWithSettings: (s, t, p) => {
+          queryWithSettings: (s, t, p, plan) => {
             counter.n++;
-            return queryWithSettings(client, s, t, p);
+            return queryWithSettings(client, s, t, p, plan);
           },
         },
         workspaceId: WS,

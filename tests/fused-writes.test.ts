@@ -35,9 +35,9 @@ function counting(
       counter.transactions++;
       return inner.transaction((tx) => fn(counting(tx, counter)));
     },
-    queryWithSettings: (settings, text, params) => {
+    queryWithSettings: (settings, text, params, plan) => {
       counter.statements++;
-      return queryWithSettings(inner, settings, text, params);
+      return queryWithSettings(inner, settings, text, params, plan);
     },
   };
 }

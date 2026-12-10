@@ -34,9 +34,9 @@ function counting(inner: SqlClient, counter: Counter): SqlClient {
       counter.transactions++;
       return inner.transaction((tx) => fn(counting(tx, counter)));
     },
-    queryWithSettings: (settings, text, params) => {
+    queryWithSettings: (settings, text, params, plan) => {
       counter.statements++;
-      return queryWithSettings(inner, settings, text, params);
+      return queryWithSettings(inner, settings, text, params, plan);
     },
   };
 }
@@ -671,8 +671,14 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
       const hooking: SqlClient = {
         query: (text, params) => client.query(text, params),
         transaction: (fn) => client.transaction(fn),
-        queryWithSettings: async (settings, text, params) => {
-          const r = await queryWithSettings(client, settings, text, params);
+        queryWithSettings: async (settings, text, params, plan) => {
+          const r = await queryWithSettings(
+            client,
+            settings,
+            text,
+            params,
+            plan
+          );
           if (!changed && text.includes("ours_v")) {
             changed = true;
             await other.writeFile("/x.md", "ours 2\n");

@@ -15,11 +15,11 @@ export interface QueryResult<T> {
   rowCount: number | null;
   /**
    * `queryWithSettings` only: the first row (null: none) of the last
-   * statement the settings put ahead of the query
-   * (`settingsStatements(settings).at(-1)`). The core reads a new handle's
-   * version ids from it (see VERSION_RESOLVE_ROOT_SETTING), so an adapter
-   * that implements `queryWithSettings` must set it, and a wrapper must
-   * return it unchanged.
+   * statement sent ahead of the query
+   * (`settingsStatements(settings, plan).at(-1)`). The core reads a new
+   * handle's version ids from it (`TxPlan.version`), so an adapter that
+   * implements `queryWithSettings` must set it, and a wrapper must return
+   * it unchanged.
    */
   settingsRow?: Record<string, unknown> | null;
 }
@@ -33,24 +33,102 @@ export interface SqlClient {
   transaction<T>(fn: (client: SqlClient) => Promise<T>): Promise<T>;
 
   /**
-   * Optional. Runs `text` alone in a transaction of its own, after setting
-   * `settings` transaction-locally. Must give what
-   * `transaction(async (tx) => { await tx.query(settings); return tx.query(text, params); })`
-   * gives; an adapter implements it to send the exchange in fewer round
-   * trips. Absent, the core runs that transaction. The statements to send
-   * ahead of `text` are `settingsStatements(settings)` (or
-   * `settingsLiteralSql`), and the result carries the first row of the last
-   * one as `settingsRow`.
+   * Optional. Runs `text` alone in a transaction of its own, after the
+   * statements that set `settings` transaction-locally and carry out
+   * `plan` (locks, the version statement). Must give what the core's
+   * fallback gives (`queryWithSettings` in `tx-settings.ts`: in
+   * `transaction()`, each of `settingsStatements(settings, plan)`, then
+   * `text`); an adapter implements it to send the exchange in fewer round
+   * trips. Absent, the core runs that transaction. The statements may also
+   * be sent as `settingsLiteralSql(settings, plan)`. The result carries the
+   * first row of the last one as `settingsRow`. When `awaitsCommit(plan)`,
+   * it resolves after COMMIT. An implementation or a wrapper must pass
+   * `plan` on: without it no version row is locked and a new handle's
+   * version is not resolved.
    */
   queryWithSettings?<T = Record<string, unknown>>(
     settings: TxSettings,
     text: string,
-    params?: SqlParam[]
+    params?: SqlParam[],
+    plan?: TxPlan
   ): Promise<QueryResult<T>>;
 }
 
 /** Transaction-local settings: `[name, value]` for `set_config(name, value, true)`. */
 export type TxSettings = readonly (readonly [name: string, value: string])[];
+
+/**
+ * What the statements sent ahead of a `queryWithSettings` query do besides
+ * setting `settings` (`settingsStatements`). Every lock is on the workspace
+ * the settings name in `app.workspace_id` and lasts until the transaction
+ * ends. Lock order, that of the transactional writes: blob guard, quota
+ * lock (both in the settings statement), version row (the version
+ * statement after it).
+ */
+export interface TxPlan {
+  /**
+   * The workspace's blob guard, taken in the settings statement.
+   * `"shared"`: in its FROM (`pg_advisory_xact_lock_shared`), so it is held
+   * before the query takes its snapshot, which a `_ws` CTE inside the query
+   * cannot do (the snapshot comes first). One-statement writes that copy a
+   * blob hash from an entry they read (cp, mv) need that. `"try"`: tried
+   * exclusive (`pg_try_advisory_xact_lock`, never waits), the outcome
+   * ('true' / 'false') put in BLOB_GUARD_HELD_SETTING. A query that deletes
+   * blobs reads it: when 'true', no other write transaction in the
+   * workspace is open and none can start before it ends, so its snapshot
+   * sees every entry that could reference a blob.
+   */
+  blobGuard?: "shared" | "try";
+  /**
+   * Take the workspace byte quota lock exclusive (the lock
+   * `lockWorkspaceQuota` takes), after the blob guard, before the version
+   * row.
+   */
+  quota?: boolean;
+  /**
+   * A function signature (`fs_grep_probe(...)`) whose existence every
+   * statement sent ahead of the query reports, as the column `probe_fn`
+   * (`to_regprocedure(...) IS NOT NULL`): it comes back in `settingsRow`
+   * with the query's own round trip.
+   */
+  probe?: string;
+  /**
+   * The version statement: a statement of its own after the settings
+   * statement (RLS reads `app.workspace_id`) and before the query.
+   */
+  version?: TxVersionStatement;
+  /**
+   * A write that locks no version row (`fork`, `freeze`, `renameVersion`,
+   * ...): the adapter resolves it after its COMMIT, as it does a plan that
+   * locks a version row (`awaitsCommit`), so a read on another connection
+   * sees what it wrote.
+   */
+  write?: boolean;
+}
+
+/**
+ * `TxPlan.version`.
+ *
+ * `lock`: lock the `fs_versions` row of `versionId` FOR NO KEY UPDATE. The
+ * query's snapshot then comes after every write to the version that
+ * committed before the lock was granted, and no other write to it commits
+ * until the transaction ends: the one-statement mutations
+ * (`FsFusedWritesBase`) never decide from a stale row.
+ *
+ * `label` / `id`, for a handle that has not resolved its version: look the
+ * version root up by path (`root`, ltree text) and the version under it by
+ * live label or by id; set VERSION_ID_SETTING and VERSION_ROOT_ID_SETTING
+ * transaction-locally (empty when not found) and return `root_id`,
+ * `version_id` and `label` (NULL where nothing was found) as the
+ * statement's one row, the result's `settingsRow`. The query names its
+ * version through `versionIdSql`. With `lock`, the version row is also
+ * locked FOR NO KEY UPDATE, as `kind: "lock"` does for a known id: a
+ * one-statement write on such a handle.
+ */
+export type TxVersionStatement =
+  | { kind: "lock"; versionId: number }
+  | { kind: "label"; root: string; label: string; lock: boolean }
+  | { kind: "id"; root: string; versionId: number; lock: boolean };
 
 export class SqlError extends Error {
   readonly code: string;

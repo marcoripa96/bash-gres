@@ -9,13 +9,16 @@ import {
 
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import {
-  VERSION_RESOLVE_ID_SETTING,
-  VERSION_RESOLVE_LABEL_SETTING,
-  VERSION_RESOLVE_ROOT_SETTING,
   queryWithSettings,
   settingsLiteralSql,
+  settingsStatements,
 } from "../lib/core/tx-settings.js";
-import type { SqlClient, SqlParam, TxSettings } from "../lib/core/types.js";
+import type {
+  SqlClient,
+  SqlParam,
+  TxPlan,
+  TxSettings,
+} from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 
@@ -26,9 +29,9 @@ function recording(inner: SqlClient, texts: string[]): SqlClient {
   return {
     query: (text: string, params?: SqlParam[]) => inner.query(text, params),
     transaction: (fn) => inner.transaction(fn),
-    queryWithSettings: (settings, text, params) => {
+    queryWithSettings: (settings, text, params, plan) => {
       texts.push(text);
-      return queryWithSettings(inner, settings, text, params);
+      return queryWithSettings(inner, settings, text, params, plan);
     },
   };
 }
@@ -88,12 +91,13 @@ describe.each(TEST_ADAPTERS)("version statement [%s]", (_name, factory) => {
     const dropping: SqlClient = {
       query: (text, params) => client.query(text, params),
       transaction: (fn) => client.transaction(fn),
-      queryWithSettings: async (settings, text, params) => {
+      queryWithSettings: async (settings, text, params, plan) => {
         const { rows, rowCount } = await queryWithSettings(
           client,
           settings,
           text,
-          params
+          params,
+          plan
         );
         return { rows, rowCount };
       },
@@ -103,29 +107,37 @@ describe.each(TEST_ADAPTERS)("version statement [%s]", (_name, factory) => {
   });
 });
 
-describe("version statement settings", () => {
-  const base: TxSettings = [
-    ["app.workspace_id", "w"],
-    [VERSION_RESOLVE_ROOT_SETTING, "w_w"],
-  ];
+describe("version statement plan", () => {
+  const settings: TxSettings = [["app.workspace_id", "w"]];
+  const byId = (versionId: number): TxPlan => ({
+    version: { kind: "id", root: "w_w", versionId, lock: false },
+  });
 
-  it("takes a label or a digits-only id, not both", () => {
-    expect(
-      settingsLiteralSql([...base, [VERSION_RESOLVE_ID_SETTING, "12"]])
-    ).toContain("id = 12");
-    expect(() =>
-      settingsLiteralSql([...base, [VERSION_RESOLVE_ID_SETTING, "1; DROP"]])
-    ).toThrow(/invalid version statement/u);
-    expect(() =>
-      settingsLiteralSql([
-        ...base,
-        [VERSION_RESOLVE_ID_SETTING, "12"],
-        [VERSION_RESOLVE_LABEL_SETTING, "main"],
-      ])
-    ).toThrow(/invalid version statement/u);
+  it("takes an integer id, and a label only as hex", () => {
+    expect(settingsLiteralSql(settings, byId(12))).toContain("id = 12");
+    for (const bad of [1.5, Number.NaN, 0, -1]) {
+      expect(() => settingsLiteralSql(settings, byId(bad))).toThrow(
+        /invalid version id/u
+      );
+      expect(() =>
+        settingsLiteralSql(settings, {
+          version: { kind: "lock", versionId: bad },
+        })
+      ).toThrow(/invalid version id/u);
+    }
     // The label travels hex-encoded, never as text in the statement.
     expect(
-      settingsLiteralSql([...base, [VERSION_RESOLVE_LABEL_SETTING, "x'--"]])
+      settingsLiteralSql(settings, {
+        version: { kind: "label", root: "w_w", label: "x'--", lock: false },
+      })
     ).not.toContain("x'--");
+  });
+
+  it("needs the workspace among the settings", () => {
+    expect(() =>
+      settingsStatements([["statement_timeout", "1000"]], {
+        blobGuard: "shared",
+      })
+    ).toThrow(/app\.workspace_id/u);
   });
 });

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 
 import type {
+  TxPlan,
   TxSettings,
   QueryResult,
   SqlClient,
@@ -161,7 +162,8 @@ export function traceSqlClient(
           async queryWithSettings<T = Record<string, unknown>>(
             settings: TxSettings,
             text: string,
-            params: SqlParam[] = []
+            params: SqlParam[] = [],
+            plan?: TxPlan
           ): Promise<QueryResult<T>> {
             const frame = currentOp.getStore() ?? null;
             const op = frame ? { id: frame.id, name: frame.name } : null;
@@ -172,7 +174,8 @@ export function traceSqlClient(
               const r = await inner.queryWithSettings!<T>(
                 settings,
                 text,
-                params
+                params,
+                plan
               );
               rows = r.rows.length;
               return r;

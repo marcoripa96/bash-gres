@@ -22,8 +22,8 @@ function countTransactions(inner: SqlClient): {
     client: {
       query: (text, params) => inner.query(text, params),
       // A read with its settings: one exchange, not a transaction of ours.
-      queryWithSettings: (settings, text, params) =>
-        queryWithSettings(inner, settings, text, params),
+      queryWithSettings: (settings, text, params, plan) =>
+        queryWithSettings(inner, settings, text, params, plan),
       transaction: async (fn) => {
         transactions++;
         return inner.transaction(fn);

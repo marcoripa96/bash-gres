@@ -53,9 +53,9 @@ function counting(inner: SqlClient, counter: { n: number }): SqlClient {
       counter.n += 2;
       return inner.transaction((tx) => fn(counting(tx, counter)));
     },
-    queryWithSettings: (settings, text, params) => {
+    queryWithSettings: (settings, text, params, plan) => {
       counter.n++;
-      return queryWithSettings(inner, settings, text, params);
+      return queryWithSettings(inner, settings, text, params, plan);
     },
   };
 }
@@ -650,9 +650,9 @@ describe("grep under row-level security", () => {
         return fresh.query(t, p);
       },
       transaction: (fn) => fresh.transaction(fn),
-      queryWithSettings: (s, t, p) => {
+      queryWithSettings: (s, t, p, plan) => {
         texts.push(t);
-        return fresh.queryWithSettings!(s, t, p);
+        return fresh.queryWithSettings!(s, t, p, plan);
       },
     };
     // One client for every handle: the cache is per client.

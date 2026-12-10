@@ -2,8 +2,7 @@ import { describe, it, expect } from "bun:test";
 
 import { nodePgQueryWithSettings } from "../lib/adapters/node-postgres/index.js";
 import type { NodePgPool } from "../lib/adapters/node-postgres/index.js";
-import { VERSION_LOCK_SETTING } from "../lib/core/tx-settings.js";
-import type { TxSettings } from "../lib/core/types.js";
+import type { TxPlan, TxSettings } from "../lib/core/types.js";
 
 /**
  * A pool whose COMMIT takes 30 ms to answer: records when the call under
@@ -38,24 +37,21 @@ function slowCommitPool(pipeline: boolean): {
   };
 }
 
-const READ: TxSettings = [["app.workspace_id", "w"]];
-const WRITE: TxSettings = [
-  ["app.workspace_id", "w"],
-  [VERSION_LOCK_SETTING, "7"],
-];
+const SETTINGS: TxSettings = [["app.workspace_id", "w"]];
+const WRITE: TxPlan = { version: { kind: "lock", versionId: 7 } };
 
 describe("node-postgres queryWithSettings and COMMIT", () => {
   for (const pipeline of [true, false]) {
     it(`a write resolves after its COMMIT (pipeline: ${pipeline})`, async () => {
       const { pool, log } = slowCommitPool(pipeline);
-      await nodePgQueryWithSettings(pool, WRITE, "SELECT 1", []);
+      await nodePgQueryWithSettings(pool, SETTINGS, WRITE, "SELECT 1", []);
       log.push("resolved");
       expect(log).toEqual(["commit", "resolved"]);
     });
 
     it(`a read does not wait for its COMMIT (pipeline: ${pipeline})`, async () => {
       const { pool, log } = slowCommitPool(pipeline);
-      await nodePgQueryWithSettings(pool, READ, "SELECT 1", []);
+      await nodePgQueryWithSettings(pool, SETTINGS, undefined, "SELECT 1", []);
       log.push("resolved");
       await new Promise((resolve) => {
         setTimeout(resolve, 50);

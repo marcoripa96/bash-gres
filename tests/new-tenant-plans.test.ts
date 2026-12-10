@@ -18,8 +18,12 @@ import { PgFileSystem } from "../lib/core/filesystem.js";
 import { GREP_TRGM_INDEX } from "../lib/core/grep.js";
 import { setup } from "../lib/core/setup.js";
 import { locksVersionRow } from "../lib/core/tx-settings.js";
-import type { TxSettings } from "../lib/core/tx-settings.js";
-import type { QueryResult, SqlParam } from "../lib/core/types.js";
+import type {
+  QueryResult,
+  SqlParam,
+  TxPlan,
+  TxSettings,
+} from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { createTestClient, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
@@ -169,19 +173,21 @@ function explaining(inner: SqlClient, log: Explained[]): SqlClient {
           async queryWithSettings<T>(
             settings: TxSettings,
             text: string,
-            params?: SqlParam[]
+            params?: SqlParam[],
+            plan?: TxPlan
           ): Promise<QueryResult<T>> {
-            if (explained(text) && !locksVersionRow(settings)) {
+            if (explained(text) && !locksVersionRow(plan)) {
               record(
                 await c.queryWithSettings!(
                   settings,
                   `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`,
-                  params
+                  params,
+                  plan
                 ),
                 text
               );
             }
-            return c.queryWithSettings!<T>(settings, text, params);
+            return c.queryWithSettings!<T>(settings, text, params, plan);
           },
         }
       : {}),

@@ -174,12 +174,12 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
         return client.query(text, params);
       },
       transaction: (fn) => client.transaction(fn),
-      queryWithSettings: (settings, text, params) => {
+      queryWithSettings: (settings, text, params, plan) => {
         if (text.includes("ANY($2::ltree[])")) {
           batchFailures++;
           return Promise.reject(new Error("statement timeout"));
         }
-        return queryWithSettings(client, settings, text, params);
+        return queryWithSettings(client, settings, text, params, plan);
       },
     };
     const flaky = new PgFileSystem({ db: failing, workspaceId: WS });
