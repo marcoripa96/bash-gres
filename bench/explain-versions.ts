@@ -309,7 +309,8 @@ async function main(): Promise<void> {
       plan
         .find((l) => l.includes("Execution Time"))
         ?.replace(/.*Execution Time: /u, "") ?? "?";
-    const cost = /cost=[\d.]+\.\.([\d.]+)/u.exec(plan[0] ?? "")?.[1] ?? "?";
+    const cost =
+      /cost=[\d.]+\.\.(?<total>[\d.]+)/u.exec(plan[0] ?? "")?.[1] ?? "?";
     const scans = plan
       .filter((l) => /Scan.* on fs_entries/u.test(l))
       .map((l) =>
@@ -325,7 +326,7 @@ async function main(): Promise<void> {
     }
     const loops = Math.max(
       0,
-      ...plan.map((l) => Number(/loops=(\d+)/u.exec(l)?.[1] ?? 0))
+      ...plan.map((l) => Number(/loops=(?<loops>\d+)/u.exec(l)?.[1] ?? 0))
     );
     console.log(
       `| ${name} | ${exec} | ${cost} | ${[...counts].map(([s, k]) => `${s}${k > 1 ? ` x${k}` : ""}`).join(", ")} | ${loops} |`

@@ -1,8 +1,8 @@
 import type { SqlClient, SqlParam, QueryResult } from "./types.js";
 
-const READ_START = /^[\s;(]*(WITH|SELECT)\b/i;
+const READ_START = /^[\s;(]*(?:WITH|SELECT)\b/i;
 const WRITE_CAPABLE =
-  /\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|COPY|CREATE|ALTER|DROP|GRANT|REVOKE|COMMENT|CALL|DO|LOCK|INTO|VACUUM|ANALYZE|REINDEX|CLUSTER|REFRESH|SECURITY|IMPORT|LISTEN|NOTIFY|PREPARE|EXECUTE|DEALLOCATE|SET|RESET|DISCARD|SHARE)\b|\b(nextval|setval|set_config|lo_\w+|pg_\w+|dblink\w*)\s*\(/i;
+  /\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|COPY|CREATE|ALTER|DROP|GRANT|REVOKE|COMMENT|CALL|DO|LOCK|INTO|VACUUM|ANALYZE|REINDEX|CLUSTER|REFRESH|SECURITY|IMPORT|LISTEN|NOTIFY|PREPARE|EXECUTE|DEALLOCATE|SET|RESET|DISCARD|SHARE)\b|\b(?:nextval|setval|set_config|lo_\w+|pg_\w+|dblink\w*)\s*\(/i;
 
 /**
  * True only for a statement that can't write when run on its own: it starts

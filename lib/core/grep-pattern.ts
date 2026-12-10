@@ -248,7 +248,7 @@ function convertBracket(
       // newline-excluding lookahead in front. Negated ones never do.
       const mayHoldNewline =
         !text.startsWith("[^") &&
-        (/\[:(space|cntrl):\]/u.test(text) ||
+        (/\[:(?:space|cntrl):\]/u.test(text) ||
           [...text].some((ch) => ch <= "\n"));
       return { text: mayHoldNewline ? `(?:(?!\\n)${text})` : text, end: i + 1 };
     }
@@ -326,7 +326,8 @@ function convertPosix(pattern: string, extended: boolean): string {
     const closeToken = extended ? "}" : "\\}";
     const close = pattern.indexOf(closeToken, open + 1);
     const body = close === -1 ? null : pattern.slice(open + 1, close);
-    const m = body === null ? null : /^(\d*)(,(\d*))?$/u.exec(body);
+    const m =
+      body === null ? null : /^(?<min>\d*)(?<comma>,(?<max>\d*))?$/u.exec(body);
     if (body === "" || (m && m[1] === "" && m[2] === undefined)) {
       throw new GrepPatternError("Invalid content of \\{\\}");
     }

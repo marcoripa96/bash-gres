@@ -63,7 +63,7 @@ function parseText(text: string): ParsedText {
   }
   const strings: StringChunk[] = [];
   const slots: number[] = [];
-  const placeholder = /\$(\d+)/gu;
+  const placeholder = /\$(?<n>\d+)/gu;
   let last = 0;
   for (let m = placeholder.exec(text); m !== null; m = placeholder.exec(text)) {
     strings.push(new StringChunk(text.slice(last, m.index)));

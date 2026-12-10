@@ -95,7 +95,7 @@ async function seed(options: PgFileSystemOptions): Promise<number> {
       const full = join(dir, name);
       if (statSync(full).isDirectory()) {
         walk(full);
-      } else if (/\.(ts|md|json)$/u.test(name)) {
+      } else if (/\.(?:ts|md|json)$/u.test(name)) {
         files.push(full);
       }
     }

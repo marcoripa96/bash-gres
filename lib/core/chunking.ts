@@ -65,8 +65,8 @@ function defaultEstimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
-const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*\s*$/u;
-const FENCE_RE = /^(```|~~~)/u;
+const HEADING_RE = /^(?<level>#{1,6})\s+(?<text>.+?)\s*#*\s*$/u;
+const FENCE_RE = /^(?<mark>```|~~~)/u;
 
 /** One contiguous run of source lines (0-based, inclusive). */
 interface Span {
@@ -111,7 +111,7 @@ function stripFrontmatterKeys(
       kept.push(line); // the --- fences
       continue;
     }
-    const key = /^([^\s:][^:]*)\s*:/u.exec(line);
+    const key = /^(?<key>[^\s:][^:]*)\s*:/u.exec(line);
     if (key) {
       skipping = keys.includes(key[1]!.trim());
     } else if (!/^[ \t]/u.test(line)) {
@@ -222,7 +222,7 @@ export function chunkMarkdown(
     }
     if (close !== -1) {
       for (let i = 1; i < close; i++) {
-        const m = /^title\s*:\s*(.+)$/u.exec(lines[i]!);
+        const m = /^title\s*:\s*(?<title>.+)$/u.exec(lines[i]!);
         if (m) {
           title = unquote(m[1]!);
           break;

@@ -29,7 +29,7 @@ export function encodeLabel(name: string): string {
 }
 
 export function decodeLabel(label: string): string {
-  return label.replaceAll(/_x([0-9A-Fa-f]{2,6})_/gu, (_match, hex) => {
+  return label.replaceAll(/_x(?<hex>[0-9A-Fa-f]{2,6})_/gu, (_match, hex) => {
     const code = Number.parseInt(hex, 16);
     if (code === 0) {
       return _match;

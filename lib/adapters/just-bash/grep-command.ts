@@ -171,7 +171,7 @@ const VALUE_OPTIONS: Record<string, (p: ParsedGrep, v: string) => boolean> = {
   ),
   // GNU strips trailing slashes from --exclude-dir.
   "exclude-dir": (p, v) => (
-    p.excludeDir.push(fnmatchRegex(v.replace(/(.)\/+$/u, "$1"))),
+    p.excludeDir.push(fnmatchRegex(v.replace(/(?<last>.)\/+$/u, "$1"))),
     true
   ),
 };
@@ -800,7 +800,7 @@ function skippedOperand(
   operand: string,
   isDir: boolean
 ): boolean {
-  const name = operand.replace(/(.)\/+$/u, "$1");
+  const name = operand.replace(/(?<last>.)\/+$/u, "$1");
   if (isDir) {
     return p.excludeDir.some((r) => suffixMatch(r, name));
   }
@@ -879,7 +879,7 @@ function fnmatchRegex(glob: string): RegExp {
       }
       let cls = "";
       for (let j = 0; j < body.length; j++) {
-        const m = /^\[:(\w+):\]/u.exec(body.slice(j));
+        const m = /^\[:(?<name>\w+):\]/u.exec(body.slice(j));
         if (m) {
           cls += POSIX_CLASSES[m[1]!] ?? "";
           j += m[0].length - 1;

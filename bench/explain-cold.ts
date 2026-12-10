@@ -210,7 +210,7 @@ const scanKinds = (plan: string) =>
     ...new Set(
       [
         ...plan.matchAll(
-          /(Seq Scan|Index Only Scan|Index Scan|Bitmap Heap Scan|CTE Scan) on (\w+)/gu
+          /(?<scan>Seq Scan|Index Only Scan|Index Scan|Bitmap Heap Scan|CTE Scan) on (?<table>\w+)/gu
         ),
       ].map((m) => `${m[1]} ${m[2]}`)
     ),
@@ -225,7 +225,7 @@ const shape = (plan: string) =>
     .split("\n")
     .filter(
       (l) =>
-        !/^(Planning|Execution)|^\s*(Rows Removed|Heap Fetches|Heap Blocks|Buffers|Batches|Memory|Sort Method|Worker)/u.test(
+        !/^(?:Planning|Execution)|^\s*(?:Rows Removed|Heap Fetches|Heap Blocks|Buffers|Batches|Memory|Sort Method|Worker)/u.test(
           l
         )
     )

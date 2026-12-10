@@ -70,7 +70,8 @@ function missingChunkTableClient(real: SqlClient): SqlClient {
 }
 
 /** One output line: path:start-end  [rank]  preview */
-const HIT_LINE = /^(\/[^:]+):(\d+)-(\d+) {2}\[\d+\.\d{4}\] {2}(.*)$/u;
+const HIT_LINE =
+  /^(?<path>\/[^:]+):(?<start>\d+)-(?<end>\d+) {2}\[\d+\.\d{4}\] {2}(?<preview>.*)$/u;
 
 describe.each(TEST_ADAPTERS)("semgrep command [%s]", (_name, factory) => {
   let client: SqlClient;
