@@ -5,9 +5,10 @@ import postgres from "postgres";
 
 import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { textMergeResolver } from "../lib/core/index.js";
 import { setup } from "../lib/core/setup.js";
 import { queryWithSettings } from "../lib/core/tx-settings.js";
-import type { SqlClient } from "../lib/core/types.js";
+import type { PgFileSystemOptions, SqlClient } from "../lib/core/types.js";
 
 const DB = process.env["RT_DB"] ?? "bashgres_round_trips";
 const base = "postgres://postgres:postgres@127.0.0.1:5435";
@@ -20,9 +21,13 @@ const raw = createPostgresClient(sql);
 await setup(raw, {
   enableRLS: true,
   enableFullTextSearch: true,
-  enableVectorSearch: false,
+  enableVectorSearch: true,
+  embeddingDimensions: 3,
   enableTrigramSearch: true,
 });
+/** A deterministic 3-d embedder: no network, so only database trips count. */
+const embed = async (texts: string[]): Promise<number[][]> =>
+  texts.map((t) => [(t.length % 7) + 1, t.includes("hello") ? 1 : 0.1, 0.5]);
 const c = { n: 0, tx: 0 };
 function counting(inner: SqlClient, inTx = false): SqlClient {
   return {
@@ -48,15 +53,25 @@ function counting(inner: SqlClient, inTx = false): SqlClient {
 const db = counting(raw);
 let k = 0;
 type Setup = (fs: PgFileSystem) => Promise<string | void>;
+/** Options of the measured handle (not of the one that prepares the workspace). */
+type HandleOptions = Partial<Omit<PgFileSystemOptions, "db">>;
 async function measure(
   name: string,
   setupFn: Setup,
   op: (fs: PgFileSystem) => Promise<unknown>,
-  retain = false
+  retain = false,
+  handle: HandleOptions = {}
 ) {
   const ws = `inv-${k++}`;
   const historyRetention = retain ? ("retain" as const) : ("discard" as const);
-  const prep = new PgFileSystem({ db: raw, workspaceId: ws, historyRetention });
+  const prep = new PgFileSystem({
+    db: raw,
+    workspaceId: ws,
+    historyRetention,
+    chunking: true,
+    embed,
+    embeddingDimensions: 3,
+  });
   await prep.init();
   await prep.writeFiles([
     { path: "/d/a.txt", content: "hello\nTODO x\n" },
@@ -73,9 +88,10 @@ async function measure(
       workspaceId: ws,
       version,
       historyRetention,
+      ...handle,
     });
     if (warm) {
-      await fs.writeFile("/warm.txt", "w");
+      await warmUp(fs);
     }
     c.n = 0;
     c.tx = 0;
@@ -94,6 +110,14 @@ async function measure(
   console.log(`| ${name} | ${out[0]} | ${out[1]} |`);
 }
 const none: Setup = async () => {};
+/** Resolves and caches the handle's ids: a write where it may, else a read. */
+async function warmUp(fs: PgFileSystem): Promise<void> {
+  try {
+    await fs.writeFile("/warm.txt", "w");
+  } catch {
+    await fs.exists("/");
+  }
+}
 console.log("| op | cold handle | warm handle |\n|---|---|---|");
 const only = process.env["RT_ONLY"]
   ? new RegExp(process.env["RT_ONLY"], "u")
@@ -102,10 +126,11 @@ const R = async (
   n: string,
   op: (fs: PgFileSystem) => Promise<unknown>,
   s: Setup = none,
-  retain = false
+  retain = false,
+  handle: HandleOptions = {}
 ) => {
   if (!only || only.test(n)) {
-    await measure(n, s, op, retain);
+    await measure(n, s, op, retain, handle);
   }
 };
 let seq = 0;
@@ -148,8 +173,12 @@ await R("readFiles x3", (fs) =>
 );
 await R("readFileBuffer", (fs) => fs.readFileBuffer("/d/a.txt"));
 await R("readFileLines", (fs) =>
-  fs.readFileLines("/d/a.txt", { start: 1, end: 1 } as never)
+  fs.readFileLines("/d/a.txt", { offset: 1, limit: 1 })
 );
+await R("readFileRange", (fs) =>
+  fs.readFileRange("/d/a.txt", { offset: 1, limit: 3 })
+);
+await R("readFileChunks", (fs) => fs.readFileChunks("/d/a.txt"));
 await R("readlink", (fs) => fs.readlink("/d/link"));
 await R("realpath", (fs) => fs.realpath("/d/link"));
 await R("readdir", (fs) => fs.readdir("/d"));
@@ -329,6 +358,221 @@ const histIds: Setup = async (p) => {
 };
 await R("diffVersions", (fs) => fs.diffVersions(ids[0], ids[1]), histIds);
 await R("versionDiff", (fs) => fs.versionDiff(ids[1]), histIds);
+const drain = async (it: AsyncIterable<unknown>): Promise<number> => {
+  let n = 0;
+  for await (const _ of it) {
+    n++;
+  }
+  return n;
+};
+await R(
+  "versionDiffStream (1 batch)",
+  (fs) => drain(fs.versionDiffStream(ids[1])),
+  histIds
+);
+/** A fork "other" with three files of its own: three diff rows against main. */
+const otherWithThree: Setup = async (p) => {
+  const o = await p.fork("other").catch(() => null);
+  if (o) {
+    await o.writeFiles(
+      [1, 2, 3].map((i) => ({ path: `/o/${i}.txt`, content: `${i}` }))
+    );
+  }
+};
+await R("diffCount", (fs) => fs.diffCount("other"), otherWithThree);
+await R(
+  "diffCount missing label (error)",
+  (fs) => fs.diffCount("nope"),
+  otherWithThree
+);
+await R(
+  "diffStream (1 batch)",
+  (fs) => drain(fs.diffStream("other")),
+  otherWithThree
+);
+await R(
+  "diffStream (3 batches of 1, +1 empty)",
+  (fs) => drain(fs.diffStream("other", { batchSize: 1 })),
+  otherWithThree
+);
+await R("getLastModified", (fs) => fs.getLastModified());
+await R("getUsage acrossVersions", (fs) =>
+  fs.getUsage({ includeAcrossVersions: true })
+);
+await R("readdir mount-scoped", (fs) => fs.readdir("/d"), none, false, {
+  mount: [{ path: "/d" }, { path: "/e", readonly: true }],
+});
+await R("readdir with excludes", (fs) => fs.readdir("/d"), none, false, {
+  exclude: ["*.log", "/d/sub"],
+});
+await R("init (initialized)", (fs) => fs.init());
+await R("init (new workspace)", (fs) => fs.init(), none, false, {
+  workspaceId: `new-${Math.random()}`,
+});
+await R("dispose", (fs) => fs.dispose(), freshFork);
+// writeFileWithBase: /d/a.txt is "hello\nTODO x\n" when the op starts.
+const resetA: Setup = async (p) => {
+  await p.writeFile("/d/a.txt", "hello\nTODO x\n");
+  await p.writeFile("/d/m.txt", "ours\nline2\nline3\n");
+};
+await R(
+  "writeFileWithBase written",
+  (fs) =>
+    fs.writeFileWithBase("/d/a.txt", `n${Math.random()}\n`, {
+      base: { content: "hello\nTODO x\n" },
+    }),
+  resetA
+);
+await R(
+  "writeFileWithBase unchanged",
+  (fs) =>
+    fs.writeFileWithBase("/d/a.txt", "hello\nTODO x\n", {
+      base: { content: "old\n" },
+    }),
+  resetA
+);
+await R(
+  "writeFileWithBase new (base null)",
+  (fs) =>
+    fs.writeFileWithBase(`/d/wb${Math.random()}.txt`, "n\n", { base: null }),
+  resetA
+);
+await R(
+  "writeFileWithBase merge (resolver)",
+  (fs) =>
+    fs.writeFileWithBase("/d/m.txt", "base\nline2\ntheirs\n", {
+      base: { content: "base\nline2\nline3\n" },
+      resolve: textMergeResolver,
+    }),
+  resetA
+);
+await R(
+  "writeFileWithBase conflict (no resolver)",
+  (fs) =>
+    fs.writeFileWithBase("/d/m.txt", "base\nline2\ntheirs\n", {
+      base: { content: "base\nline2\nline3\n" },
+    }),
+  resetA
+);
+await R(
+  "compactHistory",
+  (fs) => fs.compactHistory(),
+  async (p) => {
+    const l = await freshFork(p);
+    const f = new PgFileSystem({
+      db: raw,
+      workspaceId: p.workspaceId,
+      version: l as string,
+      historyRetention: "retain",
+    });
+    await f.freeze();
+    return l;
+  },
+  true
+);
+await R("sweepHistory", (fs) => fs.sweepHistory(), freshFork, true);
+await R(
+  "collectOrphanBlobs (1 orphan)",
+  (fs) => fs.collectOrphanBlobs({ minAgeMs: 0 }),
+  async (p) => {
+    await p.writeFile("/d/orphan.txt", `o${Math.random()}`);
+    await p.rm("/d/orphan.txt");
+  }
+);
+await R(
+  "collectOrphanBlobs (none)",
+  (fs) => fs.collectOrphanBlobs({ minAgeMs: 0 })
+);
+await R(
+  "backfillChunks (1 blob)",
+  (fs) => fs.backfillChunks(),
+  async (p) => {
+    const plain = new PgFileSystem({ db: raw, workspaceId: p.workspaceId });
+    await plain.writeFile("/d/plain.md", `# t\n\nplain ${Math.random()}\n`);
+  },
+  false,
+  { chunking: true }
+);
+const embedded: Setup = async (p) => {
+  await p.indexChunkEmbeddings();
+};
+const withEmbed: HandleOptions = { embed, embeddingDimensions: 3 };
+await R(
+  "indexChunkEmbeddings (1 miss)",
+  (fs) => fs.indexChunkEmbeddings(),
+  async (p) => {
+    await p.indexChunkEmbeddings();
+    await p.writeFile("/d/new.md", `# n\n\nnew ${Math.random()}\n`);
+  },
+  false,
+  withEmbed
+);
+await R(
+  "indexChunkEmbeddings (all cached)",
+  (fs) => fs.indexChunkEmbeddings(),
+  embedded,
+  false,
+  withEmbed
+);
+await R(
+  "semanticSearch",
+  (fs) => fs.semanticSearch("hello"),
+  embedded,
+  false,
+  withEmbed
+);
+await R(
+  "hybridSearch",
+  (fs) => fs.hybridSearch("hello"),
+  embedded,
+  false,
+  withEmbed
+);
+await R("mkdir versioned", (fs) =>
+  fs.mkdir(`/vr${Math.random()}`.replace(".", ""), { versioned: true })
+);
+const versionedRoot: Setup = async (p) => {
+  await p.mkdir("/vr", { versioned: true });
+  const v = await p.versioned("/vr");
+  await v.writeFile("/f.txt", "v");
+};
+await R(
+  "versioned()",
+  (fs) => fs.versioned("/vr"),
+  async (p) => {
+    await versionedRoot(p).catch(() => {});
+  }
+);
+await R(
+  "versioned() + readFile",
+  async (fs) => (await fs.versioned("/vr")).readFile("/f.txt"),
+  async (p) => {
+    await versionedRoot(p).catch(() => {});
+  }
+);
+let vrPath = "";
+await R(
+  "rm deleteVersionRoot",
+  (fs) => fs.rm(vrPath, { recursive: true, deleteVersionRoot: true }),
+  async (p) => {
+    vrPath = `/${label("vroot")}`;
+    await p.mkdir(vrPath, { versioned: true });
+    const v = await p.versioned(vrPath);
+    await v.writeFile("/f.txt", "v");
+  }
+);
+await R("transaction: readFile", (fs) =>
+  fs.transaction((tx) => tx.readFile("/d/a.txt"))
+);
+await R("transaction: writeFile", (fs) =>
+  fs.transaction((tx) => tx.writeFile("/d/t.txt", `t${Math.random()}`))
+);
+await R("transaction: writeFile + readFile", (fs) =>
+  fs.transaction(async (tx) => {
+    await tx.writeFile("/d/t.txt", `t${Math.random()}`);
+    return tx.readFile("/d/t.txt");
+  })
+);
 await sql.end();
 const drop = postgres(`${base}/postgres`, { max: 1, onnotice: () => {} });
 await drop.unsafe(`DROP DATABASE IF EXISTS "${DB}" WITH (FORCE)`);
