@@ -6,7 +6,7 @@
  *   bun bench/ops.ts                       # loopback
  *   BENCH_RTT_MS=1 bun bench/ops.ts        # through a proxy adding ~1 ms per round trip
  *
- * Env: BENCH_ADAPTERS (comma list), BENCH_FILES (seed size, default 2000),
+ * Env: BENCH_ADAPTERS (comma list), BENCH_OPS (regex on op names), BENCH_FILES (seed size, default 2000),
  * BENCH_RUNS (timed runs per op, default 15), TEST_DATABASE_URL (base URL;
  * the bench uses its own database, `<base>_bench`).
  */
@@ -169,9 +169,122 @@ function pathOf(i: number): string {
 
 interface Op {
   name: string;
-  /** Run once; `i` varies the target so caches do not answer everything. */
-  run: (fs: PgFileSystem, i: number) => Promise<unknown>;
+  /**
+   * Run once; `i` varies the target so caches do not answer everything.
+   * `prepared` is what `prepare` returned for this call.
+   */
+  run: (fs: PgFileSystem, i: number, prepared: never) => Promise<unknown>;
+  /** Untimed, uncounted setup before each call (a version to act on). */
+  prepare?: (fs: PgFileSystem, i: number) => Promise<unknown>;
 }
+
+let versionSeq = 0;
+/** A version label no earlier call used. */
+const newLabel = (prefix: string): string =>
+  `${prefix}-${versionSeq++}-${Math.random().toString(36).slice(2, 8)}`;
+
+/** A fork of the handle's version changing `n` files; returns its handle. */
+async function forkWithChanges(
+  fs: PgFileSystem,
+  n: number,
+  i: number
+): Promise<PgFileSystem> {
+  const fork = await fs.fork(newLabel("src"));
+  if (n > 0) {
+    await fork.writeFiles(
+      Array.from({ length: n }, (_, k) => ({
+        path: pathOf((i * 13 + k * 7) % FILES),
+        content: `changed ${i}\n`,
+      }))
+    );
+  }
+  return fork;
+}
+
+/** Version ops (each on a fresh fork where the op changes its version). */
+const VERSION_OPS: Op[] = [
+  { name: "fork", run: (fs) => fs.fork(newLabel("f")) },
+  { name: "listVersions", run: (fs) => fs.listVersions() },
+  {
+    name: "freeze (fork)",
+    prepare: (fs, i) => forkWithChanges(fs, 0, i),
+    run: (_fs, _i, fork: PgFileSystem) => fork.freeze(),
+  },
+  {
+    name: "renameVersion (fork)",
+    prepare: (fs, i) => forkWithChanges(fs, 0, i),
+    run: (_fs, _i, fork: PgFileSystem) => fork.renameVersion(newLabel("r")),
+  },
+  {
+    name: "deleteVersion",
+    prepare: async (fs) => (await fs.fork(newLabel("d"))).version,
+    run: (fs, _i, label: string) => fs.deleteVersion(label),
+  },
+  {
+    name: "promoteTo (fork, detach)",
+    prepare: (fs, i) => forkWithChanges(fs, 1, i),
+    run: (_fs, _i, fork: PgFileSystem) => fork.promoteTo(newLabel("p")),
+  },
+  {
+    name: "merge 50 files",
+    prepare: async (fs, i) => (await forkWithChanges(fs, 50, i)).version,
+    run: (fs, _i, source: string) => fs.merge(source),
+  },
+  {
+    name: "merge dryRun 50 files",
+    prepare: async (fs, i) => (await forkWithChanges(fs, 50, i)).version,
+    run: (fs, _i, source: string) => fs.merge(source, { dryRun: true }),
+  },
+  {
+    name: "merge 1 conflict + resolver",
+    prepare: async (fs, i) => {
+      const src = await forkWithChanges(fs, 0, i);
+      const dst = await forkWithChanges(fs, 0, i);
+      await src.writeFile("/conflict.md", `theirs ${i}\n`);
+      await dst.writeFile("/conflict.md", `ours ${i}\n`);
+      return { src: src.version, dst };
+    },
+    run: (_fs, _i, p: { src: string; dst: PgFileSystem }) =>
+      p.dst.merge(p.src, { resolve: () => ({ content: "resolved\n" }) }),
+  },
+  {
+    name: "cherryPick 50 files",
+    prepare: async (fs, i) => (await forkWithChanges(fs, 50, i)).version,
+    run: (fs, _i, source: string) => fs.cherryPick(source, ["/docs", "/src"]),
+  },
+  {
+    name: "revert (fork, 50 files)",
+    prepare: (fs, i) => forkWithChanges(fs, 50, i),
+    run: (fs, _i, fork: PgFileSystem) => fork.revert(fs.version),
+  },
+  {
+    name: "materialize (fork)",
+    prepare: (fs, i) => forkWithChanges(fs, 1, i),
+    run: (_fs, _i, fork: PgFileSystem) => fork.materialize(),
+  },
+  {
+    name: "detach (fork)",
+    prepare: (fs, i) => forkWithChanges(fs, 1, i),
+    run: (_fs, _i, fork: PgFileSystem) => fork.detach(),
+  },
+  {
+    name: "versionDiff (50 files)",
+    prepare: async (fs, i) => {
+      const fork = await forkWithChanges(fs, 50, i);
+      return (await fork.listHistory({ limit: 1 })).entries[0]!.versionId;
+    },
+    run: (fs, _i, id: number) => fs.versionDiff(id),
+  },
+  {
+    name: "diffVersions (50 files)",
+    prepare: async (fs, i) => {
+      const fork = await forkWithChanges(fs, 50, i);
+      const h = await fork.listHistory({ limit: 2 });
+      return [h.entries[1]!.versionId, h.entries[0]!.versionId];
+    },
+    run: (fs, _i, [from, to]: [number, number]) => fs.diffVersions(from, to),
+  },
+];
 
 const OPS: Op[] = [
   { name: "exists (hit)", run: (fs, i) => fs.exists(pathOf(i)) },
@@ -303,7 +416,12 @@ const OPS: Op[] = [
     run: (fs) => fs.listHistory({ limit: 20, includeChanges: "paths" }),
   },
   { name: "diff vs fork", run: (fs) => fs.diff("bench-fork") },
-];
+  ...VERSION_OPS,
+].filter(
+  (op) =>
+    !process.env["BENCH_OPS"] ||
+    new RegExp(process.env["BENCH_OPS"]).test(op.name)
+);
 
 function median(xs: number[]): number {
   const s = xs.toSorted((a, b) => a - b);
@@ -380,10 +498,17 @@ async function main(): Promise<void> {
         const row = table.get(op.name) ?? new Map<string, string>();
         table.set(op.name, row);
         const times: number[] = [];
+        const prepare = async (i: number): Promise<never> => {
+          const counted = statements;
+          const prepared = (await op.prepare?.(fs, i)) as never;
+          statements = counted;
+          return prepared;
+        };
         try {
-          await op.run(fs, 0);
+          await op.run(fs, 0, await prepare(0));
           statements = 0;
           for (let r = 1; r <= RUNS; r++) {
+            const prepared = await prepare(r);
             const t0 = performance.now();
             await op.run(
               COLD
@@ -393,7 +518,8 @@ async function main(): Promise<void> {
                     trace,
                   })
                 : fs,
-              r
+              r,
+              prepared
             );
             times.push(performance.now() - t0);
           }
