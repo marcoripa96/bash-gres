@@ -117,7 +117,7 @@ export function compileMounts(
   }
 
   const hasWritableRoot = byRoot.get("/") === false;
-  const hasReadonlyMount = [...byRoot.values()].some((readonly) => readonly);
+  const hasReadonlyMount = [...byRoot.values()].some(Boolean);
   if (hasWritableRoot && !hasReadonlyMount) {
     return EMPTY;
   }

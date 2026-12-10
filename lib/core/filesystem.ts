@@ -56,7 +56,6 @@ import {
   isDevNull,
   normalizePath,
   parentPath,
-  fileName,
 } from "./path-encoding.js";
 import {
   chunkTextSearch,
@@ -1322,6 +1321,7 @@ export class PgFileSystem extends FsFusedWritesBase {
         blob?.binary_data ??
         (existingText === null ? null : new TextEncoder().encode(existingText));
 
+      let merged: string | Uint8Array;
       if (
         existingBytes !== null &&
         (typeof content !== "string" || existingText === null)
@@ -1330,16 +1330,16 @@ export class PgFileSystem extends FsFusedWritesBase {
           typeof content === "string"
             ? new TextEncoder().encode(content)
             : content;
-        const merged = new Uint8Array(
+        const bytes = new Uint8Array(
           existingBytes.byteLength + appendBytes.byteLength
         );
-        merged.set(new Uint8Array(existingBytes), 0);
-        merged.set(new Uint8Array(appendBytes), existingBytes.byteLength);
-        await this.internalWriteFile(tx, versionId, internal, merged);
+        bytes.set(new Uint8Array(existingBytes), 0);
+        bytes.set(new Uint8Array(appendBytes), existingBytes.byteLength);
+        merged = bytes;
       } else {
-        const merged = (existingText ?? "") + (content as string);
-        await this.internalWriteFile(tx, versionId, internal, merged);
+        merged = (existingText ?? "") + (content as string);
       }
+      await this.internalWriteFile(tx, versionId, internal, merged);
     });
   }
 

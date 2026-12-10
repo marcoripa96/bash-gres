@@ -39,6 +39,8 @@ const MAX_INSERT_BYTES = 16 * 1024 * 1024;
 /**
  * Split `items` into runs of at most `maxRows` items and, past the first
  * item of a run, at most MAX_INSERT_BYTES of `bytesOf`.
+ *
+ * @yields {T[]} Each run, in input order.
  */
 export function* boundedBatches<T>(
   items: T[],
@@ -583,7 +585,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
     versionId: number,
     path: string,
     content: string | Uint8Array,
-    parentKnownMissing: boolean = false
+    parentKnownMissing = false
   ): Promise<void> {
     this.validateFileSize(content);
     this.validatePathDepth(path);

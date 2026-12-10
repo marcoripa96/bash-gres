@@ -43,7 +43,8 @@ export class Coalescer<V> {
     let batch = this.pending;
     if (!batch) {
       const fresh = new Map<string, Waiter<V>[]>();
-      this.pending = batch = fresh;
+      batch = fresh;
+      this.pending = fresh;
       queueMicrotask(() => this.flush(fresh));
     }
     const waiters = batch.get(key) ?? [];

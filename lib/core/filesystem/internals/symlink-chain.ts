@@ -9,7 +9,7 @@ import { versionIdSql } from "./version-sql.js";
 import type { VersionIdParam } from "./version-sql.js";
 
 /** Printable ASCII: the characters of the targets the statement resolves. */
-const PRINTABLE_ASCII = String.fromCharCode(
+const PRINTABLE_ASCII = String.fromCodePoint(
   ...Array.from({ length: 95 }, (_, i) => 32 + i)
 );
 
@@ -22,7 +22,7 @@ const PRINTABLE_ASCII = String.fromCharCode(
 function encodeSql(expr: string): string {
   let out = `replace(${expr}, chr(95), '_x5F_')`;
   for (let c = 32; c < 127; c++) {
-    if (!/[A-Za-z0-9\-/_]/u.test(String.fromCharCode(c))) {
+    if (!/[A-Za-z0-9\-/_]/u.test(String.fromCodePoint(c))) {
       out = `replace(${out}, chr(${c}), '_x${c.toString(16).toUpperCase()}_')`;
     }
   }

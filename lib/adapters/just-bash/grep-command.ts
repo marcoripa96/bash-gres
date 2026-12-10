@@ -155,8 +155,14 @@ const LONG_FLAGS: Record<string, (p: ParsedGrep) => void> = {
 
 /** Options that take a value: short letter, long name, how it applies. */
 const VALUE_OPTIONS: Record<string, (p: ParsedGrep, v: string) => boolean> = {
-  e: (p, v) => (p.patterns.push(v), true),
-  regexp: (p, v) => (p.patterns.push(v), true),
+  e: (p, v) => {
+    p.patterns.push(v);
+    return true;
+  },
+  regexp: (p, v) => {
+    p.patterns.push(v);
+    return true;
+  },
   m: (p, v) => setCount(v, (n) => (p.maxCount = n)),
   "max-count": (p, v) => setCount(v, (n) => (p.maxCount = n)),
   A: (p, v) => setCount(v, (n) => (p.after = n)),
@@ -165,20 +171,23 @@ const VALUE_OPTIONS: Record<string, (p: ParsedGrep, v: string) => boolean> = {
   "before-context": (p, v) => setCount(v, (n) => (p.before = n)),
   C: (p, v) => setCount(v, (n) => (p.context = n)),
   context: (p, v) => setCount(v, (n) => (p.context = n)),
-  "group-separator": (p, v) => ((p.groupSeparator = v), true),
-  include: (p, v) => (
-    p.fileRules.push({ include: true, re: fnmatchRegex(v) }),
-    true
-  ),
-  exclude: (p, v) => (
-    p.fileRules.push({ include: false, re: fnmatchRegex(v) }),
-    true
-  ),
+  "group-separator": (p, v) => {
+    p.groupSeparator = v;
+    return true;
+  },
+  include: (p, v) => {
+    p.fileRules.push({ include: true, re: fnmatchRegex(v) });
+    return true;
+  },
+  exclude: (p, v) => {
+    p.fileRules.push({ include: false, re: fnmatchRegex(v) });
+    return true;
+  },
   // GNU strips trailing slashes from --exclude-dir.
-  "exclude-dir": (p, v) => (
-    p.excludeDir.push(fnmatchRegex(v.replace(/(?<last>.)\/+$/u, "$1"))),
-    true
-  ),
+  "exclude-dir": (p, v) => {
+    p.excludeDir.push(fnmatchRegex(v.replace(/(?<last>.)\/+$/u, "$1")));
+    return true;
+  },
 };
 
 /**

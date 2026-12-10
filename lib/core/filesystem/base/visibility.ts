@@ -515,12 +515,9 @@ export class FsVisibilityBase extends FsVersionBase {
   // -- Symlink target resolution ---------------------------------------------
 
   protected resolveLinkTargetPath(linkPath: string, target: string): string {
-    let resolved: string;
-    if (target.startsWith("/")) {
-      resolved = normalizePath(`${this.rootDir}/${target}`);
-    } else {
-      resolved = normalizePath(`${parentPath(linkPath)}/${target}`);
-    }
+    const resolved = target.startsWith("/")
+      ? normalizePath(`${this.rootDir}/${target}`)
+      : normalizePath(`${parentPath(linkPath)}/${target}`);
     this.guardRootBoundary(resolved);
     return resolved;
   }

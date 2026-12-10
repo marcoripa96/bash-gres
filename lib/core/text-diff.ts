@@ -76,13 +76,17 @@ interface MatchState {
 /** Append the matches of `a[aLo..aHi)` against `b[bLo..bHi)` to `out`, in order. */
 function matchRange(
   st: MatchState,
-  aLo: number,
-  aHi: number,
-  bLo: number,
-  bHi: number,
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
   out: [number, number][]
 ): void {
   const { a, b } = st;
+  let aLo = aStart;
+  let aHi = aEnd;
+  let bLo = bStart;
+  let bHi = bEnd;
   while (aLo < aHi && bLo < bHi && a[aLo] === b[bLo]) {
     out.push([aLo++, bLo++]);
   }
@@ -262,11 +266,11 @@ export function createUnifiedDiff(
     `+++ ${after === null ? "/dev/null" : `b/${rel}`}\n`;
 
   const changed: number[] = [];
-  ops.forEach((op, idx) => {
-    if (op.kind !== " ") {
+  for (let idx = 0; idx < ops.length; idx++) {
+    if (ops[idx]!.kind !== " ") {
       changed.push(idx);
     }
-  });
+  }
   if (changed.length === 0) {
     return "";
   }
@@ -276,13 +280,11 @@ export function createUnifiedDiff(
   let start = Math.max(0, changed[0]! - context);
   let end = Math.min(ops.length - 1, changed[0]! + context);
   for (const idx of changed.slice(1)) {
-    if (idx - context <= end + 1) {
-      end = Math.min(ops.length - 1, idx + context);
-    } else {
+    if (idx - context > end + 1) {
       hunks.push([start, end]);
       start = Math.max(0, idx - context);
-      end = Math.min(ops.length - 1, idx + context);
     }
+    end = Math.min(ops.length - 1, idx + context);
   }
   hunks.push([start, end]);
 
@@ -294,11 +296,9 @@ export function createUnifiedDiff(
     const first = slice[0]!;
     out += `@@ -${range(first.oldNo, oldLen)} +${range(first.newNo, newLen)} @@\n`;
     for (const op of slice) {
-      if (op.line.endsWith("\n")) {
-        out += op.kind + op.line;
-      } else {
-        out += `${op.kind}${op.line}\n\\ No newline at end of file\n`;
-      }
+      out += op.line.endsWith("\n")
+        ? op.kind + op.line
+        : `${op.kind}${op.line}\n\\ No newline at end of file\n`;
     }
   }
   return out;

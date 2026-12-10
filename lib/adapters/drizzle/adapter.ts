@@ -67,7 +67,7 @@ function parseText(text: string): ParsedText {
   let last = 0;
   for (let m = placeholder.exec(text); m !== null; m = placeholder.exec(text)) {
     strings.push(new StringChunk(text.slice(last, m.index)));
-    slots.push(Number.parseInt(m[1], 10));
+    slots.push(Number(m[1]));
     last = m.index + m[0].length;
   }
   strings.push(new StringChunk(text.slice(last)));

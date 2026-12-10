@@ -203,12 +203,9 @@ function compilePattern(
   const rootLtree = pathToLtree(rootDirInternal, workspaceId);
   const body = buildSegmentRegex(segments);
 
-  let regex: string;
-  if (anchored) {
-    regex = `^${escapeRegex(rootLtree)}\\.${body}(?:\\.|$)`;
-  } else {
-    regex = `^${escapeRegex(rootLtree)}\\.(?:[^.]+\\.)*${body}(?:\\.|$)`;
-  }
+  const regex = anchored
+    ? `^${escapeRegex(rootLtree)}\\.${body}(?:\\.|$)`
+    : `^${escapeRegex(rootLtree)}\\.(?:[^.]+\\.)*${body}(?:\\.|$)`;
 
   return {
     regex,
@@ -376,12 +373,9 @@ function makeFullPathTest(
   }
 
   const root = rootDirInternal === "/" ? "" : escapeRegex(rootDirInternal);
-  let pattern: string;
-  if (anchored) {
-    pattern = `^${root}/${body}(?:/.*)?$`;
-  } else {
-    pattern = `^${root}/(?:[^/]+/)*${body}(?:/.*)?$`;
-  }
+  const pattern = anchored
+    ? `^${root}/${body}(?:/.*)?$`
+    : `^${root}/(?:[^/]+/)*${body}(?:/.*)?$`;
   const re = new RegExp(pattern);
   return (p) => re.test(p);
 }
