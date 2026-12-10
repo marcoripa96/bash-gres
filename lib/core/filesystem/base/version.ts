@@ -1,9 +1,17 @@
 import { pathToLtree } from "../../path-encoding.js";
-import type { SqlClient, SqlParam } from "../../types.js";
+import type { QueryResult, SqlClient, SqlParam } from "../../types.js";
 import { FsError } from "../../types.js";
 import type { BumpedRow } from "../internals/bump-version.js";
 import { DEFAULT_VERSION, TOMBSTONE } from "../internals/constants.js";
 import type { VersionRootRow } from "../internals/rows.js";
+import {
+  VERSION_ID_PLACEHOLDER,
+  VERSION_ROOT_ID_PLACEHOLDER,
+  placeholdersIn,
+  substitutePlaceholders,
+  takeResolution,
+  withVersionResolution,
+} from "../internals/version-resolve.js";
 import { FsStateBase } from "./state.js";
 
 /**
@@ -19,21 +27,39 @@ function missingVersionError(label: string, workspaceId: string): Error {
   );
 }
 
+/** Clients made by `resolvingClient`: version lookups hand them placeholders. */
+const resolvingClients = new WeakSet<SqlClient>();
+
 export class FsVersionBase extends FsStateBase {
   protected async getVersionRootId(tx: SqlClient): Promise<number> {
     if (this.cachedVersionRootId !== null) {
       return this.cachedVersionRootId;
     }
-    const rootLtree = pathToLtree(this.versionRootPath, this.workspaceId);
-    const r = await tx.query<{ id: number }>(
-      `SELECT id FROM fs_version_roots
-       WHERE workspace_id = $1 AND path = $2::ltree
-       LIMIT 1`,
-      [this.workspaceId, rootLtree]
-    );
-    if (r.rows.length > 0) {
-      this.cachedVersionRootId = Number(r.rows[0]!.id);
-      return this.cachedVersionRootId;
+    if (resolvingClients.has(tx)) {
+      return VERSION_ROOT_ID_PLACEHOLDER;
+    }
+    if (this.requestedVersionId === null) {
+      // The labeled version comes with the root at no extra cost; the
+      // caller usually asks for it next (fork, merge, diff, ...).
+      const id = await this.lookupLabeledVersionId(tx, false);
+      if (this.cachedVersionRootId !== null) {
+        if (id !== null) {
+          this.cachedVersionId ??= id;
+        }
+        return this.cachedVersionRootId;
+      }
+    } else {
+      const rootLtree = pathToLtree(this.versionRootPath, this.workspaceId);
+      const r = await tx.query<{ id: number }>(
+        `SELECT id FROM fs_version_roots
+         WHERE workspace_id = $1 AND path = $2::ltree
+         LIMIT 1`,
+        [this.workspaceId, rootLtree]
+      );
+      if (r.rows.length > 0) {
+        this.cachedVersionRootId = Number(r.rows[0]!.id);
+        return this.cachedVersionRootId;
+      }
     }
 
     if (this.versionRootPath !== "/") {
@@ -90,6 +116,192 @@ export class FsVersionBase extends FsStateBase {
   protected forgetCachedVersion(): void {
     this.cachedVersionId = null;
     this.cachedVersionRootId = null;
+  }
+
+  /**
+   * While the handle has not cached its version, a client whose statements
+   * resolve it themselves: version lookups against it (`getCurrentVersionId`,
+   * `getVersionRootId`) return placeholders instead of running a statement,
+   * and a statement carrying one is rewritten (`withVersionResolution`) to
+   * look the version up by label (or requested id) in a first CTE and
+   * return the ids, which the handle caches. A first call then costs what a
+   * warm one does. Once cached, placeholders are replaced by the ids.
+   *
+   * When the lookup finds no row (no root, no live version under the
+   * label), the result is dropped and the ids are resolved the usual way,
+   * which throws the usual error (`missingVersionError`, ENOTVERSIONED,
+   * EPERM on a read-only handle with no root), or, in a race with a
+   * version just created, returns the ids and the statement runs again
+   * with them, through `rerun(versionId)` (default: `client`). A statement
+   * whose version is missing changes nothing: every write gates its
+   * inserts on the version row's bump.
+   */
+  protected override resolvingClient(
+    client: SqlClient,
+    rerun: (versionId: number) => SqlClient = () => client
+  ): SqlClient {
+    if (this.cachedVersionId !== null && this.cachedVersionRootId !== null) {
+      return client;
+    }
+    const resolving: SqlClient = {
+      query: <T>(text: string, params: SqlParam[] = []) =>
+        this.queryResolving<T>(client, rerun, text, params),
+      transaction: client.transaction.bind(client),
+    };
+    resolvingClients.add(resolving);
+    return resolving;
+  }
+
+  /**
+   * A transaction's settings statement, on a handle that has not resolved
+   * its version, also looks up the version root and the version (by label,
+   * or the requested id), as scalar subqueries placed after the
+   * `set_config` calls so they run under the workspace setting: the
+   * transaction's own lookups then hit the cache. A miss caches nothing
+   * and leaves the usual lookups (and errors) to the transaction.
+   */
+  protected override settingsVersionLookup(firstParam: number): {
+    columns: string;
+    params: SqlParam[];
+    apply: (row: Record<string, unknown> | undefined) => void;
+  } | null {
+    if (this.cachedVersionId !== null && this.cachedVersionRootId !== null) {
+      return null;
+    }
+    const ws = "$1";
+    const root = `$${firstParam}::ltree`;
+    const key = `$${firstParam + 1}`;
+    const byId = this.requestedVersionId !== null;
+    const versionFrom = `FROM fs_version_roots r
+              JOIN fs_versions v
+                ON v.workspace_id = r.workspace_id AND v.version_root_id = r.id
+             WHERE r.workspace_id = ${ws} AND r.path = ${root}
+               AND ${byId ? `v.id = ${key}::bigint` : `v.label = ${key}::text AND v.deleted_at IS NULL`}
+             LIMIT 1`;
+    return {
+      columns: `(SELECT r.id FROM fs_version_roots r
+              WHERE r.workspace_id = ${ws} AND r.path = ${root}) AS __bg_rid,
+           (SELECT v.id ${versionFrom}) AS __bg_vid${
+             byId
+               ? `,\n           (SELECT v.label ${versionFrom}) AS __bg_label`
+               : ""
+           }`,
+      params: [
+        pathToLtree(this.versionRootPath, this.workspaceId),
+        this.requestedVersionId ?? this.versionLabel,
+      ],
+      apply: (row) => {
+        const rootId = row?.["__bg_rid"];
+        const versionId = row?.["__bg_vid"];
+        if (rootId === null || rootId === undefined) {
+          return;
+        }
+        if (versionId === null || versionId === undefined) {
+          this.cachedVersionRootId ??= Number(rootId);
+          return;
+        }
+        if (this.cachedVersionId === null) {
+          this.cachedVersionId = Number(versionId);
+          this.cachedVersionRootId = Number(rootId);
+          const label = row?.["__bg_label"];
+          if (byId && typeof label === "string") {
+            this.versionLabel = label;
+          }
+        }
+      },
+    };
+  }
+
+  private async queryResolving<T>(
+    client: SqlClient,
+    rerun: (versionId: number) => SqlClient,
+    text: string,
+    params: SqlParam[]
+  ): Promise<QueryResult<T>> {
+    const use = placeholdersIn(params);
+    if (!use.version && !use.root) {
+      return client.query<T>(text, params);
+    }
+    const run = (versionId: number | null, rootId: number | null) =>
+      (versionId === null ? client : rerun(versionId)).query<T>(
+        text,
+        substitutePlaceholders(params, versionId, rootId)
+      );
+    if (
+      (!use.version || this.cachedVersionId !== null) &&
+      (!use.root || this.cachedVersionRootId !== null)
+    ) {
+      return run(
+        use.version ? this.cachedVersionId : null,
+        this.cachedVersionRootId
+      );
+    }
+    const rootLtree = pathToLtree(this.versionRootPath, this.workspaceId);
+    const rewritten = withVersionResolution(
+      text,
+      params,
+      this.requestedVersionId === null
+        ? {
+            kind: "label",
+            workspaceId: this.workspaceId,
+            rootLtree,
+            label: this.versionLabel,
+          }
+        : {
+            kind: "id",
+            workspaceId: this.workspaceId,
+            rootLtree,
+            versionId: this.requestedVersionId,
+          }
+    );
+    const { resolved, result } = takeResolution<T>(
+      await client.query(rewritten.text, rewritten.params)
+    );
+    if (resolved.versionId !== null && resolved.rootId !== null) {
+      if (this.cachedVersionId === null) {
+        this.cachedVersionId = resolved.versionId;
+        this.cachedVersionRootId = resolved.rootId;
+        if (this.requestedVersionId !== null && resolved.label !== null) {
+          this.versionLabel = resolved.label;
+        }
+      }
+      return result;
+    }
+    if (resolved.rootId !== null) {
+      this.cachedVersionRootId ??= resolved.rootId;
+      if (!use.version) {
+        return result;
+      }
+    }
+    // Not found: resolve the usual way, for its errors (or a race).
+    const rootId = use.root ? await this.getVersionRootId(client) : null;
+    const versionId = use.version
+      ? await this.getCurrentVersionId(client)
+      : null;
+    return run(versionId, rootId);
+  }
+
+  /**
+   * The count of visible (non-tombstone) entries in the version `versionSql`
+   * names, under the handle's excludes and mounts, as a scalar subquery;
+   * appends its parameters to `params` (`$1` is the workspace). The count
+   * `globalVisibleCount` and the node-count checks use.
+   */
+  protected visibleCountSql(versionSql: string, params: SqlParam[]): string {
+    const exc = this.buildExcludeClause("e.path", params.length + 1);
+    params.push(...exc.params);
+    const mnt = this.buildMountClause("e.path", params.length + 1);
+    params.push(...mnt.params);
+    return `(SELECT COUNT(*)::int FROM (
+         SELECT DISTINCT ON (e.path) e.node_type
+         FROM fs_entries e
+         JOIN version_ancestors a
+           ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
+          WHERE e.workspace_id = $1 AND a.descendant_id = ${versionSql}
+            AND ${exc.sql}
+            AND ${mnt.sql}
+          ORDER BY e.path, a.depth ASC
+        ) v WHERE node_type != '${TOMBSTONE}')`;
   }
 
   /** Throw `forgetVersionError()` when a write statement's bump hit no row. */
@@ -218,6 +430,9 @@ export class FsVersionBase extends FsStateBase {
     if (this.cachedVersionId !== null) {
       return this.cachedVersionId;
     }
+    if (resolvingClients.has(tx)) {
+      return VERSION_ID_PLACEHOLDER;
+    }
     if (this.requestedVersionId !== null) {
       const rootLtree = pathToLtree(this.versionRootPath, this.workspaceId);
       const requested = await tx.query<{
@@ -260,9 +475,13 @@ export class FsVersionBase extends FsStateBase {
    * live version; caches the version root id on the way. A fresh instance
    * resolves both with one join instead of a root lookup and then a label
    * lookup. A missing root takes `getVersionRootId`'s path, which may create
-   * the `/` root record or throw ENOTVERSIONED.
+   * the `/` root record or throw ENOTVERSIONED; with `viaRoot` false it
+   * returns null instead (`getVersionRootId` takes that path itself).
    */
-  private async lookupLabeledVersionId(tx: SqlClient): Promise<number | null> {
+  private async lookupLabeledVersionId(
+    tx: SqlClient,
+    viaRoot = true
+  ): Promise<number | null> {
     if (this.cachedVersionRootId === null) {
       const r = await tx.query<{ root_id: number; version_id: number | null }>(
         `SELECT r.id AS root_id, v.id AS version_id
@@ -284,6 +503,9 @@ export class FsVersionBase extends FsStateBase {
       if (row) {
         this.cachedVersionRootId = Number(row.root_id);
         return row.version_id === null ? null : Number(row.version_id);
+      }
+      if (!viaRoot) {
+        return null;
       }
     }
     const versionRootId = await this.getVersionRootId(tx);

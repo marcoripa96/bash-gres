@@ -31,7 +31,7 @@ import { FsVisibilityBase } from "./visibility.js";
  * How far below `maxFiles` the cached node count must stay for a write to
  * skip the COUNT(*) and bump the cache instead.
  */
-const NODE_COUNT_HEADROOM = 16;
+export const NODE_COUNT_HEADROOM = 16;
 
 /** Payload bytes one multi-row INSERT carries at most (one item may exceed it). */
 const MAX_INSERT_BYTES = 16 * 1024 * 1024;
@@ -70,6 +70,14 @@ interface FusedWriteRow extends BumpedRow {
   status: string;
   inserted: boolean | null;
   version_exists: boolean;
+}
+
+/** See `statementNodeCheck`. */
+export interface StatementNodeCheck {
+  optimistic: boolean;
+  cte: string;
+  atLimit: (adds: string) => string;
+  column: (when: string) => string;
 }
 
 export class FsWriteOpsBase extends FsVisibilityBase {
@@ -1238,6 +1246,65 @@ export class FsWriteOpsBase extends FsVisibilityBase {
       return true;
     }
     return false;
+  }
+
+  /**
+   * The node-count check of a one-statement write that may add one entry.
+   * With headroom in the cached count it bumps the cache (`optimistic`:
+   * the caller undoes it when nothing was added), as before. Otherwise (no
+   * count cached yet, e.g. a new handle, or close to `maxFiles`) the
+   * statement counts, lazily: `cte` is a `node_count` CTE, `atLimit(adds)`
+   * a condition true when `adds` (the write adds an entry) holds and the
+   * count is already `maxFiles` or more; the count runs only when that is
+   * evaluated with `adds` true. `column(when)` returns the count when
+   * `when` holds (else NULL) for `settleNodeCount`. `versionSql` names the
+   * version, `params` takes the parameters. `optimistic`: the caller already
+   * tried the optimistic bump (for a write that may send its statement
+   * twice).
+   */
+  protected statementNodeCheck(
+    versionSql: string,
+    params: SqlParam[],
+    optimistic: boolean = this.tryOptimisticNodeCountIncrement()
+  ): StatementNodeCheck {
+    if (optimistic) {
+      return {
+        optimistic: true,
+        cte: "",
+        atLimit: () => "false",
+        column: () => "NULL::int AS node_count",
+      };
+    }
+    const count = this.visibleCountSql(versionSql, params);
+    params.push(this.maxFiles);
+    const max = `$${params.length}::int`;
+    return {
+      optimistic: false,
+      cte: `node_count AS MATERIALIZED (SELECT ${count} AS n),`,
+      atLimit: (adds) =>
+        `(CASE WHEN ${adds} THEN (SELECT n FROM node_count) >= ${max} ELSE false END)`,
+      column: (when) =>
+        `CASE WHEN ${when} THEN (SELECT n FROM node_count) END AS node_count`,
+    };
+  }
+
+  /**
+   * After a write that ran `statementNodeCheck`: undo the optimistic bump
+   * when nothing was added, or cache the statement's count (plus the entry
+   * it added).
+   */
+  protected settleNodeCount(
+    check: StatementNodeCheck,
+    added: boolean,
+    counted: number | string | null | undefined
+  ): void {
+    if (check.optimistic) {
+      if (!added) {
+        this.decrementCachedNodeCount();
+      }
+    } else if (counted !== null && counted !== undefined) {
+      this.cachedNodeCount = Number(counted) + (added ? 1 : 0);
+    }
   }
 
   /** Embed a single text through the batch `embed` option and validate it. */

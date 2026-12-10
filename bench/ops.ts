@@ -40,6 +40,8 @@ const DB = `${databaseName(BASE_TEST_DB_URL)}_bench`;
  */
 const STATS = process.env["BENCH_STATS"] ?? "analyzed";
 const STALE = STATS !== "analyzed";
+/** BENCH_COLD=1: every timed call on a new handle (as an app that builds one per request). */
+const COLD = process.env["BENCH_COLD"] === "1";
 
 // -- Database and optional latency proxy -------------------------------------
 
@@ -383,7 +385,16 @@ async function main(): Promise<void> {
           statements = 0;
           for (let r = 1; r <= RUNS; r++) {
             const t0 = performance.now();
-            await op.run(fs, r);
+            await op.run(
+              COLD
+                ? new PgFileSystem({
+                    db: adapter.client,
+                    workspaceId: ws,
+                    trace,
+                  })
+                : fs,
+              r
+            );
             times.push(performance.now() - t0);
           }
         } catch (e) {
@@ -409,7 +420,7 @@ async function main(): Promise<void> {
     proxy.stop();
   }
   console.log(
-    `\nFILES=${FILES} RUNS=${RUNS} RTT=${RTT_MS} ms stats=${STATS} (median latency · statements per call)\n`
+    `\nFILES=${FILES} RUNS=${RUNS} RTT=${RTT_MS} ms stats=${STATS}${COLD ? " cold" : ""} (median latency · statements per call)\n`
   );
   console.log(`| op | ${names.join(" | ")} |`);
   console.log(`|---|${names.map(() => "---").join("|")}|`);

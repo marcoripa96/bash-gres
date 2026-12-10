@@ -17,6 +17,8 @@ import { traceMethods, traceSqlClient } from "../../trace.js";
 import {
   BLOB_GUARD_SETTING,
   QUOTA_LOCK_SETTING,
+  VERSION_LOCK_LABEL_SETTING,
+  VERSION_LOCK_ROOT_SETTING,
   VERSION_LOCK_SETTING,
   queryWithSettings,
 } from "../../tx-settings.js";
@@ -231,14 +233,22 @@ export class FsStateBase {
     // it commits. Same statement as the settings, so no extra round trip.
     const guard = (opts.blobGuard ?? true) && this.permissions.write;
     return client.transaction(async (tx) => {
-      await tx.query(
+      // A handle that has not resolved its version looks it up in the same
+      // statement, after the settings (RLS reads them).
+      const lookup = this.settingsVersionLookup(3);
+      const r = await tx.query<Record<string, unknown>>(
         `SELECT
            set_config('app.workspace_id', $1, true),
            set_config('statement_timeout', $2, true)${
-             guard ? `\n         FROM ${blobGuardFrom("$1")}` : ""
-           }`,
-        [this.workspaceId, String(this.statementTimeoutMs)]
+             lookup ? `,\n           ${lookup.columns}` : ""
+           }${guard ? `\n         FROM ${blobGuardFrom("$1")}` : ""}`,
+        [
+          this.workspaceId,
+          String(this.statementTimeoutMs),
+          ...(lookup?.params ?? []),
+        ]
       );
+      lookup?.apply(r.rows[0]);
       return fn(tx);
     });
   }
@@ -279,7 +289,7 @@ export class FsStateBase {
       }
       // Each statement carries the extra settings with the workspace ones:
       // one round trip, and the statement is free to run in parallel.
-      return await fn(this.readClientWith(settings));
+      return await fn(this.resolvingClient(this.readClientWith(settings)));
     } catch (error) {
       if (error instanceof SqlError && error.code === "25006") {
         throw readOnlyError(error);
@@ -326,7 +336,7 @@ export class FsStateBase {
       if (this.txClient) {
         return await fn(this.txClient);
       }
-      return await fn(this.statementClient());
+      return await fn(this.resolvingClient(this.statementClient()));
     } catch (error) {
       if (error instanceof SqlError && error.code === "25006") {
         throw readOnlyError(error);
@@ -393,12 +403,56 @@ export class FsStateBase {
   }
 
   /**
+   * `lockedWriteClient` for a handle that has not resolved its version id
+   * (outside a transaction facade): the lock statement finds the version
+   * row by root path and label (VERSION_LOCK_ROOT_SETTING,
+   * VERSION_LOCK_LABEL_SETTING). The statement it carries resolves the id
+   * itself (`resolvingClient`). `quota` as in `lockedWriteClient`.
+   */
+  protected labelLockedWriteClient(
+    rootLtree: string,
+    quota = false
+  ): SqlClient {
+    return this.readClientWith([
+      [BLOB_GUARD_SETTING, this.workspaceId],
+      ...(quota ? ([[QUOTA_LOCK_SETTING, this.workspaceId]] as const) : []),
+      [VERSION_LOCK_ROOT_SETTING, rootLtree],
+      [VERSION_LOCK_LABEL_SETTING, this.versionLabel],
+    ]);
+  }
+
+  /**
+   * Columns a transaction's settings statement adds to look the handle's
+   * version up (parameters from `$firstParam`), and what to do with its
+   * row; null when there is nothing to look up (see `FsVersionBase`).
+   */
+  protected settingsVersionLookup(_firstParam: number): {
+    columns: string;
+    params: SqlParam[];
+    apply: (row: Record<string, unknown> | undefined) => void;
+  } | null {
+    return null;
+  }
+
+  /**
+   * `client`, made able to resolve the version inside the statements it
+   * runs while the handle has not cached it (see `FsVersionBase`). The
+   * base class has nothing to resolve.
+   */
+  protected resolvingClient(
+    client: SqlClient,
+    _rerun?: (versionId: number) => SqlClient
+  ): SqlClient {
+    return client;
+  }
+
+  /**
    * A client whose every statement is a transaction of its own: a settings
    * statement (workspace, timeout, `extra`), then the statement, sent
    * together (`queryWithSettings`). A read-only handle adds
    * `transaction_read_only`, which is what `readonlySqlClient` sets.
    */
-  private readClientWith(extra: TxSettings): SqlClient {
+  protected readClientWith(extra: TxSettings): SqlClient {
     const guarded = this.client;
     const wire = this.wireClient;
     const settings: TxSettings = [

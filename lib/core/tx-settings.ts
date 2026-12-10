@@ -53,34 +53,70 @@ function quotaItem(settings: TxSettings, value: (i: number) => string): string {
 
 function guardFrom(settings: TxSettings, value: (i: number) => string): string {
   const i = settings.findIndex(([name]) => name === BLOB_GUARD_SETTING);
-  return i < 0
+  return i === -1
     ? ""
     : ` FROM (SELECT pg_advisory_xact_lock_shared(hashtext(${value(i)}), ${BLOB_GUARD_LOCK_KEY})) AS blob_guard`;
 }
 
-/** The settings, and the version row to lock (VERSION_LOCK_SETTING), apart. */
+/**
+ * Pseudo-settings, never sent to `set_config`: VERSION_LOCK_SETTING for a
+ * handle that has not resolved its version id yet. The lock statement finds
+ * the row by version root path (ltree text) and live label instead of by
+ * id; the statement sent with the settings resolves the same row
+ * (`withVersionResolution`), locked by then. Both must be present.
+ */
+export const VERSION_LOCK_ROOT_SETTING = "bash_gres.lock_version_root";
+export const VERSION_LOCK_LABEL_SETTING = "bash_gres.lock_version_label";
+
+const LOCK_PSEUDO_SETTINGS = new Set([
+  VERSION_LOCK_SETTING,
+  VERSION_LOCK_ROOT_SETTING,
+  VERSION_LOCK_LABEL_SETTING,
+]);
+
+type VersionLock =
+  | { kind: "id"; workspace: string; versionId: string }
+  | { kind: "label"; workspace: string; root: string; label: string };
+
+/** The settings, and the version row to lock (VERSION_LOCK_*), apart. */
 function splitLock(settings: TxSettings): {
   set: TxSettings;
-  lock: { workspace: string; versionId: string } | null;
+  lock: VersionLock | null;
 } {
-  const at = settings.findIndex(([name]) => name === VERSION_LOCK_SETTING);
-  if (at === -1) {
+  if (!settings.some(([name]) => LOCK_PSEUDO_SETTINGS.has(name))) {
     return { set: settings, lock: null };
   }
-  const [, versionId] = settings[at]!;
-  const workspace = settings.find(([name]) => name === "app.workspace_id")?.[1];
-  // Only digits reach the literal form's SQL text.
-  if (workspace === undefined || !/^[1-9]\d{0,18}$/u.test(versionId)) {
-    throw new Error(`invalid ${VERSION_LOCK_SETTING} setting`);
+  const value = (name: string) => settings.find(([n]) => n === name)?.[1];
+  const set = settings.filter(([name]) => !LOCK_PSEUDO_SETTINGS.has(name));
+  const workspace = value("app.workspace_id");
+  const versionId = value(VERSION_LOCK_SETTING);
+  const root = value(VERSION_LOCK_ROOT_SETTING);
+  const label = value(VERSION_LOCK_LABEL_SETTING);
+  if (workspace !== undefined && root === undefined && label === undefined) {
+    // Only digits reach the literal form's SQL text.
+    if (versionId !== undefined && /^[1-9]\d{0,18}$/u.test(versionId)) {
+      return { set, lock: { kind: "id", workspace, versionId } };
+    }
+  } else if (
+    workspace !== undefined &&
+    versionId === undefined &&
+    root !== undefined &&
+    label !== undefined
+  ) {
+    return { set, lock: { kind: "label", workspace, root, label } };
   }
-  return {
-    set: settings.filter((_, i) => i !== at),
-    lock: { workspace, versionId },
-  };
+  throw new Error(`invalid ${VERSION_LOCK_SETTING} setting`);
 }
 
 const lockSql = (workspace: string, versionId: string): string =>
   `SELECT 1 FROM fs_versions WHERE workspace_id = ${workspace} AND id = ${versionId} FOR NO KEY UPDATE`;
+
+const lockByLabelSql = (
+  workspace: string,
+  root: string,
+  label: string
+): string =>
+  `SELECT 1 FROM fs_versions WHERE workspace_id = ${workspace} AND version_root_id = (SELECT id FROM fs_version_roots WHERE workspace_id = ${workspace} AND path = ${root}::ltree) AND label = ${label} AND deleted_at IS NULL FOR NO KEY UPDATE`;
 
 /**
  * The statements that open a settings transaction, in order: `SELECT
@@ -100,10 +136,15 @@ export function settingsStatements(settings: TxSettings): SettingsStatement[] {
       params: set.flat(),
     },
   ];
-  if (lock) {
+  if (lock?.kind === "id") {
     statements.push({
       text: lockSql("$1", "$2::bigint"),
       params: [lock.workspace, lock.versionId],
+    });
+  } else if (lock) {
+    statements.push({
+      text: lockByLabelSql("$1", "$2", "$3::text"),
+      params: [lock.workspace, lock.root, lock.label],
     });
   }
   return statements;
@@ -129,8 +170,11 @@ export function settingsLiteralSql(settings: TxSettings): string {
     .join(", ")}${quotaItem(set, (i) => lit(set[i]![1]))}${guardFrom(set, (i) =>
     lit(set[i]![1])
   )}`;
+  if (lock?.kind === "id") {
+    return `${text}; ${lockSql(lit(lock.workspace), lock.versionId)}`;
+  }
   return lock
-    ? `${text}; ${lockSql(lit(lock.workspace), lock.versionId)}`
+    ? `${text}; ${lockByLabelSql(lit(lock.workspace), lit(lock.root), lit(lock.label))}`
     : text;
 }
 

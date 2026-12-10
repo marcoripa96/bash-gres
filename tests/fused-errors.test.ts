@@ -12,6 +12,26 @@ import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 
 const WS = "fused-errors";
 
+/**
+ * The reference: a handle whose calls take the transactional path. A new
+ * handle resolves its version inside its first statement and writes in one
+ * statement too, so the reference runs each call in a `transaction()`
+ * whose settings statement does not resolve the version: the one-statement
+ * paths need a resolved version inside a transaction, and stay closed.
+ */
+class TransactionalFs extends PgFileSystem {
+  protected override settingsVersionLookup(): null {
+    return null;
+  }
+}
+
+function viaTransaction(
+  fs: TransactionalFs,
+  op: (fs: PgFileSystem) => Promise<unknown>
+): Promise<unknown> {
+  return fs.transaction((tx) => op(tx));
+}
+
 interface Counter {
   statements: number;
   transactions: number;
@@ -384,11 +404,15 @@ describe.each(TEST_ADAPTERS)(
           }
 
           const before = await state();
-          // Cold: the first call resolves the version in a transaction and
-          // takes the transactional path all the way.
+          // The reference: the transactional path all the way.
           const coldCounter = { statements: 0, transactions: 0 };
-          const cold = open(coldCounter);
-          const expected = await c.op(cold).then(
+          const cold = new TransactionalFs({
+            db: counting(client, coldCounter),
+            workspaceId: WS,
+            rootDir,
+            ...c.options,
+          });
+          const expected = await viaTransaction(cold, c.op).then(
             () => ({ resolved: true }),
             (e: unknown) => shape(e)
           );
@@ -474,7 +498,10 @@ describe.each(TEST_ADAPTERS)(
         "w"
       );
       for (const op of ops) {
-        await op(new PgFileSystem({ db: client, workspaceId: cold }));
+        await viaTransaction(
+          new TransactionalFs({ db: client, workspaceId: cold }),
+          op
+        );
         counter.statements = 0;
         counter.transactions = 0;
         await op(handle);

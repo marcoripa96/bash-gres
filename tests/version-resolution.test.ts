@@ -42,7 +42,7 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
     events = [];
   });
 
-  it("resolves root and label in one statement on a fresh instance", async () => {
+  it("resolves root and label inside the first statement on a fresh instance", async () => {
     const fs = new PgFileSystem({
       db: client,
       workspaceId: WS,
@@ -50,7 +50,7 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
       trace: (e) => events.push(e),
     });
     expect(await fs.readFile("/a.txt")).toBe("alpha");
-    expect(statements()).toBe(2); // version lookup + read
+    expect(statements()).toBe(1); // the read resolves the version itself
     events.length = 0;
     await fs.readFile("/a.txt");
     expect(statements()).toBe(1); // cached

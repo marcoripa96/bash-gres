@@ -114,7 +114,8 @@ describe.each(TEST_ADAPTERS)("writeFiles [%s]", (_name, factory) => {
     const statementsFor = async (n: number, dir: string) => {
       const counter = { n: 0 };
       const counted = await open({}, counting(client, counter));
-      await counted.writeFile("/warm2", "x");
+      // A new file: the write caches the node count.
+      await counted.writeFile(`${dir}-warm`, "x");
       counter.n = 0;
       await counted.writeFiles(
         Array.from({ length: n }, (_, i) => ({

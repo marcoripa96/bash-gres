@@ -14,8 +14,13 @@ import {
 import { TOMBSTONE } from "../internals/constants.js";
 import { bytesKey, sha256 } from "../internals/hashes.js";
 import type { PreparedBlob } from "../internals/hashes.js";
+import { VERSION_ID_PLACEHOLDER } from "../internals/version-resolve.js";
 import { frozenVersionError, readOnlyError } from "./state.js";
-import { FsWriteOpsBase, boundedBatches } from "./write-ops.js";
+import {
+  FsWriteOpsBase,
+  NODE_COUNT_HEADROOM,
+  boundedBatches,
+} from "./write-ops.js";
 
 /**
  * One-statement forms of the mutations: `writeFile` (missing parents
@@ -98,6 +103,7 @@ interface FusedWriteFileRow extends FusedRow {
   inserted: boolean | null;
   bad_path: string | null;
   quota_current: number | string | null;
+  node_count?: number | string | null;
 }
 
 /** What `tryFusedWriteFiles` wrote: internal paths. */
@@ -110,11 +116,26 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
   private fusedTarget(
     quota = false
   ): { client: SqlClient; versionId: number } | null {
-    if (!this.permissions.write || this.cachedVersionId === null) {
+    if (!this.permissions.write) {
       return null;
     }
     if (quota && this.txClient) {
       return null;
+    }
+    if (this.cachedVersionId === null) {
+      // A handle that has not resolved its version: the lock finds the row
+      // by label and the statement resolves the id itself.
+      if (this.txClient) {
+        return null;
+      }
+      const root = pathToLtree(this.versionRootPath, this.workspaceId);
+      return {
+        client: this.resolvingClient(
+          this.labelLockedWriteClient(root, quota),
+          (id) => this.lockedWriteClient(id, quota)
+        ),
+        versionId: VERSION_ID_PLACEHOLDER,
+      };
     }
     return {
       client: this.lockedWriteClient(this.cachedVersionId, quota),
@@ -453,9 +474,9 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     if (this.anyHidden([path, ...ancestors])) {
       return false;
     }
-    if (!this.tryOptimisticNodeCountIncrement()) {
-      return false;
-    }
+    // Without headroom in a cached count (a new handle, or near maxFiles)
+    // the statement counts the nodes itself (`statementNodeCheck`).
+    const optimistic = this.tryOptimisticNodeCountIncrement();
     let row: FusedWriteFileRow;
     try {
       const hash = sha256(bytes);
@@ -465,10 +486,13 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
         target,
         path,
         blob,
-        known ? null : ancestors
+        known ? null : ancestors,
+        optimistic
       );
       if (first === null) {
-        this.decrementCachedNodeCount();
+        if (optimistic) {
+          this.decrementCachedNodeCount();
+        }
         return false;
       }
       row = first;
@@ -479,15 +503,27 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
           target,
           path,
           blob,
-          ancestors
+          ancestors,
+          optimistic
         ))!;
       }
     } catch (error) {
-      this.decrementCachedNodeCount();
+      if (optimistic) {
+        this.decrementCachedNodeCount();
+      }
       throw error;
     }
-    if (row.status !== "ok" || row.inserted === false) {
-      this.decrementCachedNodeCount();
+    const added = row.status === "ok" && row.inserted === true;
+    if (optimistic) {
+      if (!added) {
+        this.decrementCachedNodeCount();
+      }
+    } else if (row.node_count !== null && row.node_count !== undefined) {
+      this.cachedNodeCount = Number(row.node_count) + (added ? 1 : 0);
+    }
+    if (row.status === "limit") {
+      // At maxFiles: the transactional path counts again and refuses.
+      return false;
     }
     if (row.status === "ok") {
       this.wrote(row);
@@ -552,7 +588,8 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       content: string | Uint8Array;
       sizeBytes: number;
     },
-    ancestors: string[] | null
+    ancestors: string[] | null,
+    optimistic: boolean
   ): Promise<FusedWriteFileRow | null> {
     const ws = this.workspaceId;
     const quota = this.maxWorkspaceBytes;
@@ -611,6 +648,9 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
              THEN 'quota'`;
       quotaColumn = "(SELECT current FROM quota) AS quota_current";
     }
+    const nodes = this.statementNodeCheck("$2", params, optimistic);
+    // The file is new: no visible entry at the path.
+    const limit = `WHEN ${nodes.atLimit("t IS NULL")} THEN 'limit'`;
     const chunks = this.chunksCte(params, [
       { hash: blob.hash, text: blob.isText ? (blob.content as string) : null },
     ]);
@@ -626,13 +666,15 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
        ),
        ${ancestorCtes}
        ${quotaCtes}
+       ${nodes.cte}
        validation AS MATERIALIZED (
          SELECT CASE
            ${quotaCheck}
            WHEN p = 'directory' THEN
-             CASE WHEN t = 'directory' THEN 'eisdir' ELSE 'ok' END
+             CASE WHEN t = 'directory' THEN 'eisdir' ${limit} ELSE 'ok' END
            WHEN p IS NOT NULL THEN 'enotdir'
            ${missingParent}
+           ${limit}
            ELSE 'ok'
          END AS status
          FROM pt
@@ -661,6 +703,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
               (SELECT inserted FROM entry_upsert) AS inserted,
               ${badColumn},
               ${quotaColumn},
+              ${nodes.column("validation.status = 'ok' AND (SELECT t FROM pt) IS NULL")},
               ${FsFusedWritesBase.TAIL}
        FROM validation CROSS JOIN version_locked`,
       params
@@ -686,10 +729,13 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     ancestors: string[]
   ): Promise<FusedWriteFilesResult | null> {
     const quota = this.maxWorkspaceBytes;
-    const budget = this.nodeBudget();
-    if (budget === null || paths.length > 4000) {
+    if (paths.length > 4000) {
       return null;
     }
+    // The nodes the batch may add: the cached headroom, or (no count cached,
+    // e.g. a new handle) what is left past the statement's own count.
+    const cachedBudget = this.nodeBudget();
+    const counting = cachedBudget === null;
     const target = this.fusedTarget(quota !== undefined);
     if (!target || this.anyHidden([...ancestors, ...paths])) {
       return null;
@@ -719,7 +765,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       target.versionId,
       [...paths.map((p) => pathToLtree(p, ws)), ...ancestorLts],
       ancestorLts,
-      budget,
+      cachedBudget ?? this.maxFiles - NODE_COUNT_HEADROOM,
     ];
     const values = paths.map((p, i) => {
       const blob = targets.get(p)!;
@@ -766,6 +812,15 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
                 (SELECT size_bytes FROM quota_over) AS quota_size`;
     }
 
+    const budget = counting
+      ? "($5::int - (SELECT n FROM node_count))"
+      : "$5::int";
+    const countCte = counting
+      ? `node_count AS MATERIALIZED (SELECT ${this.visibleCountSql("$2", params)} AS n),`
+      : "";
+    const countColumn = counting
+      ? "CASE WHEN validation.status = 'ok' THEN (SELECT n FROM node_count) END"
+      : "NULL::int";
     const chunks = this.chunksCte(
       params,
       blobs.map((b) => ({ hash: b.hash, text: b.text }))
@@ -781,6 +836,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
         quota_ord: number | null;
         quota_before: number | string | null;
         quota_size: number | string | null;
+        node_count: number | string | null;
       }
     >(
       target.client,
@@ -813,11 +869,12 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          WHERE NOT EXISTS (SELECT 1 FROM live l WHERE l.path = i.path)
        ),
        ${quotaCtes}
+       ${countCte}
        validation AS MATERIALIZED (
          SELECT CASE
            WHEN EXISTS (SELECT 1 FROM bad) THEN (SELECT kind FROM bad)
            WHEN (SELECT count(*) FROM created)
-                + (SELECT count(*) FROM missing_dirs) >= GREATEST($5::int, 1)
+                + (SELECT count(*) FROM missing_dirs) >= GREATEST(${budget}, 1)
              THEN 'count'
            ${quotaCheck}
            ELSE 'ok'
@@ -858,6 +915,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
               (SELECT array_agg(ord) FROM created) AS created,
               (SELECT array_agg(path::text) FROM missing_dirs) AS dirs,
               ${quotaColumns},
+              ${countColumn} AS node_count,
               ${FsFusedWritesBase.TAIL}
        FROM validation CROSS JOIN version_locked`,
       params
@@ -870,6 +928,9 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
         (o) => paths[Number(o) - 1]!
       );
       const directories = Array.from(row.dirs ?? [], (d) => ltreeToPath(d));
+      if (row.node_count !== null && row.node_count !== undefined) {
+        this.cachedNodeCount = Number(row.node_count);
+      }
       this.addCachedNodes(created.length + directories.length);
       return { created, directories };
     }
@@ -1284,9 +1345,9 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     if (this.anyHidden([src, ...components])) {
       return false;
     }
-    if (!this.tryOptimisticNodeCountIncrement()) {
-      return false;
-    }
+    // Without headroom in a cached count (a new handle, or near maxFiles)
+    // the statement counts the nodes itself (`statementNodeCheck`).
+    const optimistic = this.tryOptimisticNodeCountIncrement();
     const ws = this.workspaceId;
     const recursive = options?.recursive === true;
     const params: SqlParam[] = [
@@ -1303,12 +1364,20 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     let dirColumns = `0 AS copied, NULL::text AS bad_path,
                 NULL::boolean AS missing_before, false AS frozen`;
     let countsJoin = "";
+    // The nodes a directory copy may add: the cached headroom, or what is
+    // left under maxFiles past the statement's own count.
+    let budget = "$8::int";
     if (recursive) {
       params.push(
         components.map((c) => pathToLtree(c, ws)),
         this.maxCpNodes,
-        this.nodeBudget() ?? 0
+        optimistic
+          ? (this.nodeBudget() ?? 0)
+          : this.maxFiles - 1 - NODE_COUNT_HEADROOM
       );
+      if (!optimistic) {
+        budget = "($8::int - (SELECT n FROM node_count))";
+      }
       const gate = `(SELECT s FROM types) = 'directory'`;
       const compGate = `${gate} AND (SELECT d FROM types) IS DISTINCT FROM 'directory'`;
       const destHasChildren = this.hasVisibleChildrenSql("$5::ltree", params);
@@ -1328,14 +1397,14 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
                  WHEN EXISTS (SELECT 1 FROM bad) THEN 'mkdir_enotdir'
                  WHEN t.d IS NOT NULL THEN 'refused'
                  WHEN c.total > $7::int THEN 'toomany_after_mkdir'
-                 WHEN c.files > 0 AND c.total >= $8::int THEN 'count'
+                 WHEN c.files > 0 AND c.total >= ${budget} THEN 'count'
                  ELSE 'ok'
                END
              WHEN t.s = 'directory' THEN
                CASE
                  WHEN ${destHasChildren} THEN 'refused'
                  WHEN c.total > $7::int THEN 'toomany'
-                 WHEN c.files > 0 AND c.total >= $8::int THEN 'count'
+                 WHEN c.files > 0 AND c.total >= ${budget} THEN 'count'
                  ELSE 'ok'
                END`;
       countsJoin = "CROSS JOIN counts c";
@@ -1361,8 +1430,10 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
                 (SELECT v FROM missing_before) AS missing_before,
                 ${FsFusedWritesBase.FROZEN}`;
     }
+    const nodes = this.statementNodeCheck("$2", params, optimistic);
     let row: FusedRow & {
       counted: boolean;
+      node_count: number | string | null;
       copied: number | string | null;
       bad_path: string | null;
       missing_before: boolean | null;
@@ -1382,6 +1453,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
                   (SELECT node_type FROM live WHERE path = $5::ltree) AS d
          ),
          ${dirCtes}
+         ${nodes.cte}
          validation AS MATERIALIZED (
            SELECT CASE
              WHEN t.s IS NULL THEN 'enoent_src'
@@ -1391,6 +1463,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
              WHEN t.p IS NULL THEN 'enoent_dest'
              WHEN t.p <> 'directory' THEN 'enotdir_dest'
              WHEN t.d = 'directory' THEN 'eisdir_dest'
+             WHEN ${nodes.atLimit("t.s = 'file' AND t.d IS NULL")} THEN 'count'
              ELSE 'ok'
            END AS status,
            t.s = 'file' AND t.d IS NULL AS counted,
@@ -1429,17 +1502,20 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          SELECT validation.status,
                 COALESCE(validation.counted, false) AS counted,
                 ${dirColumns},
+                ${nodes.column("validation.status = 'ok' AND (validation.counted OR validation.s = 'directory')")},
                 ${FsFusedWritesBase.TAIL}
          FROM validation CROSS JOIN version_locked`,
         params
       );
     } catch (error) {
-      this.decrementCachedNodeCount();
+      this.settleNodeCount(nodes, false, null);
       throw error;
     }
-    if (row.status !== "ok" || !row.counted) {
-      this.decrementCachedNodeCount();
-    }
+    this.settleNodeCount(
+      nodes,
+      row.status === "ok" && row.counted,
+      row.node_count
+    );
     if (row.status === "ok") {
       this.wrote(row);
       this.addCachedNodes(Number(row.copied ?? 0));
@@ -1575,11 +1651,20 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     if (this.anyHidden([src, destParent, dest])) {
       return false;
     }
-    if (!this.tryOptimisticNodeCountIncrement()) {
-      return false;
-    }
     const ws = this.workspaceId;
-    let row: FusedRow & { counted: boolean };
+    const params: SqlParam[] = [
+      ws,
+      target.versionId,
+      pathToLtree(src, ws),
+      pathToLtree(destParent, ws),
+      pathToLtree(dest, ws),
+    ];
+    const nodes = this.statementNodeCheck("$2", params);
+    const adds = "NOT EXISTS (SELECT 1 FROM live WHERE path = $5::ltree)";
+    let row: FusedRow & {
+      counted: boolean;
+      node_count: number | string | null;
+    };
     try {
       row = await this.runFused(
         target.client,
@@ -1587,6 +1672,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
           "ARRAY[$3::ltree, $4::ltree, $5::ltree]"
         )},
          s AS MATERIALIZED (SELECT * FROM live WHERE path = $3::ltree),
+         ${nodes.cte}
          validation AS MATERIALIZED (
            SELECT CASE
              WHEN NOT EXISTS (SELECT 1 FROM s) THEN 'enoent_src'
@@ -1597,6 +1683,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
                   <> 'directory' THEN 'enotdir_dest'
              WHEN (SELECT node_type FROM live WHERE path = $5::ltree)
                   = 'directory' THEN 'eisdir_dest'
+             WHEN ${nodes.atLimit(adds)} THEN 'count'
              ELSE 'ok'
            END AS status,
            NOT EXISTS (SELECT 1 FROM live WHERE path = $5::ltree) AS counted
@@ -1614,23 +1701,20 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            ${FsFusedWritesBase.UPSERT_ENTRY}
          )
          SELECT validation.status, validation.counted,
+                ${nodes.column("validation.status = 'ok' AND validation.counted")},
                 ${FsFusedWritesBase.TAIL}
          FROM validation CROSS JOIN version_locked`,
-        [
-          ws,
-          target.versionId,
-          pathToLtree(src, ws),
-          pathToLtree(destParent, ws),
-          pathToLtree(dest, ws),
-        ]
+        params
       );
     } catch (error) {
-      this.decrementCachedNodeCount();
+      this.settleNodeCount(nodes, false, null);
       throw error;
     }
-    if (row.status !== "ok" || !row.counted) {
-      this.decrementCachedNodeCount();
-    }
+    this.settleNodeCount(
+      nodes,
+      row.status === "ok" && row.counted,
+      row.node_count
+    );
     if (row.status === "ok") {
       return this.wrote(row);
     }
@@ -1762,9 +1846,6 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       return false;
     }
     this.validatePathDepth(path);
-    if (!this.tryOptimisticNodeCountIncrement()) {
-      return false;
-    }
     const ws = this.workspaceId;
     const appendSize = new TextEncoder().encode(content).byteLength;
     const params: SqlParam[] = [
@@ -1787,7 +1868,13 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
                    + (SELECT octet_length(bytes) FROM merged) > $8::bigint
                THEN 'refused'`;
     }
-    let row: FusedRow & { existed: boolean };
+    // Without headroom in a cached count (a new handle, or near maxFiles)
+    // the statement counts the nodes itself (`statementNodeCheck`).
+    const nodes = this.statementNodeCheck("$2", params);
+    let row: FusedRow & {
+      existed: boolean;
+      node_count: number | string | null;
+    };
     try {
       row = await this.runFused(
         target.client,
@@ -1797,6 +1884,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            SELECT b.content, b.binary_data
            FROM t JOIN fs_blobs b ON b.workspace_id = $1 AND b.hash = t.blob_hash
          ),
+         ${nodes.cte}
          checked AS MATERIALIZED (
            SELECT CASE
              WHEN current_setting('server_encoding') <> 'UTF8' THEN 'refused'
@@ -1823,6 +1911,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            SELECT CASE
              WHEN c.status <> 'ok' THEN c.status
              ${quotaCheck}
+             WHEN ${nodes.atLimit("NOT c.existed")} THEN 'refused'
              ELSE 'ok'
            END AS status,
            c.existed
@@ -1849,18 +1938,17 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            ${FsFusedWritesBase.UPSERT_ENTRY}
          )
          SELECT validation.status, validation.existed,
+                ${nodes.column("validation.status = 'ok' AND NOT validation.existed")},
                 ${FsFusedWritesBase.TAIL}
          FROM validation CROSS JOIN version_locked`,
         params
       );
     } catch (error) {
-      this.decrementCachedNodeCount();
+      this.settleNodeCount(nodes, false, null);
       throw error;
     }
     const written = row.status === "ok" && Number(row.bumped) > 0;
-    if (!written || row.existed) {
-      this.decrementCachedNodeCount();
-    }
+    this.settleNodeCount(nodes, written && !row.existed, row.node_count);
     // Refused: nothing was written; the transactional path decides.
     return row.status === "ok" ? this.wrote(row) : false;
   }

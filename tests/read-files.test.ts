@@ -244,7 +244,7 @@ describe.each(TEST_ADAPTERS)("readFiles [%s]", (_name, factory) => {
     expect(counter.n).toBe(1);
   });
 
-  it("costs one statement on a read-only handle, two when cold", async () => {
+  it("costs one statement, on a read-only handle and when cold", async () => {
     const files = Array.from({ length: 50 }, (_, i) => ({
       path: `/f${i}`,
       content: String(i),
@@ -262,7 +262,7 @@ describe.each(TEST_ADAPTERS)("readFiles [%s]", (_name, factory) => {
       workspaceId: WS,
     });
     expect(await cold.readFiles(paths)).toEqual(files.map((f) => f.content));
-    expect(counter.n).toBe(2); // the version id, then the read
+    expect(counter.n).toBe(1); // the read resolves the version itself
   });
 
   it("loads a tree cold in two statements: walk, then readFiles", async () => {
