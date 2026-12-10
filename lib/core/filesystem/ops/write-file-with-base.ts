@@ -27,6 +27,7 @@ import type { PreparedBlob } from "../internals/hashes.js";
 import { op } from "./context.js";
 import type { FastWriteTarget, FilesystemOpsContext } from "./context.js";
 import { checkResolution } from "./resolution.js";
+import { versionIdSql } from "../internals/version-sql.js";
 
 const OP = "writeFileWithBase";
 
@@ -95,6 +96,14 @@ export const writeFileWithBase = op(
       );
     };
 
+    // A `null` base: writeFile's one-statement write, when the path is free
+    // and nothing the version inherits can change under it.
+    if (
+      base.kind === "absent" &&
+      (await ctx.tryFusedCreateFile(internal, content))
+    ) {
+      return { outcome: "written", hash: bytesKey(incoming.hash) };
+    }
     const first = await tryFast();
     if (first?.kind === "done") {
       return first.result;
@@ -533,6 +542,9 @@ type FastOutcome =
  * gated on the bump count being 1 (VERSION_LOCKED_CTE always yields its row).
  * `"unchanged"` takes the lock (to confirm the comparison) but bumps nothing.
  * A frozen version (per the snapshot; freezing is permanent) is EPERM.
+ * On a handle that has not resolved its version (`versionId` null), the
+ * client's version statement has locked the row ahead of the snapshot, so
+ * the xmin check passes and the snapshot sees every committed write.
  */
 async function fastStatement(
   workspaceId: string,
@@ -541,6 +553,7 @@ async function fastStatement(
   baseHash: Uint8Array,
   incoming: PreparedBlob
 ): Promise<FastOutcome> {
+  const V = versionIdSql(2);
   let r;
   try {
     r = await client.query<{
@@ -557,7 +570,7 @@ async function fastStatement(
        snap AS MATERIALIZED (
          SELECT v.xmin AS vx, v.frozen_at IS NOT NULL AS frozen
          FROM _ws CROSS JOIN fs_versions v
-         WHERE v.workspace_id = $1 AND v.id = $2
+         WHERE v.workspace_id = $1 AND v.id = ${V}
        ),
        cur AS MATERIALIZED (
          SELECT e.node_type, COALESCE(e.blob_hash, $11) AS stored, a.depth
@@ -566,7 +579,7 @@ async function fastStatement(
          JOIN version_ancestors a
            ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
          WHERE e.workspace_id = $1 AND e.path = $3::ltree
-           AND a.descendant_id = $2
+           AND a.descendant_id = ${V}
          ORDER BY a.depth ASC
          LIMIT 1
        ),
@@ -585,7 +598,7 @@ async function fastStatement(
        ),
        version_lock AS MATERIALIZED (
          SELECT 1 FROM fs_versions
-         WHERE workspace_id = $1 AND id = $2
+         WHERE workspace_id = $1 AND id = ${V}
            AND xmin = (SELECT vx FROM snap)
            AND EXISTS (
              SELECT 1 FROM validation WHERE status IN ('ok', 'unchanged')
@@ -594,7 +607,7 @@ async function fastStatement(
        ),
        version_bump AS (
          UPDATE fs_versions SET last_write_at = now()
-         WHERE workspace_id = $1 AND id = $2
+         WHERE workspace_id = $1 AND id = ${V}
            AND EXISTS (SELECT 1 FROM version_lock)
            AND EXISTS (SELECT 1 FROM validation WHERE status = 'ok')
          RETURNING 1
@@ -613,7 +626,7 @@ async function fastStatement(
          SET blob_hash = $5, size_bytes = $8, mtime = now()
          FROM version_locked
          WHERE bumped = 1
-           AND e.workspace_id = $1 AND e.version_id = $2
+           AND e.workspace_id = $1 AND e.version_id = ${V}
            AND e.path = $3::ltree
          RETURNING 1
        )

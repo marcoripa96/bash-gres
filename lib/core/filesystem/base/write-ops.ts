@@ -875,16 +875,27 @@ export class FsWriteOpsBase extends FsVisibilityBase {
   /**
    * Client and version for a one-statement write (`writeFileWithBase`), or
    * `null` when the write must take the transactional path. On a transaction
-   * facade the client is its transaction.
+   * facade the client is its transaction. On a handle that has not resolved
+   * its version (outside a facade), a client whose version statement finds
+   * and locks the version row ahead of the statement (`resolvingWriteClient`),
+   * with `versionId` null.
    */
   protected fastWriteTarget(): FastWriteTarget | null {
     if (
       !this.permissions.write ||
-      this.cachedVersionId === null ||
       this.maxWorkspaceBytes !== undefined ||
       this.chunking
     ) {
       return null;
+    }
+    if (this.cachedVersionId === null) {
+      return this.txClient
+        ? null
+        : {
+            client: this.resolvingWriteClient(false),
+            versionId: null,
+            statementTimeoutMs: this.statementTimeoutMs,
+          };
     }
     return {
       // Outside a transaction the statement carries its settings.

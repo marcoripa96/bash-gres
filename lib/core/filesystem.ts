@@ -202,6 +202,8 @@ export class PgFileSystem extends FsFusedWritesBase {
         self.validatePathDepth(internalPath);
       },
       fastWriteTarget: () => self.fastWriteTarget(),
+      tryFusedCreateFile: (internalPath, content) =>
+        self.tryFusedWriteFile(internalPath, content, true),
       tryFusedWriteFiles: (paths, targets, ancestors) =>
         self.tryFusedWriteFiles(paths, targets, ancestors),
       toInternalPath: (userPath) => self.toInternalPath(userPath),

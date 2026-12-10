@@ -501,10 +501,18 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    * throws for a status; `false` when the transactional path must run (a
    * transaction facade, the node count near `maxFiles`, too many chunk
    * rows).
+   *
+   * `createOnly` (writeFileWithBase with a `null` base): write only when
+   * nothing is visible at `path` and no ancestor the version reads through
+   * can still change (every one frozen or deleted), else `false` with
+   * nothing written. With a live ancestor, a write to it could make a file
+   * visible after this statement's snapshot; the transactional path locks
+   * the ancestors first.
    */
   protected async tryFusedWriteFile(
     path: string,
-    content: string | Uint8Array
+    content: string | Uint8Array,
+    createOnly = false
   ): Promise<boolean> {
     if (this.txClient) {
       return false;
@@ -541,7 +549,8 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
         path,
         blob,
         known ? null : ancestors,
-        optimistic
+        optimistic,
+        createOnly
       );
       if (first === null) {
         if (optimistic) {
@@ -558,7 +567,8 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
           path,
           blob,
           ancestors,
-          optimistic
+          optimistic,
+          createOnly
         ))!;
       }
     } catch (error) {
@@ -643,7 +653,8 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       sizeBytes: number;
     },
     ancestors: string[] | null,
-    optimistic: boolean
+    optimistic: boolean,
+    createOnly = false
   ): Promise<FusedWriteFileRow | null> {
     const ws = this.workspaceId;
     const quota = this.maxWorkspaceBytes;
@@ -711,6 +722,19 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     if (chunks === null) {
       return null;
     }
+    // Ahead of every other check: whatever else is wrong, the
+    // transactional path decides.
+    const existsCheck = createOnly
+      ? `WHEN t IS NOT NULL THEN 'exists'
+           WHEN EXISTS (
+             SELECT 1 FROM version_ancestors a
+             JOIN fs_versions v
+               ON v.workspace_id = $1 AND v.id = a.ancestor_id
+             WHERE a.workspace_id = $1 AND a.descendant_id = ${V}
+               AND a.ancestor_id <> ${V}
+               AND v.frozen_at IS NULL AND v.deleted_at IS NULL
+           ) THEN 'exists'`
+      : "";
     return this.runFusedChunked<FusedWriteFileRow>(
       target.client,
       `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree, $4::ltree]")},
@@ -723,6 +747,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
        ${nodes.cte}
        validation AS MATERIALIZED (
          SELECT CASE
+           ${existsCheck}
            ${quotaCheck}
            WHEN p = 'directory' THEN
              CASE WHEN t = 'directory' THEN 'eisdir' ${limit} ELSE 'ok' END

@@ -12,7 +12,12 @@ export const filesystemOpsContext: unique symbol = Symbol(
 /** Where a one-statement write runs: see `fastWriteTarget()`. */
 export interface FastWriteTarget {
   client: SqlClient;
-  versionId: number;
+  /**
+   * The version id, or null on a handle that has not resolved it: `client`
+   * then resolves and locks the version row ahead of the statement, which
+   * names the id through `versionIdSql`.
+   */
+  versionId: VersionIdParam;
   statementTimeoutMs: number;
 }
 
@@ -61,6 +66,15 @@ export interface FilesystemOpsContext<TFs> {
    * facade the client is the facade's transaction.
    */
   fastWriteTarget: () => FastWriteTarget | null;
+  /**
+   * writeFile's one-statement write of a new file, only when nothing is
+   * visible at the path and no ancestor of the version can change (see
+   * `tryFusedWriteFile`'s `createOnly`); `false` when nothing was written.
+   */
+  tryFusedCreateFile: (
+    internalPath: string,
+    content: string | Uint8Array
+  ) => Promise<boolean>;
   /**
    * `writeFiles`' write as one statement (see `tryFusedWriteFiles`): the
    * internal paths it created, or `null` for the transactional path.
