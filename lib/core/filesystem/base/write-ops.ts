@@ -734,7 +734,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
     added: number
   ): Promise<() => void> {
     if (added <= 0) {
-      return () => {};
+      return noUndo;
     }
     if (
       this.cachedNodeCount === null ||
@@ -1541,4 +1541,9 @@ export function rethrowMissingChunkTable(e: unknown): never {
     );
   }
   throw e;
+}
+
+/** `reserveNodes`' undo when it reserved nothing. */
+function noUndo(): void {
+  // Nothing to undo.
 }

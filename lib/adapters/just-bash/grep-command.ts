@@ -90,6 +90,11 @@ interface ParsedGrep {
   excludeDir: RegExp[];
 }
 
+/** An accepted option that changes nothing here (no color, no buffering). */
+function noEffect(): void {
+  // Nothing to set.
+}
+
 /** Short options that take no argument, and what they set. */
 const SHORT_FLAGS: Record<string, (p: ParsedGrep) => void> = {
   r: (p) => (p.recursive = true),
@@ -113,7 +118,7 @@ const SHORT_FLAGS: Record<string, (p: ParsedGrep) => void> = {
   h: (p) => (p.withFilename = false),
   H: (p) => (p.withFilename = true),
   // Binary files are skipped anyway.
-  I: () => {},
+  I: noEffect,
 };
 
 const LONG_FLAGS: Record<string, (p: ParsedGrep) => void> = {
@@ -138,14 +143,14 @@ const LONG_FLAGS: Record<string, (p: ParsedGrep) => void> = {
   "no-filename": SHORT_FLAGS["h"]!,
   "with-filename": SHORT_FLAGS["H"]!,
   "no-group-separator": (p) => (p.groupSeparator = null),
-  color: () => {},
-  colour: () => {},
-  "color=never": () => {},
-  "colour=never": () => {},
-  "color=auto": () => {},
-  "colour=auto": () => {},
-  "binary-files=without-match": () => {},
-  "line-buffered": () => {},
+  color: noEffect,
+  colour: noEffect,
+  "color=never": noEffect,
+  "colour=never": noEffect,
+  "color=auto": noEffect,
+  "colour=auto": noEffect,
+  "binary-files=without-match": noEffect,
+  "line-buffered": noEffect,
 };
 
 /** Options that take a value: short letter, long name, how it applies. */

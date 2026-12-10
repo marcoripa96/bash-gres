@@ -97,6 +97,13 @@ export default defineConfig({
         "unicorn/no-await-expression-member": "off",
       },
     },
+    {
+      // As the preset does for test files: in test helpers, benches and dev
+      // scripts, `onnotice: () => {}` silences the driver and
+      // `.catch(() => {})` ignores an expected failure.
+      files: ["tests/**", "bench/**", "scripts/**"],
+      rules: { "no-empty-function": "off" },
+    },
   ],
   ignorePatterns: [
     ...core.ignorePatterns,
