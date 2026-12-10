@@ -1,3 +1,4 @@
+import { blobLookup } from "./filesystem/internals/entry-shapes.js";
 import { compileGrepPattern, GrepPatternError } from "./grep-pattern.js";
 import {
   grepQuery,
@@ -655,8 +656,7 @@ export class PgFileSystem extends FsFusedWritesBase {
               ${textExpr} AS chunk_text,
               ${binaryExpr} AS chunk_binary
        FROM picked
-       LEFT JOIN fs_blobs b
-         ON b.workspace_id = $1 AND b.hash = picked.blob_hash`,
+       ${blobLookup("b", "picked.blob_hash")}`,
       params
     );
 
@@ -773,8 +773,7 @@ export class PgFileSystem extends FsFusedWritesBase {
        blob AS (
          SELECT b.content, b.binary_data
          FROM picked
-         LEFT JOIN fs_blobs b
-           ON b.workspace_id = $1 AND b.hash = picked.blob_hash
+         ${blobLookup("b", "picked.blob_hash")}
        ),
        raw AS (
          SELECT string_to_array(content, E'\n') AS arr,

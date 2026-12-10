@@ -238,6 +238,16 @@ describe("plans for a workspace the statistics do not know", () => {
     ["getUsage", FILES, (fs) => fs.getUsage({ includeAcrossVersions: true })],
     // Each link of the chain is one lookup in the same statement.
     ["readFile", 1, (fs) => fs.readFile(pathOf(3))],
+    [
+      "readFileLines",
+      1,
+      (fs) => fs.readFileLines(pathOf(5), { offset: 2, limit: 3 }),
+    ],
+    [
+      "readFileRange",
+      1,
+      (fs) => fs.readFileRange(pathOf(7), { offset: 10, limit: 20 }),
+    ],
     ["readFile through 3 links", 4, (fs) => fs.readFile("/links/l2")],
     ["realpath through 3 links", 4, (fs) => fs.realpath("/links/l2")],
     ["diff", FILES, (fs) => fs.diff("fork")],

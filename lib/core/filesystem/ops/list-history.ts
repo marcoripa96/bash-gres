@@ -101,10 +101,9 @@ export const listHistory = op(
         ).rows;
       } else {
         // The page and its changes in one statement: version rows (`v`)
-        // and change rows (`c`), in (owner_v, path) order: CTE scans keep
-        // the plan serial, and Append returns its branches' rows as they
-        // come, so the changes keep their ORDER BY (a row_number() to sort
-        // them by again costs more than the round trip saved).
+        // and change rows (`c`). UNION ALL promises no order, so both are
+        // sorted here: versions by depth, each version's changes by path in
+        // ltree order (`compareLtree`).
         const pathsOnly = changesMode === "paths";
         params.push(limit, includeRoot);
         const pageIds = `SELECT p.id FROM (
@@ -149,10 +148,14 @@ export const listHistory = op(
         versionRows = r.rows
           .filter((row) => row.kind === "v")
           .sort((a, b) => Number(a.ord) - Number(b.ord));
-        for (const row of r.rows) {
-          if (row.kind !== "c") {
-            continue;
-          }
+        const changeRows = r.rows
+          .filter((row) => row.kind === "c")
+          .sort(
+            (x, y) =>
+              Number(x.owner_v) - Number(y.owner_v) ||
+              compareLtree(String(x.path), String(y.path))
+          );
+        for (const row of changeRows) {
           const owner = Number(row.owner_v);
           const list = changesByVersion.get(owner) ?? [];
           list.push(mapPageChange(ctx, row, pathsOnly));
@@ -192,6 +195,21 @@ export const listHistory = op(
     });
   }
 );
+
+/**
+ * ltree's order on the text form: label by label (bytes; encoded labels are
+ * ASCII), a label before any longer one it prefixes, fewer labels first.
+ */
+function compareLtree(a: string, b: string): number {
+  const x = a.split(".");
+  const y = b.split(".");
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    if (x[i] !== y[i]) {
+      return x[i]! < y[i]! ? -1 : 1;
+    }
+  }
+  return x.length - y.length;
+}
 
 function encodeCursor(depth: number, id: number): string {
   return Buffer.from(JSON.stringify({ depth, id })).toString("base64url");
