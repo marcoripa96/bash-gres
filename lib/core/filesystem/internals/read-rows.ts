@@ -70,9 +70,15 @@ export async function fetchReadRows(
             b.content AS blob_content,
             b.binary_data AS blob_binary_data
      FROM budgeted
-     LEFT JOIN fs_blobs b
-       ON budgeted.shipped
-      AND b.workspace_id = $1 AND b.hash = budgeted.blob_hash`,
+     -- OFFSET 0: a primary-key lookup per shipped file. As a join, a low
+     -- estimate of the workspace's blobs scans them all per file.
+     LEFT JOIN LATERAL (
+       SELECT b.content, b.binary_data
+       FROM fs_blobs b
+       WHERE budgeted.shipped
+         AND b.workspace_id = $1 AND b.hash = budgeted.blob_hash
+       OFFSET 0
+     ) b ON true`,
     [
       workspaceId,
       [...ltToInternal.keys()],

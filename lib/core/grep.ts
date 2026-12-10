@@ -22,6 +22,13 @@ export const GREP_TRGM_INDEX = "idx_fs_blobs_content_trgm";
  */
 export const GREP_PROBE_LIMIT = 5000;
 
+/**
+ * Up to this many entries in scope, the scan branch looks their blobs up
+ * by primary key; past it, it reads the workspace's blobs with a hashed
+ * membership test, which is cheaper once the scope is most of them.
+ */
+export const GREP_SCOPE_LOOKUP_LIMIT = 5000;
+
 /** What a grep statement returns. */
 export type GrepMode =
   | {
@@ -327,12 +334,20 @@ export async function grepQuery(
      )`,
       `inv_paths AS MATERIALIZED (
        SELECT DISTINCT e.path
-       FROM fs_entries e
-       WHERE e.workspace_id = $1
-         AND e.blob_hash IN (SELECT hash FROM probe)
-         AND e.path <@ ANY (${scopes})
-         AND ${exc.sql}
-         AND ${mnt.sql}
+       FROM probe p
+       CROSS JOIN LATERAL (
+         -- OFFSET 0: a lookup per matching blob (idx_fs_entries_blob_hash),
+         -- never flattened into a semi-join that a low estimate of the
+         -- workspace's entries drives from the entries, rescanning probe.
+         SELECT e.path
+         FROM fs_entries e
+         WHERE e.workspace_id = $1
+           AND e.blob_hash = p.hash
+           AND e.path <@ ANY (${scopes})
+           AND ${exc.sql}
+           AND ${mnt.sql}
+         OFFSET 0
+       ) e
      )`
     );
     inverted = "(SELECT inverted FROM grep_mode)";
@@ -375,9 +390,38 @@ export async function grepQuery(
     opts.invert
       ? "true"
       : `CASE WHEN octet_length(b.content) > 0 THEN ${pred.content(wholeContent())} ELSE false END`;
-  /** The blobs of the entries in scope, any version: a superset to scan. */
-  const scopeBlobs = `SELECT e.blob_hash FROM fs_entries e
-           WHERE e.workspace_id = $1 AND e.path <@ ANY (${scopes})`;
+  /**
+   * The blobs of the entries in scope, any version: a superset to scan.
+   * `scanBlobs` reads them one of two ways, picked at run time like
+   * `grep_mode` (`scope_size` counts at most `GREP_SCOPE_LOOKUP_LIMIT + 1`
+   * entries): a small scope as `b.hash = ANY (ARRAY(...))`, an index
+   * condition on the primary key, so cost follows the scope; a large one as
+   * a hashed membership filter (`IN ... IS TRUE`) over the workspace's
+   * blobs, the cheaper way to read most of them. Neither is a join: as a
+   * semi-join, a low estimate of the workspace's entries runs a nested loop
+   * that rescans them per blob.
+   */
+  const scopeEntries = `SELECT e.blob_hash FROM fs_entries e
+               WHERE e.workspace_id = $1 AND e.path <@ ANY (${scopes})
+                 AND e.blob_hash IS NOT NULL`;
+  const scopeSizeCte = () => {
+    const limit = `${params.add(GREP_SCOPE_LOOKUP_LIMIT)}::int`;
+    return `scope_size AS MATERIALIZED (
+       SELECT count(*) <= ${limit} AS small
+       FROM (${scopeEntries} LIMIT ${limit} + 1) s
+     )`;
+  };
+  /**
+   * `select(where)` over the blobs in scope, `where` added first to its
+   * filter (a one-time filter that turns the branch off before the scope
+   * is read).
+   */
+  const scanBlobs = (select: (where: string) => string, where = "true") =>
+    `${select(`${where} AND (SELECT small FROM scope_size)
+             AND b.hash = ANY (ARRAY(${scopeEntries}))`)}
+         UNION ALL
+         ${select(`${where} AND NOT (SELECT small FROM scope_size)
+             AND (b.hash IN (${scopeEntries})) IS TRUE`)}`;
 
   if (mode.kind === "count" || mode.kind === "files") {
     const result =
@@ -410,15 +454,19 @@ export async function grepQuery(
     // With -l, only matching files are needed: the inverted branch
     // starts from the matches. With -L every text file is listed.
     const withMatch = mode.kind === "files" && mode.withMatch;
-    const scanMatches = `SELECT b.hash FROM fs_blobs b
+    const scanMatches = (where?: string) =>
+      scanBlobs(
+        (w) => `SELECT b.hash FROM fs_blobs b
            WHERE b.workspace_id = $1
-             AND b.hash IN (${scopeBlobs})
-             AND ${blobMayMatch()}`;
+             AND ${w}
+             AND ${blobMayMatch()}`,
+        where
+      );
     // The matching blobs are computed once (MATERIALIZED) and tested by
     // membership: the planner estimates the visible files at about one
     // row, and as a join it would rescan the matches once per file.
     if (withMatch) {
-      return `${withCtes([`scan_matches AS MATERIALIZED (${scanMatches})`])}SELECT path::text AS path, ${cap()} > 0 AS v FROM (
+      return `${withCtes([scopeSizeCte(), `scan_matches AS MATERIALIZED (${scanMatches()})`])}SELECT path::text AS path, ${cap()} > 0 AS v FROM (
          SELECT f.path FROM (${invFiles}) f WHERE ${inverted}
          UNION ALL
          SELECT v.path FROM (${files}) v
@@ -429,11 +477,11 @@ export async function grepQuery(
     }
     const matches =
       probe === "none"
-        ? scanMatches
+        ? scanMatches()
         : `SELECT hash FROM probe WHERE ${inverted}
          UNION ALL
-         ${scanMatches} AND NOT ${inverted}`;
-    return `${withCtes([`matches AS MATERIALIZED (${matches})`])}SELECT v.path::text AS path,
+         ${scanMatches(`NOT ${inverted}`)}`;
+    return `${withCtes([scopeSizeCte(), `matches AS MATERIALIZED (${matches})`])}SELECT v.path::text AS path,
               ${cap()} > 0 AND (v.blob_hash IN (SELECT hash FROM matches)) IS TRUE AS v
        FROM (${files}) v
        WHERE ${textFile("v.blob_hash")}
@@ -468,27 +516,37 @@ export async function grepQuery(
            GROUP BY b.workspace_id, b.hash`;
     const counts =
       probe === "none"
-        ? agg(`b.hash IN (${scopeBlobs})`)
+        ? scanBlobs(agg)
         : `${agg(`(b.hash IN (SELECT hash FROM probe)) IS TRUE AND ${inverted}`)}
          UNION ALL
-         ${agg(`b.hash IN (${scopeBlobs}) AND NOT ${inverted}`)}`;
+         ${scanBlobs(agg, `NOT ${inverted}`)}`;
     // Computed once (MATERIALIZED): the visible files are estimated at
     // about one row, and the aggregate would otherwise be the inner side
     // of a nested loop, re-run per file.
+    // FULL JOIN: a nested loop cannot run one, so counts is hashed or
+    // merged whatever the estimates (a LEFT JOIN with both sides estimated
+    // at one row rescans counts per file). A row of counts alone has no
+    // file and fails textFile (an EXISTS, not strict, so the planner keeps
+    // the join FULL).
     const count = `least(coalesce(m.c, 0), ${cap()})`;
     const value = mode.kind === "count" ? count : `${count} > 0`;
-    return `${withCtes([`counts AS MATERIALIZED (${counts})`])}SELECT v.path::text AS path, ${value} AS v
+    return `${withCtes([scopeSizeCte(), `counts AS MATERIALIZED (${counts})`])}SELECT v.path::text AS path, ${value} AS v
        FROM (${files}) v
-       LEFT JOIN counts m ON m.hash = v.blob_hash
+       FULL JOIN counts m ON m.hash = v.blob_hash
        WHERE ${textFile("v.blob_hash")}
        ORDER BY v.path`;
   }
 
-  /** The blob is text: binary files are skipped, as GNU grep's -I. */
+  /**
+   * The blob is text: binary files are skipped, as GNU grep's -I. OFFSET 0
+   * keeps the EXISTS a lookup per file on the primary key: as a semi-join,
+   * a low estimate of the workspace's blobs scans them all per file.
+   */
   function textFile(hash: string): string {
     return `EXISTS (SELECT 1 FROM fs_blobs t
               WHERE t.workspace_id = $1 AND t.hash = ${hash}
-                AND t.content IS NOT NULL)`;
+                AND t.content IS NOT NULL
+              OFFSET 0)`;
   }
 
   // -- Lines mode.

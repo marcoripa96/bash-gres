@@ -181,6 +181,19 @@ export function needsBlobContent(mode: DiffContentMode): boolean {
   return mode.content || mode.unified !== null;
 }
 
+/**
+ * `LEFT JOIN` of a blob's content as `alias`: a primary-key lookup per row
+ * (OFFSET 0). As a plain join, a low estimate of the workspace's blobs
+ * scans them all per row.
+ */
+export function blobLookup(alias: string, hash: string): string {
+  return `LEFT JOIN LATERAL (
+         SELECT b.content, b.binary_data FROM fs_blobs b
+         WHERE b.workspace_id = $1 AND b.hash = ${hash}
+         OFFSET 0
+       ) ${alias} ON true`;
+}
+
 /** An `fs_blobs` row's two content columns. */
 /**
  * One side of a conflict as a `MergeResolver` receives it: the public shape

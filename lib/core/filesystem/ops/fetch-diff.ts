@@ -1,6 +1,7 @@
 import { ltreeToPath } from "../../path-encoding.js";
 import type { SqlClient, SqlParam, VersionDiffEntry } from "../../types.js";
 import {
+  blobLookup,
   classifyDiffChange,
   fillDiffContent,
   mapDiffSide,
@@ -71,11 +72,9 @@ export const fetchDiff = op(
     const tContentCols = includeContent
       ? FULL_T_CONTENT_COLS
       : NULL_T_CONTENT_COLS;
-    const oBlobJoin = includeContent
-      ? `LEFT JOIN fs_blobs ob ON ob.workspace_id = $1 AND ob.hash = ours.blob_hash`
-      : "";
+    const oBlobJoin = includeContent ? blobLookup("ob", "ours.blob_hash") : "";
     const tBlobJoin = includeContent
-      ? `LEFT JOIN fs_blobs tb ON tb.workspace_id = $1 AND tb.hash = theirs.blob_hash`
+      ? blobLookup("tb", "theirs.blob_hash")
       : "";
 
     const sql = `

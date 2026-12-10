@@ -1,0 +1,263 @@
+/**
+ * Plans for a workspace the statistics do not know yet. ANALYZE ran after
+ * another workspace was loaded, not after this one: the planner estimates
+ * `workspace_id = <this one>` at about one row, the state of every new
+ * tenant until autovacuum analyzes the tables. A join whose inner side is
+ * not a lookup on its full key then becomes a nested loop that rescans the
+ * workspace per row.
+ *
+ * Each read is run under EXPLAIN (ANALYZE, BUFFERS) and must stay linear
+ * in what it reads: buffers (an index rescanned per row) and rows removed by
+ * join filters (a CTE rescanned per row, which touches no buffer). A
+ * collapsed plan exceeds both by orders of magnitude. Neither count depends
+ * on the machine's speed, so the bounds hold on CI.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+
+import { PgFileSystem } from "../lib/core/filesystem.js";
+import { GREP_TRGM_INDEX } from "../lib/core/grep.js";
+import { setup } from "../lib/core/setup.js";
+import type { QueryResult, SqlParam } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { createTestClient, resetWorkspace } from "./helpers.js";
+import type { SqlClient } from "./helpers.js";
+
+const FILES = 1500;
+/** Files the "big" version rewrites. */
+const BIG = 1000;
+const KNOWN = "plans-known";
+const NEW = "plans-new";
+const TABLES = [
+  "fs_entries",
+  "fs_blobs",
+  "fs_versions",
+  "version_ancestors",
+  "fs_version_roots",
+  "fs_version_merges",
+];
+/** Buffers per file a read may touch (good plans: about 10). */
+const PER_FILE = 40;
+
+const DIRS = ["docs", "src/app", "src/lib", "notes", "data"];
+const pathOf = (i: number) =>
+  `/${DIRS[i % DIRS.length]}/f${String(i).padStart(5, "0")}.md`;
+function body(i: number): string {
+  const lines = [`# File ${i}`];
+  for (let l = 0; l < 20; l++) {
+    lines.push(
+      `Line ${l} of file ${i}: ${l % 7 === 0 ? "TODO revisit" : "plain"}`
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+async function seed(client: SqlClient, ws: string): Promise<void> {
+  await resetWorkspace(client, ws);
+  const fs = new PgFileSystem({ db: client, workspaceId: ws });
+  await fs.init();
+  await fs.writeFiles(
+    Array.from({ length: FILES }, (_, i) => ({
+      path: pathOf(i),
+      content: body(i),
+    }))
+  );
+  await fs.fork("fork");
+  const fork = new PgFileSystem({
+    db: client,
+    workspaceId: ws,
+    version: "fork",
+  });
+  await fork.writeFiles(
+    Array.from({ length: 30 }, (_, k) => ({
+      path: pathOf(k * 7),
+      content: "changed\n",
+    }))
+  );
+  // A version that rewrote most files: many parent lookups.
+  await fs.fork("big");
+  const big = new PgFileSystem({ db: client, workspaceId: ws, version: "big" });
+  await big.writeFiles(
+    Array.from({ length: BIG }, (_, k) => ({
+      path: pathOf(k),
+      content: `big ${k}\n`,
+    }))
+  );
+}
+
+interface Explained {
+  buffers: number;
+  /** Rows removed by join filters, over all loops of all nodes. */
+  joinFiltered: number;
+  sql: string;
+}
+
+type PlanNode = Record<string, unknown> & { Plans?: PlanNode[] };
+
+function joinFiltered(node: PlanNode): number {
+  const removed = Number(node["Rows Removed by Join Filter"] ?? 0);
+  const loops = Number(node["Actual Loops"] ?? 1);
+  return (
+    removed * loops +
+    (node.Plans ?? []).reduce((sum, child) => sum + joinFiltered(child), 0)
+  );
+}
+
+/**
+ * A client that runs each statement under EXPLAIN (ANALYZE, BUFFERS) first
+ * and records its buffers, then runs it for its rows.
+ */
+function explaining(inner: SqlClient, log: Explained[]): SqlClient {
+  const wrap = (c: SqlClient): SqlClient => ({
+    async query<T>(text: string, params?: SqlParam[]): Promise<QueryResult<T>> {
+      if (
+        /^\s*(WITH|SELECT)\b/i.test(text) &&
+        !/^\s*SELECT set_config/i.test(text)
+      ) {
+        const r = await c.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`,
+          params
+        );
+        const plan = r.rows[0]!["QUERY PLAN"][0].Plan;
+        log.push({
+          buffers:
+            Number(plan["Shared Hit Blocks"] ?? 0) +
+            Number(plan["Shared Read Blocks"] ?? 0),
+          joinFiltered: joinFiltered(plan),
+          sql: text,
+        });
+      }
+      return c.query<T>(text, params);
+    },
+    transaction: (fn) => c.transaction((tx) => fn(wrap(tx))),
+  });
+  return wrap(inner);
+}
+
+describe("plans for a workspace the statistics do not know", () => {
+  const { client, sql } = createTestClient();
+  const log: Explained[] = [];
+  let fs: PgFileSystem;
+
+  beforeAll(async () => {
+    await ensureSetup();
+    await setup(client, {
+      enableRLS: false,
+      enableFullTextSearch: false,
+      enableTrigramSearch: true,
+    });
+    // No autovacuum while the test runs: it would analyze the new tenant.
+    for (const t of TABLES) {
+      await client.query(`ALTER TABLE ${t} SET (autovacuum_enabled = off)`);
+    }
+    await seed(client, KNOWN);
+    await client.query(`ANALYZE ${TABLES.join(", ")}`);
+    await seed(client, NEW);
+    fs = new PgFileSystem({ db: explaining(client, log), workspaceId: NEW });
+  });
+
+  afterAll(async () => {
+    for (const t of TABLES) {
+      await client.query(`ALTER TABLE ${t} RESET (autovacuum_enabled)`);
+    }
+    await client.query(`DROP INDEX IF EXISTS ${GREP_TRGM_INDEX}`);
+    await resetWorkspace(client, KNOWN);
+    await resetWorkspace(client, NEW);
+    await sql.end();
+  });
+
+  const fork = (version = "fork") =>
+    new PgFileSystem({
+      db: explaining(client, log),
+      workspaceId: NEW,
+      version,
+    });
+
+  /** Each read, with the number of files it has to look at. */
+  const cases: [string, number, () => Promise<unknown>][] = [
+    [
+      "readFiles",
+      50,
+      () => fs.readFiles(Array.from({ length: 50 }, (_, k) => pathOf(k * 3))),
+    ],
+    ["getUsage", FILES, () => fs.getUsage({ includeAcrossVersions: true })],
+    ["grepCount", FILES, () => fs.grepCount("TODO revisit", { path: "/" })],
+    ["grepFiles", FILES, () => fs.grepFiles("TODO revisit", { path: "/" })],
+    [
+      "grepFiles -L",
+      FILES,
+      () => fs.grepFiles("TODO revisit", { path: "/", withMatch: false }),
+    ],
+    [
+      "grep lines",
+      FILES,
+      () => fs.grep("Line [0-9]+ of file 1[0-9]{3}", { path: "/", limit: 100 }),
+    ],
+    [
+      "listHistory paths",
+      FILES,
+      () => fs.listHistory({ limit: 20, includeChanges: "paths" }),
+    ],
+    [
+      "listHistory paths (fork)",
+      FILES,
+      () => fork().listHistory({ limit: 20, includeChanges: "paths" }),
+    ],
+    [
+      "versionDiff",
+      30,
+      async () => {
+        const f = fork();
+        const [head] = (await f.listHistory({ limit: 1 })).entries;
+        return f.versionDiff(head!.versionId, { includeContent: true });
+      },
+    ],
+    [
+      "diff with content",
+      FILES,
+      () => fs.diff("fork", { includeContent: true }),
+    ],
+    [
+      "listHistory full (big version)",
+      FILES,
+      () => fork("big").listHistory({ limit: 20, includeChanges: true }),
+    ],
+    [
+      "versionDiff (big version)",
+      BIG,
+      async () => {
+        const f = fork("big");
+        const [head] = (await f.listHistory({ limit: 1 })).entries;
+        return f.versionDiff(head!.versionId);
+      },
+    ],
+  ];
+
+  async function expectLinear(scale: number, run: () => Promise<unknown>) {
+    log.length = 0;
+    await run();
+    for (const e of log) {
+      expect(e.buffers, e.sql).toBeLessThan(PER_FILE * scale + 200);
+      expect(e.joinFiltered, e.sql).toBeLessThan(scale + 200);
+    }
+  }
+
+  for (const [name, scale, run] of cases) {
+    it(`${name}: stays linear in the files it reads`, async () => {
+      await fs.exists("/");
+      await expectLinear(scale, run);
+    }, 120_000);
+  }
+
+  it("the scan branch (no trigram index) stays linear too", async () => {
+    await client.query(`DROP INDEX IF EXISTS ${GREP_TRGM_INDEX}`);
+    await expectLinear(FILES, () =>
+      fs.grepCount("TODO revisit", { path: "/" })
+    );
+    await expectLinear(FILES, () =>
+      fs.grepFiles("TODO revisit", { path: "/" })
+    );
+    await expectLinear(FILES, () =>
+      fs.grepFiles("TODO revisit", { path: "/", withMatch: false })
+    );
+  }, 120_000);
+});

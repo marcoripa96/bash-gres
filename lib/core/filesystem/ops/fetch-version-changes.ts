@@ -1,6 +1,7 @@
 import { ltreeToPath } from "../../path-encoding.js";
 import type { SqlClient, SqlParam, VersionDiffEntry } from "../../types.js";
 import {
+  blobLookup,
   fillDiffContent,
   mapDiffSide,
   needsBlobContent,
@@ -87,6 +88,48 @@ const FULL_P_CONTENT_COLS = `
  * scans. When `includeContent` is on (and `pathsOnly` is off), LEFT JOINs
  * `fs_blobs` on both sides and returns text content on each entry.
  */
+/**
+ * `parent_visible`: the parent's visible entry (not a tombstone) at each
+ * written path, keyed by path. Set-based and statistics-proof: per
+ * ancestor of the parent (`parentClause` names it), one primary-key scan
+ * over the written paths (`path = ANY (paths)`, sorted keys), then the
+ * nearest per path. Cost follows the writes times the ancestor depth,
+ * never the parent's whole tree. As a semi-join on the writes, a low
+ * estimate of the workspace's entries reads the parent's whole tree.
+ */
+export function parentVisibleCte(parentClause: string, paths: string): string {
+  return `parent_visible AS MATERIALIZED (
+         SELECT * FROM (
+           SELECT DISTINCT ON (e.path)
+             e.path, e.node_type, e.blob_hash, e.symlink_target,
+             e.mode, e.size_bytes, e.mtime
+           FROM version_ancestors a
+           CROSS JOIN LATERAL (
+             SELECT e.* FROM fs_entries e
+             WHERE e.workspace_id = $1
+               AND e.version_id = a.ancestor_id
+               AND e.path = ANY (${paths})
+             OFFSET 0
+           ) e
+           WHERE a.workspace_id = $1
+             ${parentClause}
+           ORDER BY e.path, a.depth
+         ) nearest
+         WHERE nearest.node_type != 'tombstone'
+       )`;
+}
+
+/**
+ * Joins the writes to `parent_visible` as `pv`. FULL JOIN: a nested loop
+ * cannot run one, so it is hashed or merged whatever the estimates (both
+ * CTEs are estimated at about one row; a LEFT JOIN would rescan
+ * parent_visible per write). It returns what a LEFT JOIN would: every
+ * parent_visible path is a written path. Keep the WHERE above it
+ * non-strict for the writes (the cursor is applied inside v_writes), or
+ * Postgres reduces it to a LEFT JOIN.
+ */
+export const PARENT_VISIBLE_JOIN = "FULL JOIN parent_visible pv";
+
 export const fetchVersionChanges = op(
   async <TFs>(
     ctx: FilesystemOpsContext<TFs>,
@@ -128,12 +171,8 @@ export const fetchVersionChanges = op(
     const pContentCols = withContent
       ? FULL_P_CONTENT_COLS
       : NULL_P_CONTENT_COLS;
-    const oBlobJoin = withContent
-      ? `LEFT JOIN fs_blobs ob ON ob.workspace_id = $1 AND ob.hash = w.blob_hash`
-      : "";
-    const pBlobJoin = withContent
-      ? `LEFT JOIN fs_blobs pb ON pb.workspace_id = $1 AND pb.hash = pv.blob_hash`
-      : "";
+    const oBlobJoin = withContent ? blobLookup("ob", "w.blob_hash") : "";
+    const pBlobJoin = withContent ? blobLookup("pb", "pv.blob_hash") : "";
 
     const sql =
       parentVersionId === null
@@ -156,7 +195,7 @@ export const fetchVersionChanges = op(
           ${cursorClause}
         ORDER BY w.path
        ${limitClause}`
-        : `WITH v_writes AS (
+        : `WITH v_writes AS MATERIALIZED (
          SELECT w.path, w.node_type, w.blob_hash, w.symlink_target,
                 w.mode, w.size_bytes, w.mtime
          FROM fs_entries w
@@ -165,25 +204,9 @@ export const fetchVersionChanges = op(
             AND w.path       <@ $3::ltree
             AND ${exc.sql}
             AND ${mnt.sql}
+            ${cursorClause}
         ),
-       parent_visible_raw AS (
-         SELECT DISTINCT ON (e.path)
-           e.path, e.node_type, e.blob_hash, e.symlink_target,
-           e.mode, e.size_bytes, e.mtime
-         FROM fs_entries e
-         JOIN version_ancestors a
-           ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
-         WHERE e.workspace_id = $1
-           ${parentClause}
-           AND e.path IN (SELECT path FROM v_writes)
-         ORDER BY e.path, a.depth ASC
-       ),
-       parent_visible AS (
-         SELECT path AS pv_path, node_type, blob_hash, symlink_target,
-                mode, size_bytes, mtime
-         FROM parent_visible_raw
-         WHERE node_type != 'tombstone'
-       )
+       ${parentVisibleCte(parentClause, "ARRAY(SELECT path FROM v_writes)")}
        SELECT
          w.path::text AS path,
          (CASE WHEN w.node_type = 'tombstone' THEN NULL ELSE w.node_type END) AS o_type,
@@ -193,7 +216,7 @@ export const fetchVersionChanges = op(
          ${pShapeCols},
          ${pContentCols}
        FROM v_writes w
-       LEFT JOIN parent_visible pv ON pv.pv_path = w.path
+       ${PARENT_VISIBLE_JOIN} ON pv.path = w.path
        ${oBlobJoin}
        ${pBlobJoin}
        WHERE (w.node_type != 'tombstone' OR pv.node_type IS NOT NULL)
@@ -205,7 +228,6 @@ export const fetchVersionChanges = op(
            OR w.symlink_target IS DISTINCT FROM pv.symlink_target
            OR w.blob_hash IS DISTINCT FROM pv.blob_hash
          )
-         ${cursorClause}
        ORDER BY w.path
        ${limitClause}`;
 

@@ -43,11 +43,11 @@ const FULL_O_SHAPE = `
   (CASE WHEN w.o_node_type = 'tombstone' THEN NULL ELSE w.o_mtime          END) AS o_mtime`;
 
 const FULL_P_SHAPE = `
-  pv.p_blob_hash      AS p_hash,
-  pv.p_symlink_target AS p_link,
-  pv.p_mode           AS p_mode,
-  pv.p_size_bytes     AS p_size,
-  pv.p_mtime          AS p_mtime`;
+  w.p_blob_hash      AS p_hash,
+  w.p_symlink_target AS p_link,
+  w.p_mode           AS p_mode,
+  w.p_size_bytes     AS p_size,
+  w.p_mtime          AS p_mtime`;
 
 /**
  * Single batched query that computes per-version changes for an entire
@@ -56,8 +56,8 @@ const FULL_P_SHAPE = `
  * side and resolves parent visibility per (owner_version, path).
  *
  * Root entries (parent_version_id IS NULL) flow through the same query —
- * the closure-table join naturally yields no parent rows for them, so all
- * their writes surface as `added`.
+ * the parent lookup is skipped for them, so all their writes surface as
+ * `added`.
  *
  * Returns a map keyed by `versionId` for easy zip-up with the page rows.
  * Versions in `versionIds` with no changes get an empty array; missing
@@ -87,15 +87,24 @@ export const fetchPageChanges = op(
     const oShape = pathsOnly ? NULL_O_SHAPE : FULL_O_SHAPE;
     const pShape = pathsOnly ? NULL_P_SHAPE : FULL_P_SHAPE;
 
+    // The writes of each page version: a range scan of the primary key
+    // per version (OFFSET 0 keeps it apart: as a join, a low estimate of
+    // the workspace's entries drives it from the entries). The parent's
+    // visible entry at each written path is found set-based, per ancestor
+    // of the parent one primary-key scan over that version's written paths
+    // (`path = ANY (paths)`), so cost follows the writes times the ancestor
+    // depth. Root versions have no parent: all their writes are added.
+    // FULL JOIN: see PARENT_VISIBLE_JOIN.
     const sql = `
-    WITH page_versions AS (
-      SELECT v.id AS owner_v, v.parent_version_id
+    WITH page_versions AS MATERIALIZED (
+      SELECT v.id AS owner_v, v.parent_version_id AS parent_v
       FROM fs_versions v
       WHERE v.workspace_id = $1 AND v.id = ANY($2::bigint[])
     ),
-    v_writes AS (
+    v_writes AS MATERIALIZED (
       SELECT
-        e.version_id            AS owner_v,
+        pg.owner_v,
+        pg.parent_v,
         e.path,
         e.node_type             AS o_node_type,
         e.blob_hash             AS o_blob_hash,
@@ -103,63 +112,79 @@ export const fetchPageChanges = op(
         e.mode                  AS o_mode,
         e.size_bytes            AS o_size_bytes,
         e.mtime                 AS o_mtime
-      FROM fs_entries e
-      WHERE e.workspace_id = $1
-        AND e.version_id = ANY($2::bigint[])
-        AND e.path <@ $3::ltree
-        AND ${exc.sql}
-        AND ${mnt.sql}
+      FROM page_versions pg
+      CROSS JOIN LATERAL (
+        SELECT e.* FROM fs_entries e
+        WHERE e.workspace_id = $1
+          AND e.version_id = pg.owner_v
+          AND e.path <@ $3::ltree
+          AND ${exc.sql}
+          AND ${mnt.sql}
+        OFFSET 0
+      ) e
     ),
-    -- For each (owner_v, path) in v_writes whose owner has a parent,
-    -- find the deepest-ancestor entry of the parent that covers that path.
-    parent_visible_raw AS (
-      SELECT DISTINCT ON (w.owner_v, w.path)
-        w.owner_v          AS owner_v,
-        w.path             AS path,
-        e.node_type        AS p_node_type,
-        e.blob_hash        AS p_blob_hash,
-        e.symlink_target   AS p_symlink_target,
-        e.mode             AS p_mode,
-        e.size_bytes       AS p_size_bytes,
-        e.mtime            AS p_mtime,
-        a.depth            AS depth
-      FROM v_writes w
-      JOIN page_versions pv ON pv.owner_v = w.owner_v
-                            AND pv.parent_version_id IS NOT NULL
-      JOIN version_ancestors a
-        ON a.workspace_id = $1 AND a.descendant_id = pv.parent_version_id
-      JOIN fs_entries e
-        ON e.workspace_id = $1
-       AND e.version_id   = a.ancestor_id
-       AND e.path         = w.path
-      ORDER BY w.owner_v, w.path, a.depth ASC
+    written_paths AS MATERIALIZED (
+      SELECT pg.owner_v, pg.parent_v,
+             ARRAY(SELECT w.path FROM v_writes w WHERE w.owner_v = pg.owner_v) AS paths
+      FROM page_versions pg
+      WHERE pg.parent_v IS NOT NULL
     ),
-    parent_visible AS (
-      SELECT owner_v, path,
-             p_node_type, p_blob_hash, p_symlink_target,
-             p_mode, p_size_bytes, p_mtime
-      FROM parent_visible_raw
-      WHERE p_node_type != 'tombstone'
+    parent_visible AS MATERIALIZED (
+      SELECT * FROM (
+        SELECT DISTINCT ON (wp.owner_v, e.path)
+          wp.owner_v,
+          e.path,
+          e.node_type        AS p_node_type,
+          e.blob_hash        AS p_blob_hash,
+          e.symlink_target   AS p_symlink_target,
+          e.mode             AS p_mode,
+          e.size_bytes       AS p_size_bytes,
+          e.mtime            AS p_mtime
+        FROM written_paths wp
+        CROSS JOIN LATERAL (
+          SELECT a.ancestor_id, a.depth FROM version_ancestors a
+          WHERE a.workspace_id = $1 AND a.descendant_id = wp.parent_v
+          OFFSET 0
+        ) a
+        CROSS JOIN LATERAL (
+          SELECT e.* FROM fs_entries e
+          WHERE e.workspace_id = $1
+            AND e.version_id = a.ancestor_id
+            AND e.path = ANY (wp.paths)
+          OFFSET 0
+        ) e
+        ORDER BY wp.owner_v, e.path, a.depth
+      ) nearest
+      WHERE nearest.p_node_type != 'tombstone'
     )
+    -- Sorted before the output columns are computed: narrower rows to sort.
     SELECT
       w.owner_v::bigint AS owner_v,
       w.path::text      AS path,
       (CASE WHEN w.o_node_type = 'tombstone' THEN NULL ELSE w.o_node_type END) AS o_type,
       ${oShape},
-      pv.p_node_type AS p_type,
+      w.p_node_type AS p_type,
       ${pShape}
-    FROM v_writes w
-    LEFT JOIN parent_visible pv
-      ON pv.owner_v = w.owner_v AND pv.path = w.path
-    WHERE (w.o_node_type != 'tombstone' OR pv.p_node_type IS NOT NULL)
-      AND (
-        w.o_node_type = 'tombstone'
-        OR pv.p_node_type IS NULL
-        OR w.o_node_type != pv.p_node_type
-        OR w.o_mode != pv.p_mode
-        OR w.o_symlink_target IS DISTINCT FROM pv.p_symlink_target
-        OR w.o_blob_hash IS DISTINCT FROM pv.p_blob_hash
-      )
+    FROM (
+      SELECT
+        w.owner_v, w.path, w.o_node_type, w.o_blob_hash, w.o_symlink_target,
+        w.o_mode, w.o_size_bytes, w.o_mtime,
+        pv.p_node_type, pv.p_blob_hash, pv.p_symlink_target,
+        pv.p_mode, pv.p_size_bytes, pv.p_mtime
+      FROM v_writes w
+      FULL JOIN parent_visible pv
+        ON pv.owner_v = w.owner_v AND pv.path = w.path
+      WHERE (w.o_node_type != 'tombstone' OR pv.p_node_type IS NOT NULL)
+        AND (
+          w.o_node_type = 'tombstone'
+          OR pv.p_node_type IS NULL
+          OR w.o_node_type != pv.p_node_type
+          OR w.o_mode != pv.p_mode
+          OR w.o_symlink_target IS DISTINCT FROM pv.p_symlink_target
+          OR w.o_blob_hash IS DISTINCT FROM pv.p_blob_hash
+        )
+      ORDER BY w.owner_v, w.path
+    ) w
     ORDER BY w.owner_v, w.path
   `;
 

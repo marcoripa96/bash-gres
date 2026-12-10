@@ -8,6 +8,16 @@ import { TOMBSTONE } from "../internals/constants.js";
 import type { UsageRow } from "../internals/rows.js";
 import { op } from "./context.js";
 
+/**
+ * The size of one referenced blob: a primary-key lookup per blob
+ * (OFFSET 0). As a join, a low estimate of the workspace's blobs scans
+ * them all per blob.
+ */
+const blobSize = (alias: string) =>
+  `SELECT b.size_bytes FROM fs_blobs b
+         WHERE b.workspace_id = $1 AND b.hash = ${alias}.blob_hash
+         OFFSET 0`;
+
 export const getUsage = op(
   async (ctx, options?: WorkspaceUsageOptions): Promise<WorkspaceUsage> => {
     const scopeUser = options?.path ? normalizePath(options.path) : "/";
@@ -29,6 +39,12 @@ export const getUsage = op(
         "e.path",
         baseParams.length + 1 + exc.params.length
       );
+      // An entry of a version of this root: a hashed membership test
+      // (IN ... IS TRUE), so the entries are read once whatever the
+      // estimates.
+      const inRoot = `(e.version_id IN (
+           SELECT id FROM fs_versions
+           WHERE workspace_id = $1 AND version_root_id = $5)) IS TRUE`;
       const acrossSelectSql = options?.includeAcrossVersions
         ? `,
          versions_in_root AS (
@@ -60,7 +76,7 @@ export const getUsage = op(
            (SELECT COUNT(*) FROM across_visible_blobs) AS across_referenced_blob_count,
            (SELECT COALESCE(SUM(b.size_bytes), 0)
             FROM across_visible_blobs av
-            JOIN fs_blobs b ON b.workspace_id = $1 AND b.hash = av.blob_hash) AS across_referenced_blob_bytes`
+            CROSS JOIN LATERAL (${blobSize("av")}) b) AS across_referenced_blob_bytes`
         : `,
            NULL::bigint AS across_referenced_blob_count,
            NULL::bigint AS across_referenced_blob_bytes`;
@@ -95,17 +111,15 @@ export const getUsage = op(
             (SELECT COUNT(*) FROM fs_versions WHERE workspace_id = $1 AND version_root_id = $5 AND deleted_at IS NULL) AS versions,
             (SELECT COUNT(*)
              FROM fs_entries e
-             JOIN fs_versions v ON v.workspace_id = e.workspace_id AND v.id = e.version_id
-             WHERE e.workspace_id = $1 AND v.version_root_id = $5) AS entry_rows,
+             WHERE e.workspace_id = $1 AND ${inRoot}) AS entry_rows,
             (SELECT COUNT(*)
              FROM fs_entries e
-             JOIN fs_versions v ON v.workspace_id = e.workspace_id AND v.id = e.version_id
-             WHERE e.workspace_id = $1 AND v.version_root_id = $5 AND e.node_type = $3) AS tombstone_rows,
+             WHERE e.workspace_id = $1 AND ${inRoot} AND e.node_type = $3) AS tombstone_rows,
             (SELECT COUNT(*) FROM fs_blobs WHERE workspace_id = $1) AS blob_count,
             (SELECT COALESCE(SUM(size_bytes), 0) FROM fs_blobs WHERE workspace_id = $1) AS stored_blob_bytes,
            (SELECT COALESCE(SUM(b.size_bytes), 0)
             FROM referenced_blobs rb
-            JOIN fs_blobs b ON b.workspace_id = $1 AND b.hash = rb.blob_hash) AS referenced_blob_bytes,
+            CROSS JOIN LATERAL (${blobSize("rb")}) b) AS referenced_blob_bytes,
            (SELECT COUNT(*) FROM visible) AS visible_nodes,
            (SELECT COUNT(*) FROM visible WHERE node_type = 'file') AS visible_files,
             (SELECT COUNT(*) FROM visible WHERE node_type = 'directory') AS visible_directories,
