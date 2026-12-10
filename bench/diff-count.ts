@@ -262,8 +262,12 @@ async function benchDeepChain() {
 function writeResults(label: string) {
   const ts = new Date().toISOString();
   const lines: string[] = [];
-  lines.push(`\n## ${label}  _(${ts})_`, "");
-  lines.push("| Scenario | Metric | Value |", "| --- | --- | --- |");
+  lines.push(
+    `\n## ${label}  _(${ts})_`,
+    "",
+    "| Scenario | Metric | Value |",
+    "| --- | --- | --- |"
+  );
   for (const r of results) {
     lines.push(`| ${r.scenario} | ${r.metric} | ${r.value} |`);
   }

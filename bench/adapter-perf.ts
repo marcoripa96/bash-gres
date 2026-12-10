@@ -269,9 +269,13 @@ function formatTable(
   const adapters = [...results.keys()];
   const lines: string[] = [];
 
-  lines.push("", "### Total elapsed");
-  lines.push("", `| Scenario | ${adapters.join(" | ")} |`);
-  lines.push(`| --- | ${adapters.map(() => "---").join(" | ")} |`);
+  lines.push(
+    "",
+    "### Total elapsed",
+    "",
+    `| Scenario | ${adapters.join(" | ")} |`,
+    `| --- | ${adapters.map(() => "---").join(" | ")} |`
+  );
   for (const scenario of scenarios) {
     const row: string[] = [scenario];
     for (const adapter of adapters) {
@@ -294,9 +298,13 @@ function formatTable(
     return false;
   });
   if (latencyScenarios.length > 0) {
-    lines.push("", "### Per-call latency (median / p95)");
-    lines.push("", `| Scenario | ${adapters.join(" | ")} |`);
-    lines.push(`| --- | ${adapters.map(() => "---").join(" | ")} |`);
+    lines.push(
+      "",
+      "### Per-call latency (median / p95)",
+      "",
+      `| Scenario | ${adapters.join(" | ")} |`,
+      `| --- | ${adapters.map(() => "---").join(" | ")} |`
+    );
     for (const scenario of latencyScenarios) {
       const row: string[] = [scenario];
       for (const adapter of adapters) {

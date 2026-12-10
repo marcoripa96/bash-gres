@@ -78,9 +78,9 @@ export function mergeText(
         `<<<<<<< ${labels.ours}\n`,
         ...terminated(ac),
         "=======\n",
-        ...terminated(bc)
+        ...terminated(bc),
+        `>>>>>>> ${labels.theirs}\n`
       );
-      out.push(`>>>>>>> ${labels.theirs}\n`);
     }
   };
 
