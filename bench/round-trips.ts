@@ -124,6 +124,7 @@ await R("fork", (fs) => fs.fork(`f${Math.random()}`.replace(".", "")));
 await R("listVersions", (fs) => fs.listVersions());
 await R("listHistory", (fs) => fs.listHistory({ limit: 10 }));
 await R("listHistory paths", (fs) => fs.listHistory({ limit: 10, includeChanges: "paths" }));
+await R("listHistory full", (fs) => fs.listHistory({ limit: 10, includeChanges: true }));
 await R("diff", (fs) => fs.diff("other"), async (p) => { await p.fork("other").catch(() => {}); });
 await R("merge", (fs) => fs.merge("mf"), async (p) => { await p.fork("mf").catch(() => {}); const f = new PgFileSystem({ db: raw, workspaceId: p.workspaceId, version: "mf" }); await f.writeFile(`/m${Math.random()}.txt`, "m"); });
 await R("merge 3-way, no conflict", (fs) => fs.merge(srcLabel), mergeSource(false));
