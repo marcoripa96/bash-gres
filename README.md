@@ -65,12 +65,19 @@ import pg from "pg"
 import { Bash } from "just-bash"
 import { setup, PgFileSystem } from "bash-gres/node-postgres"
 
-const pool = new pg.Pool({ connectionString: "postgres://localhost:5432/myapp" })
+const pool = new pg.Pool({
+  connectionString: "postgres://localhost:5432/myapp",
+  pipeline: true,
+})
 await setup(pool)
 
 const fs = new PgFileSystem({ db: pool, workspaceId: "workspace-1", runIo: trustedIo })
 const bash = new Bash({ fs })
 ```
+
+Needs `pg` 8.23 or later. With `pipeline: true` a call sends its statements
+(transaction, settings, locks, query, commit) in one round trip; without it
+the pool still works, at up to three round trips per call.
 
 ### With Drizzle ORM
 

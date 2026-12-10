@@ -68,7 +68,7 @@ export function bunSqlTestClient(url: string): TestClient | null {
 }
 
 function createNodePgTestClient(): TestClient {
-  const pool = new pg.Pool({ connectionString: TEST_DB_URL });
+  const pool = new pg.Pool({ connectionString: TEST_DB_URL, pipeline: true });
   const client = createNodePgClient(pool);
   return { client, teardown: () => pool.end() };
 }

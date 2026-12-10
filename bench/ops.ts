@@ -22,7 +22,11 @@ import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { setup } from "../lib/core/setup.js";
 import type { SqlClient, TraceEvent } from "../lib/core/types.js";
-import { BASE_TEST_DB_URL, databaseName, withDatabase } from "../tests/test-db.js";
+import {
+  BASE_TEST_DB_URL,
+  databaseName,
+  withDatabase,
+} from "../tests/test-db.js";
 
 const FILES = Number(process.env["BENCH_FILES"] ?? 2000);
 const RUNS = Number(process.env["BENCH_RUNS"] ?? 15);
@@ -40,7 +44,10 @@ const STALE = STATS !== "analyzed";
 // -- Database and optional latency proxy -------------------------------------
 
 async function prepareDatabase(): Promise<string> {
-  const admin = postgres(withDatabase(BASE_TEST_DB_URL, "postgres"), { onnotice: () => {}, max: 1 });
+  const admin = postgres(withDatabase(BASE_TEST_DB_URL, "postgres"), {
+    onnotice: () => {},
+    max: 1,
+  });
   await admin.unsafe(`DROP DATABASE IF EXISTS "${DB}" WITH (FORCE)`);
   await admin.unsafe(`CREATE DATABASE "${DB}"`);
   await admin.end();
@@ -53,7 +60,14 @@ async function prepareDatabase(): Promise<string> {
     enableTrigramSearch: true,
   });
   if (STALE) {
-    for (const t of ["fs_entries", "fs_blobs", "fs_versions", "version_ancestors", "fs_version_roots", "fs_version_merges"]) {
+    for (const t of [
+      "fs_entries",
+      "fs_blobs",
+      "fs_versions",
+      "version_ancestors",
+      "fs_version_roots",
+      "fs_version_merges",
+    ]) {
       await sql.unsafe(`ALTER TABLE ${t} SET (autovacuum_enabled = off)`);
     }
   }
@@ -67,8 +81,15 @@ function startProxy(url: string): { url: string; stop: () => void } {
   const u = new URL(url);
   const port = 15400 + Math.floor(Math.random() * 500);
   const proc = Bun.spawn(
-    ["bun", "bench/latency-proxy.ts", String(port), u.hostname, u.port || "5432", String(RTT_MS / 2)],
-    { stdio: ["ignore", "ignore", "inherit"] },
+    [
+      "bun",
+      "bench/latency-proxy.ts",
+      String(port),
+      u.hostname,
+      u.port || "5432",
+      String(RTT_MS / 2),
+    ],
+    { stdio: ["ignore", "ignore", "inherit"] }
   );
   u.hostname = "127.0.0.1";
   u.port = String(port);
@@ -86,7 +107,11 @@ interface Adapter {
 const ADAPTERS: Record<string, (url: string) => Adapter> = {
   postgres: (url) => {
     const sql = postgres(url, { onnotice: () => {} });
-    return { name: "postgres", client: createPostgresClient(sql), close: () => sql.end() };
+    return {
+      name: "postgres",
+      client: createPostgresClient(sql),
+      close: () => sql.end(),
+    };
   },
   "postgres-prepared": (url) => {
     const sql = postgres(url, { onnotice: () => {} });
@@ -98,11 +123,19 @@ const ADAPTERS: Record<string, (url: string) => Adapter> = {
   },
   drizzle: (url) => {
     const sql = postgres(url, { onnotice: () => {} });
-    return { name: "drizzle", client: createDrizzleClient(drizzlePg({ client: sql })), close: () => sql.end() };
+    return {
+      name: "drizzle",
+      client: createDrizzleClient(drizzlePg({ client: sql })),
+      close: () => sql.end(),
+    };
   },
   "node-postgres": (url) => {
-    const pool = new pg.Pool({ connectionString: url });
-    return { name: "node-postgres", client: createNodePgClient(pool), close: () => pool.end() };
+    const pool = new pg.Pool({ connectionString: url, pipeline: true });
+    return {
+      name: "node-postgres",
+      client: createNodePgClient(pool),
+      close: () => pool.end(),
+    };
   },
   "drizzle-bun-sql": (url) => {
     const sql = new SQL({ url, max: 10 });
@@ -121,7 +154,9 @@ const DIRS = ["docs", "src/app", "src/lib", "notes/2026", "data"];
 function body(i: number): string {
   const lines = [`# File ${i}`, ""];
   for (let l = 0; l < 40; l++) {
-    lines.push(`Line ${l} of file ${i}: ${l % 7 === 0 ? "TODO revisit" : "plain text"} ${"x".repeat(20)}`);
+    lines.push(
+      `Line ${l} of file ${i}: ${l % 7 === 0 ? "TODO revisit" : "plain text"} ${"x".repeat(20)}`
+    );
   }
   return `${lines.join("\n")}\n`;
 }
@@ -141,46 +176,130 @@ const OPS: Op[] = [
   { name: "exists (miss)", run: (fs, i) => fs.exists(`/docs/missing-${i}.md`) },
   { name: "stat", run: (fs, i) => fs.stat(pathOf(i)) },
   { name: "readFile", run: (fs, i) => fs.readFile(pathOf(i)) },
-  { name: "readFiles x50", run: (fs, i) => fs.readFiles(Array.from({ length: 50 }, (_, k) => pathOf((i * 50 + k) % FILES))) },
+  {
+    name: "readFiles x50",
+    run: (fs, i) =>
+      fs.readFiles(
+        Array.from({ length: 50 }, (_, k) => pathOf((i * 50 + k) % FILES))
+      ),
+  },
   { name: "readdir (400)", run: (fs) => fs.readdir("/docs") },
   { name: "readdirWithStats (400)", run: (fs) => fs.readdirWithStats("/docs") },
   { name: "walk /src (800)", run: (fs) => fs.walk("/src") },
   { name: "glob **/*.md", run: (fs) => fs.glob("/notes/**/*.md") },
-  { name: "writeFile (new)", run: (fs, i) => fs.writeFile(`/scratch/w${i}-${Math.random()}.md`, body(i)) },
-  { name: "writeFile (overwrite)", run: (fs, i) => fs.writeFile(pathOf(i), body(i + 1)) },
+  {
+    name: "writeFile (new)",
+    run: (fs, i) => fs.writeFile(`/scratch/w${i}-${Math.random()}.md`, body(i)),
+  },
+  {
+    name: "writeFile (overwrite)",
+    run: (fs, i) => fs.writeFile(pathOf(i), body(i + 1)),
+  },
   { name: "appendFile", run: (fs, i) => fs.appendFile(pathOf(i), "more\n") },
   {
     name: "writeFiles x50",
     run: (fs, i) =>
-      fs.writeFiles(Array.from({ length: 50 }, (_, k) => ({ path: `/bulk/${i}-${Math.random()}/${k}.md`, content: body(k) }))),
+      fs.writeFiles(
+        Array.from({ length: 50 }, (_, k) => ({
+          path: `/bulk/${i}-${Math.random()}/${k}.md`,
+          content: body(k),
+        }))
+      ),
   },
-  { name: "mkdir -p", run: (fs, i) => fs.mkdir(`/deep/${i}/${Math.random()}/a/b`, { recursive: true }) },
-  { name: "cp file", run: (fs, i) => fs.cp(pathOf(i), `/copies/${i}-${Math.random()}.md`) },
-  { name: "mv file", run: async (fs, i) => {
+  {
+    name: "mkdir -p",
+    run: (fs, i) =>
+      fs.mkdir(`/deep/${i}/${Math.random()}/a/b`, { recursive: true }),
+  },
+  {
+    name: "cp file",
+    run: (fs, i) => fs.cp(pathOf(i), `/copies/${i}-${Math.random()}.md`),
+  },
+  {
+    name: "mv file",
+    run: async (fs, i) => {
       const p = `/mv/${i}-${Math.random()}`;
       await fs.writeFile(`${p}.md`, "x");
       return fs.mv(`${p}.md`, `${p}-moved.md`);
-    } },
-  { name: "rm file", run: async (fs, i) => {
+    },
+  },
+  {
+    name: "rm file",
+    run: async (fs, i) => {
       const p = `/rm/${i}-${Math.random()}.md`;
       await fs.writeFile(p, "x");
       return fs.rm(p);
-    } },
-  { name: "writeFile (missing parent)", run: (fs, i) => fs.writeFile(`/np/${i}-${Math.random()}/f.md`, body(i)) },
-  { name: "symlink", run: (fs, i) => fs.symlink(pathOf(i), `/copies/l${i}-${Math.random()}`) },
-  { name: "link", run: (fs, i) => fs.link(pathOf(i), `/copies/h${i}-${Math.random()}.md`) },
+    },
+  },
+  {
+    name: "writeFile (missing parent)",
+    run: (fs, i) => fs.writeFile(`/np/${i}-${Math.random()}/f.md`, body(i)),
+  },
+  {
+    name: "symlink",
+    run: (fs, i) => fs.symlink(pathOf(i), `/copies/l${i}-${Math.random()}`),
+  },
+  {
+    name: "link",
+    run: (fs, i) => fs.link(pathOf(i), `/copies/h${i}-${Math.random()}.md`),
+  },
   { name: "chmod", run: (fs, i) => fs.chmod(pathOf(i), 0o600 + (i % 2)) },
-  { name: "utimes", run: (fs, i) => fs.utimes(pathOf(i), new Date(), new Date()) },
-  { name: "cp -r (6 nodes)", run: (fs, i) => fs.cp("/tree", `/copies/t${i}-${Math.random()}`, { recursive: true }) },
-  { name: "rm ENOENT (error)", run: (fs, i) => fs.rm(`/docs/missing-${i}.md`).then(() => { throw new Error("no error"); }, (e: { code?: string }) => { if (e.code !== "ENOENT") throw e; }) },
-  { name: "mkdir EEXIST (error)", run: (fs) => fs.mkdir("/docs").then(() => { throw new Error("no error"); }, (e: { code?: string }) => { if (e.code !== "EEXIST") throw e; }) },
-  { name: "grep rare (-n)", run: (fs, i) => fs.grep(`file ${i % FILES}:`, { path: "/" }) },
-  { name: "grep common -l", run: (fs) => fs.grepFiles("TODO revisit", { path: "/" }) },
-  { name: "grep common -c", run: (fs) => fs.grepCount("TODO revisit", { path: "/" }) },
-  { name: "grep regex -n limit 100", run: (fs) => fs.grep("Line [0-9]+ of file 1[0-9]{3}", { path: "/", limit: 100 }) },
+  {
+    name: "utimes",
+    run: (fs, i) => fs.utimes(pathOf(i), new Date(), new Date()),
+  },
+  {
+    name: "cp -r (6 nodes)",
+    run: (fs, i) =>
+      fs.cp("/tree", `/copies/t${i}-${Math.random()}`, { recursive: true }),
+  },
+  {
+    name: "rm ENOENT (error)",
+    run: (fs, i) =>
+      fs.rm(`/docs/missing-${i}.md`).then(
+        () => {
+          throw new Error("no error");
+        },
+        (e: { code?: string }) => {
+          if (e.code !== "ENOENT") throw e;
+        }
+      ),
+  },
+  {
+    name: "mkdir EEXIST (error)",
+    run: (fs) =>
+      fs.mkdir("/docs").then(
+        () => {
+          throw new Error("no error");
+        },
+        (e: { code?: string }) => {
+          if (e.code !== "EEXIST") throw e;
+        }
+      ),
+  },
+  {
+    name: "grep rare (-n)",
+    run: (fs, i) => fs.grep(`file ${i % FILES}:`, { path: "/" }),
+  },
+  {
+    name: "grep common -l",
+    run: (fs) => fs.grepFiles("TODO revisit", { path: "/" }),
+  },
+  {
+    name: "grep common -c",
+    run: (fs) => fs.grepCount("TODO revisit", { path: "/" }),
+  },
+  {
+    name: "grep regex -n limit 100",
+    run: (fs) =>
+      fs.grep("Line [0-9]+ of file 1[0-9]{3}", { path: "/", limit: 100 }),
+  },
   { name: "getUsage", run: (fs) => fs.getUsage() },
   { name: "listHistory (20)", run: (fs) => fs.listHistory({ limit: 20 }) },
-  { name: "listHistory paths", run: (fs) => fs.listHistory({ limit: 20, includeChanges: "paths" }) },
+  {
+    name: "listHistory paths",
+    run: (fs) => fs.listHistory({ limit: 20, includeChanges: "paths" }),
+  },
   { name: "diff vs fork", run: (fs) => fs.diff("bench-fork") },
 ];
 
@@ -197,23 +316,38 @@ async function seed(client: SqlClient, ws: string): Promise<void> {
       Array.from({ length: Math.min(500, FILES - start) }, (_, k) => ({
         path: pathOf(start + k),
         content: body(start + k),
-      })),
+      }))
     );
   }
   await fs.mkdir("/copies", { recursive: true });
-  await fs.writeFiles(["a", "b", "sub/c", "sub/d"].map((n) => ({ path: `/tree/${n}.md`, content: `${n}\n` })));
+  await fs.writeFiles(
+    ["a", "b", "sub/c", "sub/d"].map((n) => ({
+      path: `/tree/${n}.md`,
+      content: `${n}\n`,
+    }))
+  );
   // A short history, and a fork that differs on 50 files.
   for (let v = 0; v < 20; v++) await fs.writeFile("/history.md", `v${v}\n`);
   await fs.fork("bench-fork");
-  const fork = new PgFileSystem({ db: client, workspaceId: ws, version: "bench-fork" });
-  await fork.writeFiles(Array.from({ length: 50 }, (_, k) => ({ path: pathOf(k * 7), content: "changed\n" })));
+  const fork = new PgFileSystem({
+    db: client,
+    workspaceId: ws,
+    version: "bench-fork",
+  });
+  await fork.writeFiles(
+    Array.from({ length: 50 }, (_, k) => ({
+      path: pathOf(k * 7),
+      content: "changed\n",
+    }))
+  );
 }
 
 async function main(): Promise<void> {
   const url = await prepareDatabase();
   const proxy = startProxy(url);
   await Bun.sleep(RTT_MS > 0 ? 300 : 0);
-  const names = process.env["BENCH_ADAPTERS"]?.split(",") ?? Object.keys(ADAPTERS);
+  const names =
+    process.env["BENCH_ADAPTERS"]?.split(",") ?? Object.keys(ADAPTERS);
   const table = new Map<string, Map<string, string>>();
   try {
     for (const name of names) {
@@ -236,7 +370,11 @@ async function main(): Promise<void> {
       for (const op of OPS) {
         // A fresh handle per op: no warm cache carried from another op,
         // but the first call (version lookup) is not timed.
-        const fs = new PgFileSystem({ db: adapter.client, workspaceId: ws, trace });
+        const fs = new PgFileSystem({
+          db: adapter.client,
+          workspaceId: ws,
+          trace,
+        });
         const row = table.get(op.name) ?? new Map<string, string>();
         table.set(op.name, row);
         const times: number[] = [];
@@ -249,12 +387,20 @@ async function main(): Promise<void> {
             times.push(performance.now() - t0);
           }
         } catch (e) {
-          row.set(name, `ERR ${(e as { code?: string }).code ?? (e as Error).message.slice(0, 30)}`);
-          process.stderr.write(`${name} / ${op.name}: ${(e as Error).message}\n`);
+          row.set(
+            name,
+            `ERR ${(e as { code?: string }).code ?? (e as Error).message.slice(0, 30)}`
+          );
+          process.stderr.write(
+            `${name} / ${op.name}: ${(e as Error).message}\n`
+          );
           continue;
         }
         const perCall = statements / RUNS;
-        row.set(name, `${median(times).toFixed(2)} ms · ${Number.isInteger(perCall) ? perCall : perCall.toFixed(1)}q`);
+        row.set(
+          name,
+          `${median(times).toFixed(2)} ms · ${Number.isInteger(perCall) ? perCall : perCall.toFixed(1)}q`
+        );
       }
       await adapter.close();
       process.stderr.write(`done: ${name}\n`);
@@ -262,11 +408,15 @@ async function main(): Promise<void> {
   } finally {
     proxy.stop();
   }
-  console.log(`\nFILES=${FILES} RUNS=${RUNS} RTT=${RTT_MS} ms stats=${STATS} (median latency · statements per call)\n`);
+  console.log(
+    `\nFILES=${FILES} RUNS=${RUNS} RTT=${RTT_MS} ms stats=${STATS} (median latency · statements per call)\n`
+  );
   console.log(`| op | ${names.join(" | ")} |`);
   console.log(`|---|${names.map(() => "---").join("|")}|`);
   for (const [op, row] of table) {
-    console.log(`| ${op} | ${names.map((n) => row.get(n) ?? "").join(" | ")} |`);
+    console.log(
+      `| ${op} | ${names.map((n) => row.get(n) ?? "").join(" | ")} |`
+    );
   }
 }
 

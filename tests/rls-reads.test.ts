@@ -71,7 +71,7 @@ const ADAPTERS: [string, Factory][] = [
   [
     "node-postgres",
     () => {
-      const pool = new pg.Pool({ connectionString: roleUrl() });
+      const pool = new pg.Pool({ connectionString: roleUrl(), pipeline: true });
       return { client: createNodePgClient(pool), teardown: () => pool.end() };
     },
   ],
