@@ -148,7 +148,7 @@ export const listHistory = op(
         );
         versionRows = r.rows
           .filter((row) => row.kind === "v")
-          .toSorted((a, b) => Number(a.ord) - Number(b.ord));
+          .sort((a, b) => Number(a.ord) - Number(b.ord));
         for (const row of r.rows) {
           if (row.kind !== "c") {
             continue;

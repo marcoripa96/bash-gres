@@ -59,18 +59,22 @@ export const diff = op(
           !(error instanceof SqlError)
         ) {
           // A new handle whose own version is missing: look `other` up
-          // first, as before, so the error is the one it always was.
-          const theirId = await ctx.requireVersionIdByLabel(tx, other);
-          const ourId = await ctx.getCurrentVersionId(tx);
-          result = await fetchDiff(
-            ctx,
-            tx,
-            ourId,
-            theirId,
-            scopeLtree,
-            null,
-            diffContentMode(opts)
-          );
+          // first, as before, so the error is the one it always was. On a
+          // new read client: this one now resolves the handle's version
+          // ahead of any statement.
+          result = await ctx.withReadOnlyWorkspace(async (fresh) => {
+            const theirId = await ctx.requireVersionIdByLabel(fresh, other);
+            const ourId = await ctx.getCurrentVersionId(fresh);
+            return fetchDiff(
+              ctx,
+              fresh,
+              ourId,
+              theirId,
+              scopeLtree,
+              null,
+              diffContentMode(opts)
+            );
+          });
         } else {
           throw error;
         }
