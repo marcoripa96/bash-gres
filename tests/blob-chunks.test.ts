@@ -136,11 +136,21 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
   });
 
   it("skips binary and empty files", async () => {
-    await fs.writeFile("/bin.dat", new Uint8Array([1, 2, 3]));
+    await fs.writeFile("/bin.dat", new Uint8Array([0, 1, 2, 3]));
     await fs.writeFile("/empty.md", "");
     expect(await chunkRowCount(client, WS)).toBe(0);
     expect(await fs.readFileChunks("/bin.dat")).toEqual([]);
     expect(await fs.readFileChunks("/empty.md")).toEqual([]);
+  });
+
+  it("chunks text written as bytes, fused or in a transaction", async () => {
+    const enc = new TextEncoder();
+    await fs.writeFile("/fused.md", enc.encode("# Fused\n\nbody"));
+    await fs.transaction(async (t) => {
+      await t.writeFile("/tx.md", enc.encode("# Tx\n\nbody"));
+    });
+    expect((await fs.readFileChunks("/fused.md")).length).toBeGreaterThan(0);
+    expect((await fs.readFileChunks("/tx.md")).length).toBeGreaterThan(0);
   });
 
   it("appendFile re-chunks the merged content", async () => {
@@ -238,7 +248,7 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
       await plain.init();
       await plain.writeFile("/old.md", PAGE);
       await plain.writeFile("/old2.md", "# Two\n\nmore");
-      await plain.writeFile("/bin.dat", new Uint8Array([9]));
+      await plain.writeFile("/bin.dat", new Uint8Array([0, 9]));
       expect(await chunkRowCount(client, WS)).toBe(0);
 
       const chunked = new PgFileSystem({

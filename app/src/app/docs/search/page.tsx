@@ -63,6 +63,20 @@ const chunks = await fs.readFileChunks("/docs/page.md")
           . It chunks the text blobs visible at the handle&apos;s version and is
           safe to re-run.
         </p>
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          Text or binary follows from a file&apos;s bytes, as for GNU grep:
+          valid UTF-8 without a NUL byte is text (grep, search and chunks read
+          it), whether it was written as a string or as a{" "}
+          <code className="text-foreground/80 font-mono">Uint8Array</code>.
+          Earlier releases stored every{" "}
+          <code className="text-foreground/80 font-mono">Uint8Array</code> as
+          binary; one idempotent pass stores those that hold text as text (and
+          chunks them on a chunking handle):{" "}
+          <code className="text-foreground/80 font-mono">
+            await fs.convertTextBlobs()
+          </code>
+          .
+        </p>
       </section>
 
       <section className="space-y-4">

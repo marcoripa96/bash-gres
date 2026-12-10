@@ -61,6 +61,8 @@ export {
   type WorkspaceUsageOptions,
   type BlobChunk,
   type BackfillChunksResult,
+  type ConvertTextBlobsOptions,
+  type ConvertTextBlobsResult,
   type ChunkSearchResult,
   type GrepOptions,
   type GrepLinesOptions,

@@ -76,6 +76,7 @@ const TRACED_METHODS = [
   "semanticSearch",
   "hybridSearch",
   "backfillChunks",
+  "convertTextBlobs",
   "indexChunkEmbeddings",
   "getLastModified",
   "getUsage",

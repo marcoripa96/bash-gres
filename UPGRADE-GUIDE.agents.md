@@ -5,6 +5,25 @@ version and the target, oldest first.
 
 ---
 
+# 4.2 → next (unreleased)
+
+- Text or binary now follows from a file's bytes, not from the type
+  written: valid UTF-8 without a NUL byte is stored as text, also when
+  written as a `Uint8Array` (before: always binary, so grep, `textSearch`,
+  semantic search and the chunk index skipped it). A string holding a NUL
+  byte is stored as binary instead of failing the write. Reads return the
+  same bytes as before.
+- Optional, once per workspace: `await fs.convertTextBlobs()` stores the
+  blobs earlier releases wrote as binary but whose bytes are text as text,
+  in transactions of up to 1000 blobs or 16 MiB (`{ batchSize }`). It is
+  workspace-wide, safe to re-run and to run beside writes, and returns
+  `{ blobs, bytes }`. On a handle with `chunking` it also chunks them.
+- `FsStat` has a new optional `identity` (workspace, handle version, path):
+  just-bash 3's `cp` and `mv` need it to overwrite a file. Hosts that wrap
+  `stat` must pass it through.
+
+---
+
 # 4.1 → 4.2
 
 Additive: no schema change, no migration, no change to any option default.

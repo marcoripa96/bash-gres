@@ -14,14 +14,34 @@ export interface PreparedBlob {
   binary: Uint8Array | null;
 }
 
+/** Strict UTF-8, BOM kept: decoding must give back the very bytes. */
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * Content as a blob row. Text or binary follows from the bytes, never from
+ * the type given, as GNU grep tells a text file: valid UTF-8 without a NUL
+ * byte is text (the `content` column: grep, search and chunks read it),
+ * anything else binary (Postgres text cannot hold NUL). Blobs are keyed by
+ * the hash of the bytes, so the same bytes must always make the same row.
+ */
 export function prepareBlob(content: string | Uint8Array): PreparedBlob {
-  const isText = typeof content === "string";
-  const bytes = isText ? new TextEncoder().encode(content) : content;
+  const bytes =
+    typeof content === "string" ? new TextEncoder().encode(content) : content;
+  let text: string | null = null;
+  if (typeof content === "string") {
+    text = content.includes("\0") ? null : content;
+  } else if (!bytes.includes(0)) {
+    try {
+      text = UTF8.decode(bytes);
+    } catch {
+      text = null;
+    }
+  }
   return {
     hash: sha256(bytes),
     sizeBytes: bytes.byteLength,
-    text: isText ? content : null,
-    binary: isText ? null : content,
+    text,
+    binary: text === null ? bytes : null,
   };
 }
 

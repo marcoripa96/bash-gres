@@ -75,6 +75,7 @@ await bash.exec("echo hello > /file.txt");
 ## Database
 
 - **Tables**: `fs_version_roots`, `fs_versions`, `version_ancestors`, `fs_version_merges`, `fs_entries`, `fs_blobs`, `fs_blob_chunks` (opt-in chunk-level index; FK-cascades with its blob; all search is chunk-granular: `textSearch()` with FTS on, `semanticSearch()`/`hybridSearch()` with vector search too), `fs_chunk_embeddings` (vector-search only: per-content_hash embedding cache filled by `indexChunkEmbeddings()`, which — like `backfillChunks()` and the searches — scopes to the handle's current version; no FK — outlives its chunk rows by design)
+- **Text or binary**: decided by the bytes, never the type written (`prepareBlob`, `internals/hashes.ts`): valid UTF-8 without a NUL byte goes to `content` (what grep, search and chunks read), anything else to `binary_data`. Blobs are keyed by the hash of their bytes, so the same bytes must always make the same row; every write path stores through `prepareBlob` and chunks its `text`. `convertTextBlobs()` moves blobs written as binary by earlier releases to `content`
 - **Extensions**: `ltree`, `pg_textsearch` (v1.0.0), optionally `pgvector`
 - **Indexes**: GiST on ltree paths, version-root label uniqueness, ancestor closure depth/reverse indexes, blob hash, optional BM25/HNSW
 - **RLS**: policy on `workspace_id = current_setting('app.workspace_id', true)`, set locally per transaction or per statement (see Code conventions)

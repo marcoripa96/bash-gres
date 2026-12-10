@@ -279,9 +279,16 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
   });
 
   it("never matches binary or empty files (nothing to chunk)", async () => {
-    await fs.writeFile("/bin.dat", new TextEncoder().encode("shipping bytes"));
+    // A NUL byte makes a file binary, as for GNU grep.
+    await fs.writeFile("/bin.dat", new TextEncoder().encode("shipping\0bytes"));
     await fs.writeFile("/empty.md", "");
     expect(await fs.textSearch("shipping")).toEqual([]);
+  });
+
+  it("matches text written as bytes", async () => {
+    await fs.writeFile("/bytes.md", new TextEncoder().encode("shipping bytes"));
+    const hits = await fs.textSearch("shipping");
+    expect(hits.map((h) => h.path)).toEqual(["/bytes.md"]);
   });
 
   it("caps hits per file (default 3, tunable via perFileCap)", async () => {

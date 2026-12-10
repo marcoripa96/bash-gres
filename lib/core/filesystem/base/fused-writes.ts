@@ -13,7 +13,7 @@ import {
   versionExistsColumn,
 } from "../internals/bump-version.js";
 import { TOMBSTONE } from "../internals/constants.js";
-import { bytesKey, sha256 } from "../internals/hashes.js";
+import { bytesKey, prepareBlob, sha256 } from "../internals/hashes.js";
 import type { PreparedBlob } from "../internals/hashes.js";
 import { versionIdSql } from "../internals/version-sql.js";
 import type { VersionIdParam } from "../internals/version-sql.js";
@@ -513,9 +513,8 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       return false;
     }
     this.validatePathDepth(path);
-    const isText = typeof content === "string";
-    const bytes = isText ? new TextEncoder().encode(content) : content;
-    const sizeBytes = bytes.byteLength;
+    const prepared = prepareBlob(content);
+    const { sizeBytes } = prepared;
     if (sizeBytes > this.maxFileSize) {
       throw new Error(
         `File too large: ${sizeBytes} bytes exceeds maximum of ${this.maxFileSize} bytes`
@@ -531,8 +530,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     const optimistic = this.tryOptimisticNodeCountIncrement();
     let row: FusedWriteFileRow;
     try {
-      const hash = sha256(bytes);
-      const blob = { hash, isText, content, sizeBytes };
+      const blob = prepared;
       const known = parent === "/" || this.knownDirs.has(parent);
       const first = await this.fusedWriteFileStatement(
         target,
@@ -636,12 +634,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
   private async fusedWriteFileStatement(
     target: { client: SqlClient; versionId: VersionIdParam },
     path: string,
-    blob: {
-      hash: Uint8Array;
-      isText: boolean;
-      content: string | Uint8Array;
-      sizeBytes: number;
-    },
+    blob: PreparedBlob,
     ancestors: string[] | null,
     optimistic: boolean,
     createOnly = false
@@ -655,8 +648,8 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       pathToLtree(parent, ws),
       pathToLtree(path, ws),
       blob.hash,
-      blob.isText ? blob.content : null,
-      blob.isText ? null : blob.content,
+      blob.text,
+      blob.binary,
       blob.sizeBytes,
       FILE_MODE,
     ];
@@ -707,7 +700,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     // The file is new: no visible entry at the path.
     const limit = `WHEN ${nodes.atLimit("t IS NULL")} THEN 'limit'`;
     const chunks = this.chunksCte(params, [
-      { hash: blob.hash, text: blob.isText ? (blob.content as string) : null },
+      { hash: blob.hash, text: blob.text },
     ]);
     if (chunks === null) {
       return null;
@@ -1900,7 +1893,13 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     content: string | Uint8Array
   ): Promise<boolean> {
     const quota = this.maxWorkspaceBytes;
-    if (typeof content !== "string" || path === "/" || this.chunking) {
+    // A NUL makes the result binary: the transactional path stores it.
+    if (
+      typeof content !== "string" ||
+      content.includes("\0") ||
+      path === "/" ||
+      this.chunking
+    ) {
       return false;
     }
     const target = this.fusedTarget(quota !== undefined);

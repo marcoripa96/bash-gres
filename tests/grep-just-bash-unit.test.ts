@@ -58,13 +58,10 @@ const { cases } = JSON.parse(
 
 const BUILTIN_P =
   "handed to just-bash's built-in grep, whose -P has no lookaround, possessive quantifiers or \\K with them (upstream skips it too)";
-const BINARY =
-  "bytes written as a Uint8Array are a binary blob, which grep skips (GNU reads valid UTF-8 without NUL as text, and reports a match in a binary file)";
+const BINARY = "grep skips a binary file (GNU reports a match in it on stderr)";
 
 /** `source > name` of the cases that differ from GNU grep, and why. */
 const KNOWN: Record<string, string> = {
-  "grep.binary.test.ts > grep with binary files > should find pattern in binary file":
-    BINARY,
   "grep.binary.test.ts > grep with binary files > should handle binary content with matches":
     BINARY,
   "grep.perl.test.ts > grep Perl regex (-P) > \\K reset match start > edge cases > should return empty string when \\K is at end of pattern":

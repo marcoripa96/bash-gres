@@ -997,6 +997,20 @@ export interface BackfillChunksResult {
   chunks: number;
 }
 
+/** Options of `convertTextBlobs()`. */
+export interface ConvertTextBlobsOptions {
+  /** Blobs read per transaction at most (default 1000; also bounded to 16 MiB). */
+  batchSize?: number;
+}
+
+/** What `convertTextBlobs()` did, across the workspace. */
+export interface ConvertTextBlobsResult {
+  /** Binary blobs whose bytes are text, now stored as text. */
+  blobs: number;
+  /** Their total size in bytes. */
+  bytes: number;
+}
+
 /** What `indexChunkEmbeddings()` did, at the handle's current version.
  *  Counts are distinct chunk contents (by content hash), not chunk rows —
  *  duplicate sections share a vector. */

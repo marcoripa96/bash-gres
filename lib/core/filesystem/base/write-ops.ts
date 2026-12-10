@@ -658,7 +658,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
       );
     }
 
-    await this.maybeChunk(tx, hash, content);
+    await this.maybeChunk(tx, hash, textContent);
   }
 
   /**
@@ -766,12 +766,12 @@ export class FsWriteOpsBase extends FsVisibilityBase {
   protected async maybeChunk(
     tx: SqlClient,
     hash: Uint8Array,
-    content: string | Uint8Array
+    text: string | null
   ): Promise<void> {
-    if (typeof content !== "string") {
+    if (text === null) {
       return;
     }
-    await this.chunkBlobs(tx, [{ hash, text: content }]);
+    await this.chunkBlobs(tx, [{ hash, text }]);
   }
 
   /**
@@ -779,7 +779,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
    * chunked, then the rest's chunk rows in multi-row inserts. No-op unless
    * `chunking` is on.
    */
-  private async chunkBlobs(
+  protected async chunkBlobs(
     tx: SqlClient,
     blobs: { hash: Uint8Array; text: string }[]
   ): Promise<void> {
@@ -961,7 +961,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
       ]
     );
     this.assertBumped(r.rows);
-    await this.maybeChunk(tx, blob.hash, content);
+    await this.maybeChunk(tx, blob.hash, blob.text);
   }
 
   /**
