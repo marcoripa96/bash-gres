@@ -71,7 +71,7 @@ const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(name);
 const option = (name: string): string | undefined => {
   const i = args.indexOf(name);
-  return i !== -1 ? args[i + 1] : undefined;
+  return i === -1 ? undefined : args[i + 1];
 };
 const reps = Number(option("--reps") ?? 5);
 const rttOneWayMs = option("--rtt");

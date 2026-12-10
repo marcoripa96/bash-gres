@@ -35,7 +35,7 @@ const SEED_FILES = ["README.md", "CLAUDE.md", "package.json", "FOLLOWUPS.md"];
 const args = process.argv.slice(2);
 const option = (name: string): string | undefined => {
   const i = args.indexOf(name);
-  return i !== -1 ? args[i + 1] : undefined;
+  return i === -1 ? undefined : args[i + 1];
 };
 const reps = Number(option("--reps") ?? 7);
 const rttOneWayMs = option("--rtt");

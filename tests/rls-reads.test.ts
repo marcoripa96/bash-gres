@@ -76,14 +76,14 @@ const ADAPTERS: [string, Factory][] = [
     },
   ],
   // Drizzle over Bun SQL, when the suite runs under Bun (npm run test:bun).
-  ...((globalThis as { Bun?: unknown }).Bun !== undefined
-    ? [
+  ...((globalThis as { Bun?: unknown }).Bun === undefined
+    ? []
+    : [
         ["drizzle-bun-sql", () => bunSqlTestClient(roleUrl())!] as [
           string,
           Factory,
         ],
-      ]
-    : []),
+      ]),
 ];
 
 /** Exposes the read wrapper every single-statement read goes through. */

@@ -123,9 +123,8 @@ export const sweepHistory = op(async (ctx): Promise<SweepHistoryResult> =>
     // Another open write transaction in the workspace may be about to
     // reference an unreferenced blob: leave them for collectOrphanBlobs().
     const mayDeleteBlobs = await tryExclusiveBlobGuard(tx, ctx.workspaceId);
-    const deletedBlobs = !mayDeleteBlobs
-      ? { rows: [{ count: 0 }] }
-      : await tx.query<CountRow>(
+    const deletedBlobs = mayDeleteBlobs
+      ? await tx.query<CountRow>(
           `WITH deleted AS (
          DELETE FROM fs_blobs b
          WHERE b.workspace_id = $1
@@ -138,7 +137,8 @@ export const sweepHistory = op(async (ctx): Promise<SweepHistoryResult> =>
        )
        SELECT COUNT(*) AS count FROM deleted`,
           [ctx.workspaceId]
-        );
+        )
+      : { rows: [{ count: 0 }] };
 
     return {
       keptVersions: activeIds.length,
