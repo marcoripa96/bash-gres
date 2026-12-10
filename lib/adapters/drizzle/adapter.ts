@@ -8,7 +8,8 @@ import { setup as coreSetup } from "../../core/setup.js";
 import {
   firstRow,
   awaitsCommit,
-  settingsLiteralSql,
+  beginWithSettingsRow,
+  beginWithSettingsSql,
   settingsStatements,
 } from "../../core/tx-settings.js";
 import type {
@@ -25,6 +26,7 @@ import type {
 import { SqlError } from "../../core/types.js";
 import {
   isTopLevelSql,
+  MAX_PREPARED_PARAMS,
   postgresJsQueryWithSettings,
   warmPostgresJs,
 } from "../postgres/index.js";
@@ -246,19 +248,17 @@ async function bunQueryWithSettings(
 ): Promise<{ value: unknown; settingsRow: Record<string, unknown> | null }> {
   const r = await bunSql.reserve();
   const run = (q: BunQuery): Promise<unknown> => Promise.resolve(q.execute());
-  const head =
-    bunSql.options?.prepare === false
-      ? [run(r.unsafe(`BEGIN; ${settingsLiteralSql(settings, plan)}`))]
-      : [
-          run(r`BEGIN`),
-          ...settingsStatements(settings, plan).map((s) =>
-            run(r.unsafe(s.text, s.params))
-          ),
-        ];
+  const unprepared = bunSql.options?.prepare === false;
+  const head = unprepared
+    ? [run(r.unsafe(beginWithSettingsSql(settings, plan)))]
+    : [
+        run(r`BEGIN`),
+        ...settingsStatements(settings, plan).map((s) =>
+          run(r.unsafe(s.text, s.params))
+        ),
+      ];
   const query = run(r.unsafe(text, values));
-  const commit = run(
-    bunSql.options?.prepare === false ? r.unsafe("COMMIT") : r`COMMIT`
-  );
+  const commit = run(unprepared ? r.unsafe("COMMIT") : r`COMMIT`);
   void commit.then(
     () => r.release(),
     () => r.release()
@@ -275,13 +275,12 @@ async function bunQueryWithSettings(
   const [lastHead, value] = (
     settled.slice(-2) as PromiseFulfilledResult<unknown>[]
   ).map((one) => one.value);
-  // Unprepared, BEGIN and the settings came back as one multi-statement
-  // result: one row array per statement.
-  const rows: unknown =
-    bunSql.options?.prepare === false && Array.isArray(lastHead)
-      ? lastHead.at(-1)
-      : lastHead;
-  return { value, settingsRow: firstRow(rows) };
+  return {
+    value,
+    settingsRow: unprepared
+      ? beginWithSettingsRow(lastHead)
+      : firstRow(lastHead),
+  };
 }
 
 // -- Public -------------------------------------------------------------------
@@ -340,7 +339,8 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
             plan,
             text,
             values as SqlParam[],
-            postgresJs.options?.prepare !== false && values.length <= 32
+            postgresJs.options?.prepare !== false &&
+              values.length <= MAX_PREPARED_PARAMS
           );
           return {
             rows: [...result] as T[],

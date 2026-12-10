@@ -268,6 +268,36 @@ export function firstRow(rows: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/**
+ * BEGIN and the statements that open a settings transaction as one
+ * simple-protocol message, for an adapter that sends the query
+ * unprepared: there a parameterized statement costs a Describe round trip
+ * and holds the pipeline, while this message has no parameters.
+ */
+export function beginWithSettingsSql(
+  settings: TxSettings,
+  plan?: TxPlan
+): string {
+  return `BEGIN; ${settingsLiteralSql(settings, plan)}`;
+}
+
+/**
+ * `settingsRow` from the reply to `beginWithSettingsSql`: drivers return a
+ * multi-statement message as one result per statement (a row array, or an
+ * object with `rows`), and the row is the first of the last one.
+ */
+export function beginWithSettingsRow(
+  results: unknown
+): Record<string, unknown> | null {
+  const last: unknown = Array.isArray(results) ? results.at(-1) : results;
+  if (Array.isArray(last)) {
+    return firstRow(last);
+  }
+  return typeof last === "object" && last !== null && "rows" in last
+    ? firstRow(last.rows)
+    : null;
+}
+
 /** `client.queryWithSettings`, or the plain transaction when the client has none. */
 export function queryWithSettings<T>(
   client: SqlClient,

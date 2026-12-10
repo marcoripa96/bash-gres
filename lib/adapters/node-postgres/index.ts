@@ -4,7 +4,8 @@ import { setup as coreSetup } from "../../core/setup.js";
 import {
   firstRow,
   awaitsCommit,
-  settingsLiteralSql,
+  beginWithSettingsRow,
+  beginWithSettingsSql,
   settingsStatements,
 } from "../../core/tx-settings.js";
 import type {
@@ -251,12 +252,9 @@ export async function nodePgQueryWithSettings(
   let result: PgResult;
   let settingsRow: Record<string, unknown> | null;
   try {
-    // A multi-statement message: one result per statement.
-    const started: unknown = await c.query(
-      `BEGIN; ${settingsLiteralSql(settings, plan)}`
+    settingsRow = beginWithSettingsRow(
+      await c.query(beginWithSettingsSql(settings, plan))
     );
-    const last: unknown = Array.isArray(started) ? started.at(-1) : started;
-    settingsRow = firstRow((last as PgResult | undefined)?.rows);
     result = await c.query(text, params as unknown[]);
   } catch (error: unknown) {
     void c.query("ROLLBACK").then(release, drop);

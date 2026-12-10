@@ -5,8 +5,9 @@ import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { arraysAsLiterals } from "../../core/pg-array.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
+  beginWithSettingsRow,
+  beginWithSettingsSql,
   firstRow,
-  settingsLiteralSql,
   settingsStatements,
 } from "../../core/tx-settings.js";
 import type {
@@ -59,8 +60,12 @@ export interface PostgresClientOptions {
   prepare?: boolean;
 }
 
-/** Above this, statement text is data-shaped (a VALUES batch); see `prepare`. */
-const MAX_PREPARED_PARAMS = 32;
+/**
+ * Above this many parameters, statement text is data-shaped (a VALUES
+ * batch) and runs unprepared on postgres.js, here and under Drizzle; see
+ * `prepare`.
+ */
+export const MAX_PREPARED_PARAMS = 32;
 
 type QueryOptions = (params: SqlParam[]) => { prepare: boolean };
 
@@ -308,15 +313,12 @@ export async function postgresJsQueryWithSettings(
     return { result: rs.at(-1)!, settingsRow: firstRow(rs.at(-2)) };
   }
   const r = await sql.reserve();
-  // Unprepared, a parameterized statement costs a Describe round trip and
-  // holds the pipeline: send the settings (and the version-row lock) in
-  // BEGIN's simple-protocol message.
   const started = prepare
     ? [
         r.unsafe("BEGIN").execute(),
         ...head.map((s) => r.unsafe(s.text, s.params, { prepare }).execute()),
       ]
-    : [r.unsafe(`BEGIN; ${settingsLiteralSql(settings, plan)}`).execute()];
+    : [r.unsafe(beginWithSettingsSql(settings, plan)).execute()];
   const query = r.unsafe(text, arraysAsLiterals(params), { prepare }).execute();
   // COMMIT also ends a failed transaction (as a rollback). The connection is
   // released before this resolves: postgres.js 3.x `sql.end()` never returns
@@ -335,10 +337,12 @@ export async function postgresJsQueryWithSettings(
       Record<string, unknown>[] & { count: number }
     >[]
   ).map((one) => one.value);
-  // Unprepared, BEGIN and the settings came back as one multi-statement
-  // result: one row array per statement.
-  const lastHead: unknown = prepare ? values.at(-2) : values[0]!.at(-1);
-  return { result: values.at(-1)!, settingsRow: firstRow(lastHead) };
+  return {
+    result: values.at(-1)!,
+    settingsRow: prepare
+      ? firstRow(values.at(-2))
+      : beginWithSettingsRow(values[0]),
+  };
 }
 
 // -- setup (postgres.js-native) -----------------------------------------------
