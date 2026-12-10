@@ -166,6 +166,14 @@ const OPS: Op[] = [
       await fs.writeFile(p, "x");
       return fs.rm(p);
     } },
+  { name: "writeFile (missing parent)", run: (fs, i) => fs.writeFile(`/np/${i}-${Math.random()}/f.md`, body(i)) },
+  { name: "symlink", run: (fs, i) => fs.symlink(pathOf(i), `/copies/l${i}-${Math.random()}`) },
+  { name: "link", run: (fs, i) => fs.link(pathOf(i), `/copies/h${i}-${Math.random()}.md`) },
+  { name: "chmod", run: (fs, i) => fs.chmod(pathOf(i), 0o600 + (i % 2)) },
+  { name: "utimes", run: (fs, i) => fs.utimes(pathOf(i), new Date(), new Date()) },
+  { name: "cp -r (6 nodes)", run: (fs, i) => fs.cp("/tree", `/copies/t${i}-${Math.random()}`, { recursive: true }) },
+  { name: "rm ENOENT (error)", run: (fs, i) => fs.rm(`/docs/missing-${i}.md`).then(() => { throw new Error("no error"); }, (e: { code?: string }) => { if (e.code !== "ENOENT") throw e; }) },
+  { name: "mkdir EEXIST (error)", run: (fs) => fs.mkdir("/docs").then(() => { throw new Error("no error"); }, (e: { code?: string }) => { if (e.code !== "EEXIST") throw e; }) },
   { name: "grep rare (-n)", run: (fs, i) => fs.grep(`file ${i % FILES}:`, { path: "/" }) },
   { name: "grep common -l", run: (fs) => fs.grepFiles("TODO revisit", { path: "/" }) },
   { name: "grep common -c", run: (fs) => fs.grepCount("TODO revisit", { path: "/" }) },
@@ -193,6 +201,7 @@ async function seed(client: SqlClient, ws: string): Promise<void> {
     );
   }
   await fs.mkdir("/copies", { recursive: true });
+  await fs.writeFiles(["a", "b", "sub/c", "sub/d"].map((n) => ({ path: `/tree/${n}.md`, content: `${n}\n` })));
   // A short history, and a fork that differs on 50 files.
   for (let v = 0; v < 20; v++) await fs.writeFile("/history.md", `v${v}\n`);
   await fs.fork("bench-fork");
