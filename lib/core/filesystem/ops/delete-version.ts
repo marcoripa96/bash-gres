@@ -125,7 +125,7 @@ export async function deleteVersionStatement<TFs>(
                      ELSE 'missing' END AS status`,
     [ctx.workspaceId, versionRootId, key]
   );
-  const status = r.rows[0]!.status;
+  const { status } = r.rows[0]!;
   if (status === "children") {
     throw new Error(CHILDREN_ERROR);
   }

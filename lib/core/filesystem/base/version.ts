@@ -14,7 +14,6 @@ import type { SqlClient, SqlParam, TxSettings } from "../../types.js";
 import { FsError } from "../../types.js";
 import type { BumpedRow } from "../internals/bump-version.js";
 import { DEFAULT_VERSION, TOMBSTONE } from "../internals/constants.js";
-import type { VersionRootRow } from "../internals/rows.js";
 import { versionRootIdSql } from "../internals/version-sql.js";
 import type { VersionIdParam } from "../internals/version-sql.js";
 import { FsStateBase } from "./state.js";

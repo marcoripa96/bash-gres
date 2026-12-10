@@ -1223,16 +1223,16 @@ export class PgFileSystem extends FsFusedWritesBase {
            ORDER BY m.content_hash`,
           visParams
         );
-        const misses: { content_hash: Uint8Array; content: string }[] = [];
+        const found: { content_hash: Uint8Array; content: string }[] = [];
         for (const row of r.rows) {
           if (row.content_hash !== null && row.content !== null) {
-            misses.push({
+            found.push({
               content_hash: row.content_hash,
               content: row.content,
             });
           }
         }
-        return { total: Number(r.rows[0]?.total ?? 0), misses };
+        return { total: Number(r.rows[0]?.total ?? 0), misses: found };
       } catch (error) {
         rethrowMissingEmbeddingTable(error);
       }

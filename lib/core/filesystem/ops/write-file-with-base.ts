@@ -24,10 +24,10 @@ import {
   prepareBlob,
 } from "../internals/hashes.js";
 import type { PreparedBlob } from "../internals/hashes.js";
+import { versionIdSql } from "../internals/version-sql.js";
 import { op } from "./context.js";
 import type { FastWriteTarget, FilesystemOpsContext } from "./context.js";
 import { checkResolution } from "./resolution.js";
-import { versionIdSql } from "../internals/version-sql.js";
 
 const OP = "writeFileWithBase";
 

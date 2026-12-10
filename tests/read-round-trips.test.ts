@@ -381,8 +381,9 @@ describe.each(TEST_ADAPTERS)("read round trips [%s]", (_name, factory) => {
       const prep = new PgFileSystem({ db: client, workspaceId: WS });
       await prep.mkdir("/proj", { versioned: true });
       await (await prep.versioned("/proj")).writeFile("/f.txt", "p");
-      const r = await roundTrips(client, async (fs) =>
-        (await fs.versioned("/proj")).version
+      const r = await roundTrips(
+        client,
+        async (fs) => (await fs.versioned("/proj")).version
       );
       expect({ cold: r.cold, warm: r.warm }).toEqual({ cold: 1, warm: 1 });
       const first = await roundTrips(client, async (fs) =>
@@ -440,9 +441,9 @@ describe.each(TEST_ADAPTERS)("read round trips [%s]", (_name, factory) => {
         fs.diffCount("other", { nodeType: "file" })
       );
       expect(files).toEqual({ cold: 1, warm: 1, result: 2 });
-      const drain = async (it: AsyncIterable<{ path: string }>) => {
+      const drain = async (items: AsyncIterable<{ path: string }>) => {
         const paths: string[] = [];
-        for await (const e of it) {
+        for await (const e of items) {
           paths.push(e.path);
         }
         return paths;

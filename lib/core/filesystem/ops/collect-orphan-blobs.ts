@@ -1,8 +1,8 @@
+import { BLOB_GUARD_HELD_SETTING } from "../../tx-settings.js";
 import type {
   CollectOrphanBlobsOptions,
   CollectOrphanBlobsResult,
 } from "../../types.js";
-import { BLOB_GUARD_HELD_SETTING } from "../../tx-settings.js";
 import { bytesKey } from "../internals/hashes.js";
 import { op } from "./context.js";
 import type { FilesystemOpsContext } from "./context.js";
@@ -12,6 +12,16 @@ const MAX_BATCH_SIZE = 10_000;
 const DEFAULT_LOCK_TIMEOUT_MS = 5000;
 const BACKOFF_START_MS = 10;
 const BACKOFF_MAX_MS = 250;
+
+/**
+ * Tells whether the handle's client runs inside a transaction someone else
+ * opened (a handle built on a Drizzle transaction, say): a transaction-local
+ * setting outlives its statement only inside an open transaction; outside
+ * one, each statement commits on its own and the setting is gone by the
+ * next. Set to "open" ahead of the first candidate query, which reads it
+ * back; cleared again when it was found open.
+ */
+const PROBE_SETTING = "bash_gres.collector_probe";
 
 const sleep = (ms: number) =>
   new Promise((resolve) => {
@@ -231,16 +241,6 @@ async function countPending<TFs>(
   );
   return Number(r.rows[0]?.n ?? 0);
 }
-
-/**
- * Tells whether the handle's client runs inside a transaction someone else
- * opened (a handle built on a Drizzle transaction, say): a transaction-local
- * setting outlives its statement only inside an open transaction; outside
- * one, each statement commits on its own and the setting is gone by the
- * next. Set to "open" ahead of the first candidate query, which reads it
- * back; cleared again when it was found open.
- */
-const PROBE_SETTING = "bash_gres.collector_probe";
 
 async function setProbe<TFs>(
   ctx: FilesystemOpsContext<TFs>,

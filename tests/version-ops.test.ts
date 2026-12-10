@@ -377,9 +377,15 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
             }
           }
           const counter = { statements: 0, transactions: 0 };
-          const c = await counted("main", counter, { cold, retention: "retain" });
+          const c = await counted("main", counter, {
+            cold,
+            retention: "retain",
+          });
           await c.compactHistory();
-          const s = await counted("main", counter, { cold, retention: "retain" });
+          const s = await counted("main", counter, {
+            cold,
+            retention: "retain",
+          });
           await s.sweepHistory();
           counts.push({ ...counter });
         }

@@ -503,9 +503,8 @@ await R(
     await p.rm("/d/orphan.txt");
   }
 );
-await R(
-  "collectOrphanBlobs (none)",
-  (fs) => fs.collectOrphanBlobs({ minAgeMs: 0 })
+await R("collectOrphanBlobs (none)", (fs) =>
+  fs.collectOrphanBlobs({ minAgeMs: 0 })
 );
 await R(
   "backfillChunks (1 blob)",
@@ -569,7 +568,10 @@ await R(
 );
 await R(
   "versioned() + readFile",
-  async (fs) => (await fs.versioned("/vr")).readFile("/f.txt"),
+  async (fs) => {
+    const v = await fs.versioned("/vr");
+    return v.readFile("/f.txt");
+  },
   async (p) => {
     await versionedRoot(p).catch(() => {});
   }

@@ -162,15 +162,15 @@ const OPS: [string, (fs: PgFileSystem, k: number) => Promise<unknown>][] = [
   [
     "diffStream (one batch of 10)",
     async (fs) => {
-      for await (const _ of fs.diffStream("bench-fork", { batchSize: 10 })) {
-        return;
-      }
+      const it = fs.diffStream("bench-fork", { batchSize: 10 });
+      await it[Symbol.asyncIterator]().next();
     },
   ],
   [
     "versionDiffStream",
     async (fs) => {
-      const [head] = (await fs.listHistory({ limit: 1 })).entries;
+      const history = await fs.listHistory({ limit: 1 });
+      const [head] = history.entries;
       for await (const _ of fs.versionDiffStream(head!.versionId)) {
         // drain
       }

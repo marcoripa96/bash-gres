@@ -483,24 +483,30 @@ const OPS: Op[] = [
     prepare: async (fs) => {
       if (!(await fs.exists("/vr"))) {
         await fs.mkdir("/vr", { versioned: true });
-        await (await fs.versioned("/vr")).writeFile("/f.md", "f\n");
+        const v = await fs.versioned("/vr");
+        await v.writeFile("/f.md", "f\n");
       }
     },
-    run: async (fs) => (await fs.versioned("/vr")).readFile("/f.md"),
+    run: async (fs) => {
+      const v = await fs.versioned("/vr");
+      return v.readFile("/f.md");
+    },
   },
   {
     name: "mkdir versioned",
-    run: (fs, i) => fs.mkdir(`/vroots/v${i}-${Math.random()}`.replace(".", ""), {
-      versioned: true,
-      recursive: true,
-    }),
+    run: (fs, i) =>
+      fs.mkdir(`/vroots/v${i}-${Math.random()}`.replace(".", ""), {
+        versioned: true,
+        recursive: true,
+      }),
   },
   {
     name: "rm deleteVersionRoot",
     prepare: async (fs, i) => {
       const path = `/vrm/v${i}-${Math.random()}`.replace(".", "");
       await fs.mkdir(path, { versioned: true, recursive: true });
-      await (await fs.versioned(path)).writeFile("/f.md", `f ${i}\n`);
+      const v = await fs.versioned(path);
+      await v.writeFile("/f.md", `f ${i}\n`);
       return path;
     },
     run: (fs, _i, path: string) =>
