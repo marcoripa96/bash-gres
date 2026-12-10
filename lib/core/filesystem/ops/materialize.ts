@@ -1,11 +1,7 @@
 import type { SqlClient } from "../../types.js";
 import { op } from "./context.js";
 import type { FilesystemOpsContext } from "./context.js";
-import {
-  copyInheritedEntries,
-  cutClosureOutside,
-  lockSubtree,
-} from "./inherited-entries.js";
+import { settleVersionSql } from "./inherited-entries.js";
 
 /**
  * Copy into the current version every entry it inherits from its ancestors,
@@ -17,20 +13,22 @@ import {
  *
  * What the version and its descendants show does not change. Works on a
  * frozen version (no content changes, no `last_write_at` bump). Idempotent.
- * Cost: O(visible entries) + O(versions in the version's subtree).
+ * Cost: O(visible entries) + O(versions in the version's subtree), in one
+ * statement sent with the version-row lock (`settleVersionSql`).
  */
 export const materialize = op(async (ctx): Promise<void> => {
-  await ctx.withWorkspace(async (tx) => {
-    await materializeVersion(ctx, tx, await ctx.getCurrentVersionId(tx));
-  });
+  await ctx.withVersionOp({ lock: true }, (client) =>
+    materializeVersion(ctx, client)
+  );
 });
 
+/** `materialize` through `client` (a locked `versionOpClient`, or a transaction). */
 export async function materializeVersion<TFs>(
   ctx: FilesystemOpsContext<TFs>,
-  tx: SqlClient,
-  versionId: number
+  client: SqlClient
 ): Promise<void> {
-  const subtreeIds = await lockSubtree(ctx, tx, versionId);
-  await copyInheritedEntries(ctx, tx, [versionId], { bumpLastWrite: false });
-  await cutClosureOutside(ctx, tx, subtreeIds);
+  await client.query(settleVersionSql({ detach: false }), [
+    ctx.workspaceId,
+    await ctx.versionIdParam(client),
+  ]);
 }

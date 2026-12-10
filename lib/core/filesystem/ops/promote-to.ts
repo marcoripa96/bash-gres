@@ -40,11 +40,7 @@ export const promoteTo = op(
       // displaced version, freeze), one round trip.
       const renamed = opts?.materialize
         ? await ctx.withWorkspace(async (sqlTx) => {
-            await materializeVersion(
-              ctx,
-              sqlTx,
-              await ctx.getCurrentVersionId(sqlTx)
-            );
+            await materializeVersion(ctx, sqlTx);
             return move(sqlTx);
           })
         : await ctx.withVersionOp({}, move);

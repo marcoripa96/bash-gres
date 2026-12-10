@@ -1,9 +1,5 @@
 import { op } from "./context.js";
-import {
-  copyInheritedEntries,
-  cutClosureOutside,
-  lockSubtree,
-} from "./inherited-entries.js";
+import { settleVersionSql } from "./inherited-entries.js";
 
 /**
  * Detach the current version from its ancestor chain so it stops depending
@@ -16,7 +12,8 @@ import {
  * to their own descendant checks) without changing what the current version
  * shows.
  *
- * Steps inside one transaction:
+ * Steps, in one statement sent with the version-row lock
+ * (`settleVersionSql`):
  *   1. Resolve the current version `V` and the set of all descendants of `V`
  *      (the "subtree", inclusive of `V`).
  *   2. Lock subtree version rows in `fs_versions` (FOR UPDATE) and acquire
@@ -37,35 +34,11 @@ import {
  * Cost: O(visible paths in `V`) + O(versions in `V`'s subtree). Honors
  * `statementTimeoutMs`; large subtrees should raise the timeout.
  */
-export const detach = op(async (ctx): Promise<void> =>
-  ctx.withWorkspace(async (tx) => {
-    const versionId = await ctx.getCurrentVersionId(tx);
-
-    // 1-2. Lock V's subtree (V included through its self row).
-    const subtreeIds = await lockSubtree(ctx, tx, versionId);
-
-    // 3. Materialize V's visible entries into V's own rows.
-    await copyInheritedEntries(ctx, tx, [versionId], { bumpLastWrite: true });
-
-    // 4. Detach V from its parent in the version graph.
-    await tx.query(
-      `UPDATE fs_versions
-       SET parent_version_id = NULL
-       WHERE workspace_id = $1 AND id = $2`,
-      [ctx.workspaceId, versionId]
-    );
-
-    // 5. Remove closure rows from the subtree to ancestors outside it.
-    await cutClosureOutside(ctx, tx, subtreeIds);
-
-    // 6. Tombstones on V no longer mask anything: V has no ancestors, and
-    //    descendants no longer reach V's former ancestors through V.
-    await tx.query(
-      `DELETE FROM fs_entries
-       WHERE workspace_id = $1
-         AND version_id = $2
-         AND node_type = 'tombstone'`,
-      [ctx.workspaceId, versionId]
-    );
-  })
-);
+export const detach = op(async (ctx): Promise<void> => {
+  await ctx.withVersionOp({ lock: true }, async (client) => {
+    await client.query(settleVersionSql({ detach: true }), [
+      ctx.workspaceId,
+      await ctx.versionIdParam(client),
+    ]);
+  });
+});
