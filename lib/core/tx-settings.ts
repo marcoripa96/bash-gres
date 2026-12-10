@@ -44,8 +44,8 @@ const probeItem = (fn: string): string =>
 
 /**
  * The plan's parts of the settings statement, in statement order (select
- * list, then FROM): each takes one value (`value`: null when the plan does
- * not ask for it; `ws` reads the workspace from the settings) and renders
+ * list, then FROM): each takes one value (`value`: undefined when the plan
+ * does not ask for it; `ws` reads the workspace from the settings) and renders
  * it from its SQL expression.
  */
 const PLAN_ITEMS: readonly {
