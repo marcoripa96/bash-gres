@@ -33,6 +33,10 @@ export default function ConfigurationPage() {
   maxCpNodes: 10_000,                  // max nodes per cp -r (default: 10,000)
   statementTimeoutMs: 5000,            // query timeout in ms (default: 5000)
 
+  // just-bash sessions
+  commandDirs: false,                  // no /bin, /usr/bin: skip command lookups (default: true)
+  statCacheMs: 100,                    // listings answer stat of children, in ms (default: 0, off)
+
   // Sandbox
   rootDir: "/",                        // root directory (default: "/")
   permissions: {
@@ -143,6 +147,32 @@ export default function ConfigurationPage() {
                 <td className="py-2">
                   Maximum nodes a single recursive{" "}
                   <code className="font-mono">cp</code> may traverse
+                </td>
+              </tr>
+              <tr className="border-border/30 border-b">
+                <td className="py-2 pr-4 font-mono">commandDirs</td>
+                <td className="py-2 pr-4 font-mono">boolean</td>
+                <td className="py-2 pr-4 font-mono">true</td>
+                <td className="py-2">
+                  <code className="font-mono">false</code>:{" "}
+                  <code className="font-mono">/bin</code>,{" "}
+                  <code className="font-mono">/usr/bin</code> and every path
+                  under them do not exist, answered without a query. just-bash
+                  then skips the 2 to 3 lookups it makes before every command
+                </td>
+              </tr>
+              <tr className="border-border/30 border-b">
+                <td className="py-2 pr-4 font-mono">statCacheMs</td>
+                <td className="py-2 pr-4 font-mono">number</td>
+                <td className="py-2 pr-4 font-mono">0</td>
+                <td className="py-2">
+                  Milliseconds (at most 1000) that a directory listing answers{" "}
+                  <code className="font-mono">exists</code>,{" "}
+                  <code className="font-mono">stat</code> and{" "}
+                  <code className="font-mono">lstat</code> of its children
+                  without a query. A write through any handle of the workspace
+                  in the process drops it at once; a write from another process
+                  is seen once it expires. 0 turns it off
                 </td>
               </tr>
               <tr className="border-border/30 border-b">

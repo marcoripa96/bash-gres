@@ -870,6 +870,28 @@ export interface PgFileSystemOptions {
   maxCpNodes?: number;
   statementTimeoutMs?: number;
   /**
+   * `false`: `/bin`, `/usr/bin` and every path under them do not exist for
+   * this handle. Reads answer `ENOENT` (`exists` false) without a query,
+   * writes there fail with `ENOENT`. just-bash looks every command up in
+   * those directories before running it, a round trip each, and runs its
+   * built-in command when `/usr/bin` does not exist: this saves 2 to 3 round
+   * trips per command. Files already stored there stay in listings and
+   * searches of their parents. Default: `true`.
+   */
+  commandDirs?: boolean;
+  /**
+   * Milliseconds that a directory listing (`readdir`,
+   * `readdirWithFileTypes`, `readdirWithStats`) also answers
+   * `exists` / `stat` / `lstat` of its children, without a query. A shell
+   * lists a directory, then stats what it found (`du`, `ls *.ts`, `cp -r`):
+   * this turns one round trip per entry into none. Any write to the
+   * workspace through a `PgFileSystem` in this process drops the cached
+   * listings at once; a write from elsewhere (another process, raw SQL) is
+   * seen once they expire. Not used inside `transaction()`. `0` (the
+   * default) turns it off; at most 1000.
+   */
+  statCacheMs?: number;
+  /**
    * The embedder: receives a batch of texts, returns one vector per text,
    * in order. Every embedding flows through it — the chunk-index pass
    * (`indexChunkEmbeddings()`, batches of 64) and query embeddings for

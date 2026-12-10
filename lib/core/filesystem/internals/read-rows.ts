@@ -4,6 +4,7 @@ import type { SqlClient } from "../../types.js";
 import type { FileReadRow } from "./rows.js";
 import { versionIdSql } from "./version-sql.js";
 import type { VersionIdParam } from "./version-sql.js";
+import { STAT_READ_TAG } from "./write-clock.js";
 
 /** A `FileReadRow` from `fetchReadRows`: content only where `shipped`. */
 export type BatchReadRow = FileReadRow & { shipped: boolean };
@@ -38,7 +39,8 @@ export async function fetchReadRows(
     ltToInternal.set(pathToLtree(p, workspaceId), p);
   }
   const r = await tx.query<BatchReadRow>(
-    `WITH e AS MATERIALIZED (
+    `${STAT_READ_TAG}
+     WITH e AS MATERIALIZED (
        SELECT workspace_id, version_id, path, blob_hash, node_type,
               symlink_target, size_bytes
        FROM fs_entries

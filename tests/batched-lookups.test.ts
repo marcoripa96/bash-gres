@@ -110,13 +110,14 @@ describe.each(TEST_ADAPTERS)("batched lookups [%s]", (_name, factory) => {
     ).map(shape);
 
     expect(batched).toEqual(sequential);
-    // One lookup for the burst, plus the per-call follow-ups for symlinks
-    // (link -> target, broken -> ENOENT, loop-a -> ELOOP chain).
+    // One lookup for the burst; the symlinks' first hops (link -> target,
+    // broken -> ENOENT, loop-a -> loop-b) run together, so they share a
+    // second one. The rest of the loop-a chain goes alone, one per hop.
     const followUps = events.filter(
       (e) => e.type === "query" && !isBatchQuery(e)
     ).length;
     const batchedQueries = events.filter(isBatchQuery).length;
-    expect(batchedQueries).toBe(1);
+    expect(batchedQueries).toBe(2);
     expect(followUps).toBeGreaterThan(0);
   });
 

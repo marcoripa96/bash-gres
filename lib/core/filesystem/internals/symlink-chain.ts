@@ -7,6 +7,7 @@ import type { SqlClient, SqlParam } from "../../types.js";
 import type { EntryRow, FileReadRow } from "./rows.js";
 import { versionIdSql } from "./version-sql.js";
 import type { VersionIdParam } from "./version-sql.js";
+import { STAT_READ_TAG } from "./write-clock.js";
 
 /** Printable ASCII: the characters of the targets the statement resolves. */
 const PRINTABLE_ASCII = String.fromCodePoint(
@@ -148,7 +149,8 @@ export async function fetchSymlinkChain(
       OFFSET 0
     ) r`;
   const r = await tx.query<ChainRow & { hop: number }>(
-    `WITH RECURSIVE chain AS (
+    `${STAT_READ_TAG}
+     WITH RECURSIVE chain AS (
        SELECT 0 AS hop, $2::ltree AS path, h.*
        FROM (SELECT 1) one
        LEFT JOIN LATERAL (${lookup("$2::ltree")}) h ON true

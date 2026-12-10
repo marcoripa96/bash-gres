@@ -28,7 +28,27 @@ import type {
   SubtreeRow,
 } from "../internals/rows.js";
 import { versionIdSql } from "../internals/version-sql.js";
+import {
+  STAT_READ_TAG,
+  monotonicNow,
+  unwrittenSince,
+  writeTick,
+} from "../internals/write-clock.js";
 import { FsVersionBase } from "./version.js";
+
+/** Most children the stat cache holds over all its listings. */
+const STAT_CACHE_MAX_CHILDREN = 10_000;
+
+/** One directory listing in the stat cache (`FsVisibilityBase.listings`). */
+interface CachedListing {
+  /** `writeTick()` before the listing's statement was sent. */
+  tick: number;
+  /** `monotonicNow()` at the same moment. */
+  at: number;
+  versionId: number | null;
+  /** Visible children by name. */
+  children: Map<string, DirChildRow>;
+}
 
 export class FsVisibilityBase extends FsVersionBase {
   /** Coalesces concurrent `lookupEntry` calls; see `Coalescer`. */
@@ -67,8 +87,86 @@ export class FsVisibilityBase extends FsVersionBase {
    * single-path query). Callers must reach this before their first `await`.
    * Inside `transaction()` lookups run directly against the open transaction.
    */
-  protected lookupEntry(posixPath: string): Promise<EntryRow | null> {
+  protected lookupEntry(posixPath: string): Promise<DirChildRow | null> {
+    if (this.statCacheMs > 0 && this.txClient === null) {
+      const cached = this.cachedChild(posixPath);
+      if (cached !== undefined) {
+        return Promise.resolve(cached);
+      }
+    }
     return this.lookups.load(posixPath);
+  }
+
+  /**
+   * The stat cache (`statCacheMs`): each listing's children, by the internal
+   * path of the directory listed. A listing holds every visible child, so a
+   * name it lacks does not exist. Entries are valid while younger than
+   * `statCacheMs`, on the version the handle had when listed, with no write
+   * to the workspace in flight or ended since the listing was sent
+   * (`unwrittenSince`).
+   */
+  private readonly listings = new Map<string, CachedListing>();
+  private listedChildren = 0;
+
+  /** The cached row for `posixPath` (null: absent), undefined on a miss. */
+  private cachedChild(posixPath: string): DirChildRow | null | undefined {
+    if (posixPath === "/") {
+      return undefined;
+    }
+    const dir = parentPath(posixPath);
+    const listing = this.listings.get(dir);
+    if (!listing) {
+      return undefined;
+    }
+    if (!this.listingValid(listing, monotonicNow())) {
+      this.listings.delete(dir);
+      this.listedChildren -= listing.children.size;
+      return undefined;
+    }
+    return listing.children.get(fileName(posixPath)) ?? null;
+  }
+
+  private listingValid(listing: CachedListing, now: number): boolean {
+    return (
+      now - listing.at <= this.statCacheMs &&
+      listing.versionId === this.cachedVersionId &&
+      unwrittenSince(this.workspaceId, listing.tick)
+    );
+  }
+
+  /**
+   * Keep `rows`, the children of `dirPosix` from a listing whose statement
+   * was sent at `tick` / `at`, unless a write may have changed them since.
+   */
+  private cacheListing(
+    dirPosix: string,
+    rows: DirChildRow[],
+    tick: number,
+    at: number
+  ): void {
+    const listing: CachedListing = {
+      tick,
+      at,
+      versionId: this.cachedVersionId,
+      children: new Map(rows.map((r) => [ltreeFileName(r.path), r])),
+    };
+    const now = monotonicNow();
+    if (listing.versionId === null || !this.listingValid(listing, now)) {
+      return;
+    }
+    const old = this.listings.get(dirPosix);
+    if (old) {
+      this.listedChildren -= old.children.size;
+    }
+    if (this.listedChildren + rows.length > STAT_CACHE_MAX_CHILDREN) {
+      this.listings.clear();
+      this.listedChildren = 0;
+      if (rows.length > STAT_CACHE_MAX_CHILDREN) {
+        return;
+      }
+    }
+    this.listings.set(dirPosix, listing);
+    this.listedChildren += rows.length;
   }
 
   protected async resolveEntry(
@@ -92,7 +190,8 @@ export class FsVisibilityBase extends FsVersionBase {
     // (drives from ancestors, probes the path GiST 51× per read at depth 50).
     // Materializing the path lookup keeps it as the build side of the join.
     const r = await tx.query<EntryRow>(
-      `WITH e AS MATERIALIZED (
+      `${STAT_READ_TAG}
+       WITH e AS MATERIALIZED (
          SELECT workspace_id, version_id, path, blob_hash, node_type,
                 symlink_target, mode, size_bytes, mtime, created_at
          FROM fs_entries
@@ -164,7 +263,8 @@ export class FsVisibilityBase extends FsVersionBase {
     // resolveEntry — keep the path lookup as the build side of the join even
     // under generic plan caching.
     const r = await tx.query<EntryRow>(
-      `WITH e AS MATERIALIZED (
+      `${STAT_READ_TAG}
+       WITH e AS MATERIALIZED (
          SELECT workspace_id, version_id, path, blob_hash, node_type,
                 symlink_target, mode, size_bytes, mtime, created_at
          FROM fs_entries
@@ -210,12 +310,23 @@ export class FsVisibilityBase extends FsVersionBase {
    * `posixPath` (e.g. by a coalesced lookup): ENOENT when missing, else follow
    * symlinks up to `maxDepth`, against `tx` when given.
    */
-  protected async followSymlinkFrom(
+  protected followSymlinkFrom(
     posixPath: string,
     node: EntryRow | null,
     maxDepth: number,
+    tx: SqlClient
+  ): Promise<EntryRow>;
+  protected followSymlinkFrom(
+    posixPath: string,
+    node: DirChildRow | null,
+    maxDepth: number
+  ): Promise<DirChildRow>;
+  protected async followSymlinkFrom(
+    posixPath: string,
+    node: DirChildRow | null,
+    maxDepth: number,
     tx?: SqlClient
-  ): Promise<EntryRow> {
+  ): Promise<DirChildRow> {
     if (!node) {
       throw new FsError("ENOENT", "no such file or directory", posixPath);
     }
@@ -228,11 +339,13 @@ export class FsVisibilityBase extends FsVersionBase {
         );
       }
       const target = this.resolveLinkTargetPath(posixPath, node.symlink_target);
-      return tx
-        ? this.resolveEntryFollowSymlink(tx, target, maxDepth - 1)
-        : this.withReadOnlyWorkspace((t) =>
-            this.resolveEntryFollowSymlink(t, target, maxDepth - 1)
-          );
+      if (tx) {
+        return this.resolveEntryFollowSymlink(tx, target, maxDepth - 1);
+      }
+      // Outside a transaction each hop is a `lookupEntry`: coalesced with
+      // concurrent lookups, and answered by the stat cache when it can.
+      const next = await this.lookupEntry(target);
+      return this.followSymlinkFrom(target, next, maxDepth - 1);
     }
     return node;
   }
@@ -322,6 +435,10 @@ export class FsVisibilityBase extends FsVersionBase {
     if (this.isHiddenFromReads(dirPosix)) {
       throw new FsError("ENOENT", "no such file or directory", dirPosix);
     }
+    // Taken before the statement is sent: a write that ends after this
+    // keeps the listing out of the stat cache.
+    const tick = writeTick();
+    const at = monotonicNow();
     const versionId = await this.versionIdParam(tx);
     const lt = pathToLtree(dirPosix, this.workspaceId);
     const baseParams: SqlParam[] = [this.workspaceId, versionId, lt, TOMBSTONE];
@@ -333,7 +450,8 @@ export class FsVisibilityBase extends FsVersionBase {
     // `self_e` keeps resolveEntry's MATERIALIZED path-lookup-first shape so
     // the generic plan can't invert the join (see resolveEntry).
     const r = await tx.query<SubtreeRow & { self: number }>(
-      `WITH self_e AS MATERIALIZED (
+      `${STAT_READ_TAG}
+       WITH self_e AS MATERIALIZED (
          SELECT version_id, node_type
          FROM fs_entries
          WHERE workspace_id = $1 AND path = $3::ltree
@@ -399,7 +517,15 @@ export class FsVisibilityBase extends FsVersionBase {
     if (self.node_type !== "directory") {
       throw new FsError("ENOTDIR", "not a directory, scandir", userPath);
     }
-    return r.rows.slice(1);
+    const rows = r.rows.slice(1);
+    if (
+      scope === "children" &&
+      this.statCacheMs > 0 &&
+      this.txClient === null
+    ) {
+      this.cacheListing(dirPosix, rows, tick, at);
+    }
+    return rows;
   }
 
   /**
@@ -563,7 +689,7 @@ export function mapDirChildToStatEntry(row: DirChildRow): DirentStatEntry {
   };
 }
 
-export function statFromEntry(row: EntryRow): FsStat {
+export function statFromEntry(row: DirChildRow): FsStat {
   return {
     isFile: row.node_type === "file",
     isDirectory: row.node_type === "directory",

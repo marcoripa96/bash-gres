@@ -40,6 +40,10 @@ import {
   DEFAULT_VERSION,
   FROZEN_VERSION_DETAIL,
 } from "../internals/constants.js";
+import {
+  STAT_CACHE_MAX_MS,
+  clockedSqlClient,
+} from "../internals/write-clock.js";
 
 export class FsStateBase {
   protected client: SqlClient;
@@ -78,6 +82,10 @@ export class FsStateBase {
   protected maxSymlinkDepth: number;
   protected maxCpNodes: number;
   protected statementTimeoutMs: number;
+  /** `PgFileSystemOptions.commandDirs`. */
+  protected commandDirs: boolean;
+  /** `PgFileSystemOptions.statCacheMs`; 0 when off. */
+  protected statCacheMs: number;
   protected embed?: (texts: string[]) => Promise<number[][]>;
   protected embeddingDimensions?: number;
   /** Chunk-level index options; null when the `chunking` option is off. */
@@ -153,16 +161,20 @@ export class FsStateBase {
     // Trace below the read-only wrapper so its extra statements show up too.
     // runIo (or the sandbox hint) sits under trace, so trace events and the
     // trace sink run in the caller's context.
+    this.workspaceId = options.workspaceId ?? randomUUID();
     const io = options.runIo
       ? runIoSqlClient(options.db, options.runIo)
       : sandboxHintSqlClient(options.db);
-    const wire = options.trace ? traceSqlClient(io, options.trace) : io;
+    // Writable handles report their writes to the stat cache's write clock.
+    const clocked = perms.write ? clockedSqlClient(io, this.workspaceId) : io;
+    const wire = options.trace
+      ? traceSqlClient(clocked, options.trace)
+      : clocked;
     this.client = perms.write ? wire : readonlySqlClient(wire);
     this.wireClient = wire;
     if (options.trace) {
       traceMethods(this, options.trace);
     }
-    this.workspaceId = options.workspaceId ?? randomUUID();
     this.versionLabel = options.version ?? DEFAULT_VERSION;
     this.requestedVersionId = options.versionId ?? null;
     if (this.versionLabel.length === 0) {
@@ -177,6 +189,18 @@ export class FsStateBase {
     this.maxCpNodes = options.maxCpNodes ?? DEFAULT_MAX_CP_NODES;
     this.statementTimeoutMs =
       options.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS;
+    this.commandDirs = options.commandDirs ?? true;
+    const statCacheMs = options.statCacheMs ?? 0;
+    if (
+      !Number.isFinite(statCacheMs) ||
+      statCacheMs < 0 ||
+      statCacheMs > STAT_CACHE_MAX_MS
+    ) {
+      throw new RangeError(
+        `statCacheMs must be between 0 and ${STAT_CACHE_MAX_MS}`
+      );
+    }
+    this.statCacheMs = statCacheMs;
     const { embed } = options;
     const { runIo } = options;
     this.embed = embed && runIo ? (texts) => runIo(() => embed(texts)) : embed;
@@ -537,11 +561,15 @@ export class FsStateBase {
   }
 
   protected guardRead(userPath: string): string {
-    return this.toInternalPath(normalizePath(userPath));
+    const p = normalizePath(userPath);
+    this.guardCommandDirs(p, userPath);
+    return this.toInternalPath(p);
   }
 
   protected guardWrite(userPath: string): string {
-    const internal = this.toInternalPath(normalizePath(userPath));
+    const p = normalizePath(userPath);
+    this.guardCommandDirs(p, userPath);
+    const internal = this.toInternalPath(p);
     if (!this.mounts.empty) {
       // Out-of-scope writes look like the path doesn't exist; in-scope but
       // read-only (a readonly mount, or an ancestor passthrough dir) is a
@@ -554,6 +582,26 @@ export class FsStateBase {
       }
     }
     return internal;
+  }
+
+  /**
+   * True when `commandDirs: false` makes the normalized user path `p`
+   * (`/bin`, `/usr/bin` or below) not exist.
+   */
+  protected isCommandDirPath(p: string): boolean {
+    return (
+      !this.commandDirs &&
+      (p === "/bin" ||
+        p === "/usr/bin" ||
+        p.startsWith("/bin/") ||
+        p.startsWith("/usr/bin/"))
+    );
+  }
+
+  private guardCommandDirs(p: string, userPath: string): void {
+    if (this.isCommandDirPath(p)) {
+      throw new FsError("ENOENT", "no such file or directory", userPath);
+    }
   }
 
   /**

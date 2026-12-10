@@ -28,6 +28,7 @@ import {
 } from "./filesystem/internals/read-rows.js";
 import type {
   ChunkRow,
+  DirChildRow,
   EntryRow,
   FileReadRow,
 } from "./filesystem/internals/rows.js";
@@ -35,6 +36,7 @@ import { fetchSymlinkChain } from "./filesystem/internals/symlink-chain.js";
 import type { ChainHops } from "./filesystem/internals/symlink-chain.js";
 import { versionIdSql } from "./filesystem/internals/version-sql.js";
 import type { VersionIdParam } from "./filesystem/internals/version-sql.js";
+import { STAT_READ_TAG } from "./filesystem/internals/write-clock.js";
 import { filesystemOpsContext } from "./filesystem/ops/context.js";
 import type { FilesystemOpsContext } from "./filesystem/ops/context.js";
 import {
@@ -643,7 +645,8 @@ export class PgFileSystem extends FsFusedWritesBase {
       // order. The LEFT JOIN to fs_blobs runs once against the winning row
       // (after LIMIT 1).
       const r = await tx.query<FileReadRow>(
-        `WITH e AS MATERIALIZED (
+        `${STAT_READ_TAG}
+         WITH e AS MATERIALIZED (
            SELECT workspace_id, version_id, path, blob_hash, node_type,
                   symlink_target, size_bytes
            FROM fs_entries
@@ -1591,6 +1594,9 @@ export class PgFileSystem extends FsFusedWritesBase {
     if (isDevNull(path)) {
       return true;
     }
+    if (this.isCommandDirPath(normalizePath(path))) {
+      return false;
+    }
     const internal = this.guardRead(path);
     return (await this.lookupEntry(internal)) !== null;
   }
@@ -1630,7 +1636,7 @@ export class PgFileSystem extends FsFusedWritesBase {
    * (an entry inherited from an ancestor is a different file in each
    * version that sees it).
    */
-  private entryIdentity(node: EntryRow): { identity?: string } {
+  private entryIdentity(node: DirChildRow): { identity?: string } {
     if (this.cachedVersionId === null) {
       return {};
     }

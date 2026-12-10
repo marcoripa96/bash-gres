@@ -31,6 +31,19 @@ version and the target, oldest first.
 - `FsStat` has a new optional `identity` (workspace, handle version, path):
   just-bash 3's `cp` and `mv` need it to overwrite a file. Hosts that wrap
   `stat` must pass it through.
+- Optional, for just-bash sessions: two new `PgFileSystem` options, both
+  off by default. `commandDirs: false` makes `/bin`, `/usr/bin` and every
+  path under them not exist for the handle (reads `ENOENT` without a query,
+  writes `ENOENT`), so just-bash skips the 2 to 3 lookups it makes before
+  every command; skip it if the host stores files there. `statCacheMs`
+  (0 to 1000) lets a directory listing answer `exists` / `stat` / `lstat`
+  of its children for that many milliseconds: a write through any
+  `PgFileSystem` of the workspace in the process drops it at once, a write
+  from another process is seen once it expires. Not used inside
+  `transaction()`. Recommended for agent sessions: `{ commandDirs: false,
+  statCacheMs: 100 }`.
+- `stat` of a symlink now looks each hop up the way `stat` looks up its
+  path, so the hops of concurrent `stat` calls share a query. Same results.
 
 ---
 

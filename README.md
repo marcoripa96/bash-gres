@@ -58,6 +58,32 @@ timers and `process.env`, and the database drivers use both; `trustedIo`
 runs each database call as trusted host code
 (`DefenseInDepthBox.runTrustedAsync`). Outside just-bash, leave it out.
 
+Two options cut the round trips a shell session makes:
+
+```ts
+const fs = new PgFileSystem({
+  db: sql,
+  workspaceId: "workspace-1",
+  runIo: trustedIo,
+  commandDirs: false, // no /bin, /usr/bin: just-bash skips its command lookup
+  statCacheMs: 100,   // a listing answers stat/exists of its children for 100 ms
+})
+```
+
+- **`commandDirs: false`**: just-bash looks every command up in `/usr/bin`
+  and `/bin` before running it, 2 to 3 queries per command. With this,
+  those paths do not exist for the handle, answered without a query, and
+  just-bash runs its built-in commands. Leave it on if you store files
+  there.
+- **`statCacheMs`**: `du`, `ls *.ts`, `cp -r` and globs list a directory,
+  then stat each entry, a query each. With this, the listing answers those
+  stats. Any write to the workspace through a `PgFileSystem` in the same
+  process drops the cache at once; a write from another process or raw SQL
+  is seen after at most `statCacheMs`.
+
+On a 30-file tree, `du -s` went from 43 queries to 6, `ls dir/*.ts` from 24
+to 1, a 10-file `for` loop of `wc -l` from 50 to 11, `pwd` from 3 to 0.
+
 ### With node-postgres (pg)
 
 ```ts
