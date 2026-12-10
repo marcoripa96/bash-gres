@@ -1,6 +1,7 @@
 import { ltreeToPath } from "../../path-encoding.js";
 import type { MergeStrategy, SqlClient, SqlParam } from "../../types.js";
 import { FsError } from "../../types.js";
+import { mergeBaseCtes } from "../base/version.js";
 import { VERSION_LOCKED_CTE } from "../internals/bump-version.js";
 import { nodeLimitError, TOMBSTONE } from "../internals/constants.js";
 import { blobLookup } from "../internals/entry-shapes.js";
@@ -203,45 +204,7 @@ function applySql(plan: ApplyPlan, filter: string, countSql: string): string {
   const merge = plan.mode === "merge";
   const lock = plan.dryRun ? "" : merge ? "\n         FOR UPDATE" : "";
   const lca = merge
-    ? `up(side, id) AS (
-         SELECT side, id FROM (
-           SELECT 1 AS side, id FROM ours_v
-           UNION ALL
-           SELECT 2, id FROM theirs_v
-         ) s
-         UNION
-         SELECT up.side, p.id
-         FROM up
-         CROSS JOIN LATERAL (
-           SELECT v.parent_version_id AS id
-           FROM fs_versions v
-           WHERE v.workspace_id = $1 AND v.id = up.id
-             AND v.parent_version_id IS NOT NULL
-           UNION ALL
-           SELECT m.source_id
-           FROM fs_version_merges m
-           WHERE m.workspace_id = $1 AND m.version_id = up.id
-         ) p
-       ),
-       common AS MATERIALIZED (
-         SELECT id FROM up GROUP BY id HAVING COUNT(DISTINCT side) = 2
-       ),
-       dominated AS (
-         SELECT v.parent_version_id AS id
-         FROM common c
-         JOIN fs_versions v ON v.workspace_id = $1 AND v.id = c.id
-         WHERE v.parent_version_id IS NOT NULL
-         UNION
-         SELECT m.source_id
-         FROM common c
-         JOIN fs_version_merges m ON m.workspace_id = $1 AND m.version_id = c.id
-       ),
-       lca AS MATERIALIZED (
-         SELECT id FROM common
-         WHERE id NOT IN (SELECT id FROM dominated)
-         ORDER BY id DESC
-         LIMIT 1
-       ),`
+    ? `${mergeBaseCtes("(SELECT id FROM ours_v)", "(SELECT id FROM theirs_v)")},`
     : "";
   const preCases = merge
     ? `WHEN (SELECT frozen FROM ours_v) AND NOT $15::boolean THEN 'frozen'

@@ -44,6 +44,51 @@ const coldClients = new WeakMap<SqlClient, VersionUse>();
 const toId = (v: unknown): number | null =>
   v === null || v === undefined ? null : Number(v);
 
+/**
+ * `findLCA`'s CTEs (for a `WITH RECURSIVE`), ending in `lca`: the merge
+ * base of the versions `a` and `b` (SQL expressions, bigint; NULL gives
+ * none) as zero or one row `(id)`. `$1` is the workspace. Shared with the
+ * apply statement (`ops/apply-changes.ts`).
+ */
+export function mergeBaseCtes(a: string, b: string): string {
+  return `up(side, id) AS (
+         SELECT side, id FROM (VALUES (1, ${a}), (2, ${b})) AS s(side, id)
+         WHERE id IS NOT NULL
+         UNION
+         SELECT up.side, p.id
+         FROM up
+         CROSS JOIN LATERAL (
+           SELECT v.parent_version_id AS id
+           FROM fs_versions v
+           WHERE v.workspace_id = $1 AND v.id = up.id
+             AND v.parent_version_id IS NOT NULL
+           UNION ALL
+           SELECT m.source_id
+           FROM fs_version_merges m
+           WHERE m.workspace_id = $1 AND m.version_id = up.id
+         ) p
+       ),
+       common AS MATERIALIZED (
+         SELECT id FROM up GROUP BY id HAVING COUNT(DISTINCT side) = 2
+       ),
+       dominated AS (
+         SELECT v.parent_version_id AS id
+         FROM common c
+         JOIN fs_versions v ON v.workspace_id = $1 AND v.id = c.id
+         WHERE v.parent_version_id IS NOT NULL
+         UNION
+         SELECT m.source_id
+         FROM common c
+         JOIN fs_version_merges m ON m.workspace_id = $1 AND m.version_id = c.id
+       ),
+       lca AS MATERIALIZED (
+         SELECT id FROM common
+         WHERE id NOT IN (SELECT id FROM dominated)
+         ORDER BY id DESC
+         LIMIT 1
+       )`;
+}
+
 export class FsVersionBase extends FsStateBase {
   protected async getVersionRootId(tx: SqlClient): Promise<number> {
     if (this.cachedVersionRootId !== null) {
@@ -685,39 +730,8 @@ export class FsVersionBase extends FsStateBase {
     idB: number
   ): Promise<number | null> {
     const r = await tx.query<{ id: number }>(
-      `WITH RECURSIVE up(side, id) AS (
-         SELECT side, id FROM (VALUES (1, $2::bigint), (2, $3::bigint)) AS s(side, id)
-         UNION
-         SELECT up.side, p.id
-         FROM up
-         CROSS JOIN LATERAL (
-           SELECT v.parent_version_id AS id
-           FROM fs_versions v
-           WHERE v.workspace_id = $1 AND v.id = up.id
-             AND v.parent_version_id IS NOT NULL
-           UNION ALL
-           SELECT m.source_id
-           FROM fs_version_merges m
-           WHERE m.workspace_id = $1 AND m.version_id = up.id
-         ) p
-       ),
-       common AS MATERIALIZED (
-         SELECT id FROM up GROUP BY id HAVING COUNT(DISTINCT side) = 2
-       ),
-       dominated AS (
-         SELECT v.parent_version_id AS id
-         FROM common c
-         JOIN fs_versions v ON v.workspace_id = $1 AND v.id = c.id
-         WHERE v.parent_version_id IS NOT NULL
-         UNION
-         SELECT m.source_id
-         FROM common c
-         JOIN fs_version_merges m ON m.workspace_id = $1 AND m.version_id = c.id
-       )
-       SELECT id FROM common
-       WHERE id NOT IN (SELECT id FROM dominated)
-       ORDER BY id DESC
-       LIMIT 1`,
+      `WITH RECURSIVE ${mergeBaseCtes("$2::bigint", "$3::bigint")}
+       SELECT id FROM lca`,
       [this.workspaceId, idA, idB]
     );
     return r.rows.length > 0 ? Number(r.rows[0]!.id) : null;
