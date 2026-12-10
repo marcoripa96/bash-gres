@@ -1167,7 +1167,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "open", path);
 
-    if (await this.tryFusedWriteFile(internal, content, path)) {
+    if (await this.tryFusedWriteFile(internal, content)) {
       return;
     }
 
@@ -1352,7 +1352,7 @@ export class PgFileSystem extends FsFusedWritesBase {
   async mkdir(path: string, options?: MkdirOptions): Promise<void> {
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "mkdir", path);
-    if (!options?.versioned && (await this.tryFusedMkdir(internal, options, path))) {
+    if (!options?.versioned && (await this.tryFusedMkdir(internal, options))) {
       return;
     }
     return this.withWorkspace(async (tx) => {

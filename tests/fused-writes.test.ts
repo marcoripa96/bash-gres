@@ -225,6 +225,32 @@ describe.each(TEST_ADAPTERS)(
       await each((h, i) => h.mv(`/p/${i}/c.txt`, `/p/${i}/a/m.txt`));
       await each((h, i) => h.rm(`/p/${i}/a/m.txt`));
       await each((h, i) => h.rm(`/p/${i}`, { recursive: true }));
+      // Every handle creates /q (missing) under the same lock: one does.
+      await each((h, i) => h.writeFile(`/q/${i}/a/b.txt`, `${i}`));
+      await each((h, i) =>
+        h.writeFiles([
+          { path: `/wf/${i}/a`, content: "a" },
+          { path: `/wf/${i}/b`, content: `${i}` },
+        ])
+      );
+      await each((h, i) => h.symlink("/f.txt", `/q/${i}/l`));
+      await each((h, i) => h.link("/f.txt", `/q/${i}/h`));
+      await each((h, i) => h.chmod(`/q/${i}/a/b.txt`, 0o600));
+      await each((h, i) =>
+        h.utimes(`/q/${i}/a/b.txt`, new Date(0), new Date(0))
+      );
+      await each((h, i) => h.cp(`/q/${i}`, `/cp/${i}`, { recursive: true }));
+      await each((h, i) =>
+        expect(h.rm(`/missing-${i}`)).rejects.toMatchObject({ code: "ENOENT" })
+      );
+      await each((h) =>
+        expect(h.mkdir("/q")).rejects.toMatchObject({ code: "EEXIST" })
+      );
+      await each((h, i) =>
+        expect(h.writeFile(`/f.txt/${i}`, "x")).rejects.toMatchObject({
+          code: "ENOTDIR",
+        })
+      );
 
       const lines = (await fs.readFile("/log")).split("\n").filter(Boolean);
       expect(lines.toSorted((a, b) => Number(a) - Number(b))).toEqual(
@@ -234,6 +260,85 @@ describe.each(TEST_ADAPTERS)(
         expect(await fs.readFile(`/own-${i}.txt`)).toBe(`${i}\n`);
       }
       expect(await fs.readdir("/p")).toEqual([]);
+      for (let i = 0; i < n; i++) {
+        expect(await fs.readFile(`/cp/${i}/a/b.txt`)).toBe(`${i}`);
+        expect((await fs.stat(`/cp/${i}/a/b.txt`)).mode).toBe(0o600);
+        expect(await fs.readlink(`/cp/${i}/l`)).toBe("/f.txt");
+        expect(await fs.readFile(`/cp/${i}/h`)).toBe("a\n");
+        expect(await fs.readFile(`/wf/${i}/b`)).toBe(`${i}`);
+      }
+      expect(await fs.readdir("/q")).toHaveLength(n);
+    });
+
+    it("stays one statement per call with a byte quota and chunking", async () => {
+      const counter = { statements: 0, transactions: 0 };
+      const db = counting(client, counter);
+      const n = 8;
+      const handles = await Promise.all(
+        Array.from({ length: n }, async () => {
+          const h = new PgFileSystem({
+            db,
+            workspaceId: WS,
+            maxWorkspaceBytes: 1_000_000,
+            chunking: { maxTokens: 16 },
+          });
+          await h.writeFile("/warm", "");
+          return h;
+        })
+      );
+      const each = async (
+        op: (h: PgFileSystem, i: number) => Promise<unknown>
+      ): Promise<void> => {
+        counter.statements = 0;
+        counter.transactions = 0;
+        await Promise.all(handles.map((h, i) => op(h, i)));
+        expect(counter).toEqual({ statements: n, transactions: 0 });
+      };
+      const doc = (i: number) =>
+        `# Doc ${i}\n\n${"body ".repeat(20)}\n\n## Part\n\nmore ${i}\n`;
+      await each((h, i) => h.writeFile(`/qc/${i}/doc.md`, doc(i)));
+      await each((h, i) =>
+        h.writeFiles([
+          { path: `/qc/${i}/x.md`, content: doc(i + 100) },
+          { path: `/qc/${i}/y.md`, content: doc(i + 200) },
+        ])
+      );
+      // A transaction writing meanwhile takes the quota lock, then the
+      // version row, like the one-statement writes: no deadlock.
+      await Promise.all([
+        each((h, i) => h.writeFile(`/qc/${i}/doc.md`, doc(i + 300))),
+        new PgFileSystem({
+          db: client,
+          workspaceId: WS,
+          maxWorkspaceBytes: 1_000_000,
+        }).transaction(async (tx) => {
+          await tx.writeFile("/qc/tx.md", doc(9));
+          await tx.writeFile("/qc/tx2.md", doc(10));
+        }),
+      ]);
+      const chunked = await client.query<{ n: number | string }>(
+        `SELECT count(DISTINCT blob_hash) AS n FROM fs_blob_chunks
+         WHERE workspace_id = $1`,
+        [WS]
+      );
+      // n docs x 4 writes (the transaction's handle does not chunk).
+      expect(Number(chunked.rows[0]!.n)).toBe(n * 4);
+      expect(await handles[0]!.readFileChunks("/qc/0/doc.md")).not.toHaveLength(
+        0
+      );
+
+      const tight = new PgFileSystem({
+        db,
+        workspaceId: WS,
+        maxWorkspaceBytes: 1,
+      });
+      await expect(tight.writeFile("/warm", "")).resolves.toBeUndefined();
+      counter.statements = 0;
+      counter.transactions = 0;
+      await expect(tight.writeFile("/over", "too much")).rejects.toMatchObject({
+        code: "ENOSPC",
+      });
+      expect(counter).toEqual({ statements: 1, transactions: 0 });
     });
 
     it("in a transaction, locks the version row in a statement ahead of each call", async () => {

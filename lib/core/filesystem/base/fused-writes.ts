@@ -1,3 +1,4 @@
+import { chunkMarkdown } from "../../chunking.js";
 import { ltreeToPath, parentPath, pathToLtree } from "../../path-encoding.js";
 import type {
   CpOptions,
@@ -32,7 +33,9 @@ import { FsWriteOpsBase, boundedBatches } from "./write-ops.js";
  * A refused call writes nothing. When its status names the error the
  * transactional path raises (same code, message and path, checked in the
  * same order), the method throws that error itself: errors cost one
- * statement too. A status that does not settle the error (a limit that
+ * statement too. Paths as that path reports them: the caller's path for
+ * rm, mv, symlink, link and writeFiles; the internal path (rootDir
+ * included) for writeFile, mkdir, cp, chmod and utimes. A status that does not settle the error (a limit that
  * needs the exact node count, a symlink to follow, a refusal on a version
  * row that is gone) returns `false` and the caller runs the transactional
  * path, which decides. Also `false`, without a statement, when the handle
@@ -60,6 +63,11 @@ interface FusedRow {
   bumped: number | string;
   version_exists: boolean;
 }
+
+/** Chunk rows one statement carries at most (7 parameters a row). */
+const MAX_CHUNK_ROWS = 4000;
+/** Chunk text one statement carries at most. */
+const MAX_CHUNK_BYTES = 16 * 1024 * 1024;
 
 const FILE_MODE = 0o644;
 const DIR_MODE = 0o755;
@@ -307,6 +315,87 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     return row.frozen ? frozenVersionError() : error;
   }
 
+  /**
+   * The chunk index rows of `blobs` (text blobs this statement stores) as a
+   * data-modifying CTE, `chunkBlobs`' work in the same statement: a blob
+   * that already has chunk rows gets none (its probe), the rest get
+   * `chunkMarkdown`'s rows, gated on the bump like every insert. Their
+   * foreign key is checked at the end of the statement, after the blob
+   * insert. "" when chunking is off or nothing is to chunk; `null` when the
+   * rows pass one statement's bounds (the transactional path splits them).
+   */
+  private chunksCte(
+    params: SqlParam[],
+    blobs: { hash: Uint8Array; text: string | null }[]
+  ): string | null {
+    const { chunking } = this;
+    if (!chunking) {
+      return "";
+    }
+    const values: string[] = [];
+    let bytes = 0;
+    for (const { hash, text } of blobs) {
+      if (!text) {
+        continue;
+      }
+      for (const chunk of chunkMarkdown(text, chunking)) {
+        bytes += chunk.content.length;
+        const at = params.length + 1;
+        values.push(
+          `($${at}::bytea, $${at + 1}::int, $${at + 2}::int, $${at + 3}::int, $${at + 4}::text, $${at + 5}::text, $${at + 6}::bytea)`
+        );
+        params.push(
+          hash,
+          chunk.index,
+          chunk.startLine,
+          chunk.endLine,
+          chunk.headingPath,
+          chunk.content,
+          sha256(new TextEncoder().encode(chunk.content))
+        );
+      }
+    }
+    if (values.length > MAX_CHUNK_ROWS || bytes > MAX_CHUNK_BYTES) {
+      return null;
+    }
+    if (values.length === 0) {
+      return "";
+    }
+    return `chunks_written AS (
+         INSERT INTO fs_blob_chunks
+           (workspace_id, blob_hash, chunk_index, start_line, end_line,
+            heading_path, content, content_hash)
+         SELECT $1, c.hash, c.chunk_index, c.start_line, c.end_line,
+                c.heading_path, c.content, c.content_hash
+         FROM (VALUES ${values.join(", ")})
+           AS c(hash, chunk_index, start_line, end_line, heading_path,
+                content, content_hash)
+         CROSS JOIN version_locked
+         WHERE version_locked.bumped > 0
+           AND NOT EXISTS (
+             SELECT 1 FROM fs_blob_chunks x
+             WHERE x.workspace_id = $1 AND x.blob_hash = c.hash
+           )
+         ON CONFLICT (workspace_id, blob_hash, chunk_index) DO NOTHING
+       ),`;
+  }
+
+  /** `runFused`, with the chunk table's missing-table error explained. */
+  private async runFusedChunked<T>(
+    client: SqlClient,
+    text: string,
+    params: SqlParam[]
+  ): Promise<T> {
+    try {
+      return await this.runFused<T>(client, text, params);
+    } catch (error) {
+      if (this.chunking) {
+        this.rethrowMissingChunkTable(error);
+      }
+      throw error;
+    }
+  }
+
   // -- writeFile --------------------------------------------------------------
 
   /**
@@ -317,15 +406,15 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    * `maxWorkspaceBytes` the quota lock is taken ahead of the version row
    * (`lockedWriteClient(.., true)`) and the quota check comes first, as in
    * `internalWriteFile`. Throws every error that path throws for a status;
-   * `false` when the transactional path must run (chunking, a transaction
-   * facade, the node count near `maxFiles`).
+   * With `chunking`, the chunk rows go in the same statement (`chunksCte`).
+   * `false` when the transactional path must run (a transaction facade,
+   * the node count near `maxFiles`, too many chunk rows).
    */
   protected async tryFusedWriteFile(
     path: string,
-    content: string | Uint8Array,
-    userPath: string
+    content: string | Uint8Array
   ): Promise<boolean> {
-    if (this.txClient || this.chunking) {
+    if (this.txClient) {
       return false;
     }
     const quota = this.maxWorkspaceBytes;
@@ -383,13 +472,20 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
              THEN 'quota'`;
       quotaColumn = "(SELECT current FROM quota) AS quota_current";
     }
+    const chunks = this.chunksCte(params, [
+      { hash, text: isText ? content : null },
+    ]);
+    if (chunks === null) {
+      this.decrementCachedNodeCount();
+      return false;
+    }
     let row: FusedRow & {
       inserted: boolean | null;
       bad_path: string | null;
       quota_current: number | string | null;
     };
     try {
-      row = await this.runFused(
+      row = await this.runFusedChunked(
         target.client,
         `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree, $4::ltree]")},
          pt AS MATERIALIZED (
@@ -429,6 +525,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            ON CONFLICT (workspace_id, hash) DO NOTHING
            RETURNING 1
          ),
+         ${chunks}
          dirs_written AS (
            INSERT INTO fs_entries
              (workspace_id, version_id, path, blob_hash, node_type,
@@ -483,18 +580,14 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
         throw new FsError(
           "EISDIR",
           "illegal operation on a directory, open",
-          userPath
+          path
         );
       }
       case "enotdir": {
-        throw new FsError("ENOTDIR", "not a directory, open", userPath);
+        throw new FsError("ENOTDIR", "not a directory, open", path);
       }
       case "enoent": {
-        throw new FsError(
-          "ENOENT",
-          "no such file or directory, open",
-          userPath
-        );
+        throw new FsError("ENOENT", "no such file or directory, open", path);
       }
       case "mkdir_enotdir": {
         throw new FsError(
@@ -518,9 +611,9 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    * first), the node count against the cached headroom, the quota check,
    * blobs, missing parent directories and entries. `paths` are internal and
    * sorted; `ancestors` their missing-or-not ancestors. `null` when the
-   * batch takes the transactional path: chunking, more than one statement's
-   * worth of rows or bytes (`boundedBatches`), a hidden path, the node count
-   * near `maxFiles`.
+   * batch takes the transactional path: more than one statement's worth of
+   * rows or bytes (`boundedBatches`, chunk rows), a hidden path, the node
+   * count near `maxFiles`.
    */
   protected async tryFusedWriteFiles(
     paths: string[],
@@ -529,7 +622,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
   ): Promise<FusedWriteFilesResult | null> {
     const quota = this.maxWorkspaceBytes;
     const budget = this.nodeBudget();
-    if (this.chunking || budget === null || paths.length > 4000) {
+    if (budget === null || paths.length > 4000) {
       return null;
     }
     const target = this.fusedTarget(quota !== undefined);
@@ -608,7 +701,14 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
                 (SELECT size_bytes FROM quota_over) AS quota_size`;
     }
 
-    const row = await this.runFused<
+    const chunks = this.chunksCte(
+      params,
+      blobs.map((b) => ({ hash: b.hash, text: b.text }))
+    );
+    if (chunks === null) {
+      return null;
+    }
+    const row = await this.runFusedChunked<
       FusedRow & {
         bad_ord: number | null;
         created: number[] | null;
@@ -668,6 +768,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          ON CONFLICT (workspace_id, hash) DO NOTHING
          RETURNING 1
        ),
+       ${chunks}
        written AS (
          INSERT INTO fs_entries
            (workspace_id, version_id, path, blob_hash, node_type,
@@ -746,8 +847,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    */
   protected async tryFusedMkdir(
     path: string,
-    options: MkdirOptions | undefined,
-    userPath: string
+    options: MkdirOptions | undefined
   ): Promise<boolean> {
     const target = this.fusedTarget();
     if (!target || path === "/") {
@@ -796,13 +896,13 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       return this.refuse(
         row,
         {
-          eexist: new FsError("EEXIST", "file already exists, mkdir", userPath),
+          eexist: new FsError("EEXIST", "file already exists, mkdir", path),
           enoent: new FsError(
             "ENOENT",
             "no such file or directory, mkdir",
-            userPath
+            path
           ),
-          enotdir: new FsError("ENOTDIR", "not a directory, mkdir", userPath),
+          enotdir: new FsError("ENOTDIR", "not a directory, mkdir", path),
         }[row.status]
       );
     }
