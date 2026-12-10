@@ -458,92 +458,107 @@ export class FsVersionBase extends FsStateBase {
     return Number(created.rows[0]!.id);
   }
 
-  protected async assertCanCreateVersionRoot(
+  /**
+   * Make `internalPath` a version root with a "main" version holding a copy
+   * of the subtree the handle's version shows there, in one statement: the
+   * nesting check (EINVAL when a version root sits above or below it), the
+   * root row (kept when it exists), and, when the root has no live "main",
+   * the version, its closure row and the copied entries. The new version is
+   * this statement's own, so its entries need no row lock or bump.
+   */
+  protected async ensureVersionRootInitialized(
     tx: SqlClient,
     internalPath: string
   ): Promise<void> {
-    if (internalPath === "/") {
-      return;
-    }
-    const rootLtree = pathToLtree("/", this.workspaceId);
+    const sourceVersionId = await this.getCurrentVersionId(tx);
     const targetLtree = pathToLtree(internalPath, this.workspaceId);
-    const r = await tx.query<VersionRootRow>(
-      `SELECT id, path::text AS path
-       FROM fs_version_roots
-       WHERE workspace_id = $1
-         AND path != $2::ltree
-         AND path != $3::ltree
-         AND (path @> $3::ltree OR path <@ $3::ltree)
-       LIMIT 1`,
-      [this.workspaceId, rootLtree, targetLtree]
+    const nested =
+      internalPath === "/"
+        ? "false"
+        : `EXISTS (
+             SELECT 1 FROM fs_version_roots
+             WHERE workspace_id = $1
+               AND path != $5::ltree
+               AND path != $2::ltree
+               AND (path @> $2::ltree OR path <@ $2::ltree)
+           )`;
+    const r = await tx.query<{ nested: boolean }>(
+      `WITH guard AS MATERIALIZED (SELECT ${nested} AS nested),
+       r_found AS MATERIALIZED (
+         SELECT id FROM fs_version_roots
+         WHERE workspace_id = $1 AND path = $2::ltree
+       ),
+       r_new AS (
+         INSERT INTO fs_version_roots (workspace_id, path)
+         SELECT $1, $2::ltree
+         WHERE NOT (SELECT nested FROM guard)
+           AND NOT EXISTS (SELECT 1 FROM r_found)
+         ON CONFLICT (workspace_id, path) DO UPDATE SET path = EXCLUDED.path
+         RETURNING id
+       ),
+       root AS MATERIALIZED (
+         SELECT COALESCE((SELECT id FROM r_found), (SELECT id FROM r_new)) AS id
+       ),
+       v_new AS (
+         INSERT INTO fs_versions
+           (workspace_id, version_root_id, label, parent_version_id)
+         SELECT $1, root.id, $3, NULL
+         FROM root
+         WHERE root.id IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM fs_versions
+             WHERE workspace_id = $1 AND version_root_id = root.id
+               AND label = $3 AND deleted_at IS NULL
+           )
+         RETURNING id
+       ),
+       closure AS (
+         INSERT INTO version_ancestors
+           (workspace_id, descendant_id, ancestor_id, depth)
+         SELECT $1, id, id, 0 FROM v_new
+       ),
+       copied AS (
+         INSERT INTO fs_entries (
+           workspace_id, version_id, path, blob_hash, node_type,
+           symlink_target, mode, size_bytes, mtime, created_at
+         )
+         SELECT
+           $1, v_new.id,
+           src.path, src.blob_hash, src.node_type,
+           src.symlink_target, src.mode, src.size_bytes, src.mtime, now()
+         FROM v_new
+         CROSS JOIN (
+           SELECT DISTINCT ON (e.path)
+                  e.path, e.blob_hash, e.node_type, e.symlink_target,
+                  e.mode, e.size_bytes, e.mtime
+           FROM fs_entries e
+           JOIN version_ancestors a
+             ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
+           WHERE e.workspace_id = $1
+             AND a.descendant_id = $4
+             AND e.path <@ $2::ltree
+           ORDER BY e.path, a.depth ASC
+         ) src
+         WHERE src.node_type <> 'tombstone'
+         ON CONFLICT (workspace_id, version_id, path) DO NOTHING
+       )
+       SELECT nested FROM guard`,
+      [
+        this.workspaceId,
+        targetLtree,
+        DEFAULT_VERSION,
+        sourceVersionId,
+        // Only when referenced: an unreferenced parameter has no type.
+        ...(internalPath === "/" ? [] : [pathToLtree("/", this.workspaceId)]),
+      ]
     );
-    if (r.rows.length > 0) {
+    if (r.rows[0]?.nested === true) {
       throw new FsError(
         "EINVAL",
         "nested versioned directories are not supported",
         this.toUserPath(internalPath)
       );
     }
-  }
-
-  protected async ensureVersionRootInitialized(
-    tx: SqlClient,
-    internalPath: string
-  ): Promise<void> {
-    await this.assertCanCreateVersionRoot(tx, internalPath);
-    const versionRootId = await this.createVersionRootRecord(tx, internalPath);
-
-    const existingVersion = await tx.query<{ id: number }>(
-      `SELECT id FROM fs_versions
-        WHERE workspace_id = $1 AND version_root_id = $2 AND label = $3
-          AND deleted_at IS NULL
-        LIMIT 1`,
-      [this.workspaceId, versionRootId, DEFAULT_VERSION]
-    );
-    if (existingVersion.rows.length > 0) {
-      return;
-    }
-
-    const created = await tx.query<{ id: number }>(
-      `INSERT INTO fs_versions (workspace_id, version_root_id, label, parent_version_id)
-       VALUES ($1, $2, $3, NULL)
-       RETURNING id`,
-      [this.workspaceId, versionRootId, DEFAULT_VERSION]
-    );
-    const versionId = Number(created.rows[0]!.id);
-    await tx.query(
-      `INSERT INTO version_ancestors (workspace_id, descendant_id, ancestor_id, depth)
-       VALUES ($1, $2, $2, 0)`,
-      [this.workspaceId, versionId]
-    );
-
-    const sourceVersionId = await this.getCurrentVersionId(tx);
-    const mountLtree = pathToLtree(internalPath, this.workspaceId);
-    await tx.query(
-      `INSERT INTO fs_entries (
-         workspace_id, version_id, path, blob_hash, node_type,
-         symlink_target, mode, size_bytes, mtime, created_at
-       )
-       SELECT
-         $1, $2,
-         src.path, src.blob_hash, src.node_type,
-         src.symlink_target, src.mode, src.size_bytes, src.mtime, now()
-       FROM (
-         SELECT DISTINCT ON (e.path)
-                e.path, e.blob_hash, e.node_type, e.symlink_target,
-                e.mode, e.size_bytes, e.mtime
-         FROM fs_entries e
-         JOIN version_ancestors a
-           ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
-         WHERE e.workspace_id = $1
-           AND a.descendant_id = $3
-           AND e.path <@ $4::ltree
-         ORDER BY e.path, a.depth ASC
-       ) src
-       WHERE src.node_type <> 'tombstone'
-       ON CONFLICT (workspace_id, version_id, path) DO NOTHING`,
-      [this.workspaceId, versionId, sourceVersionId, mountLtree]
-    );
   }
 
   // -- Version resolution -----------------------------------------------------
