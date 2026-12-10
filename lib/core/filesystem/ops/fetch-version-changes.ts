@@ -8,6 +8,8 @@ import {
   NO_DIFF_CONTENT,
 } from "../internals/entry-shapes.js";
 import type { DiffContentMode } from "../internals/entry-shapes.js";
+import { versionRootIdSql } from "../internals/version-sql.js";
+import type { VersionIdParam } from "../internals/version-sql.js";
 import { op } from "./context.js";
 import type { FilesystemOpsContext } from "./context.js";
 
@@ -135,18 +137,41 @@ export const fetchVersionChanges = op(
     ctx: FilesystemOpsContext<TFs>,
     tx: SqlClient,
     versionId: number,
-    parentVersionId: number | null,
+    /**
+     * The parent's id (null for a root version), or `{ root }`: look the
+     * version up under that version root in the statement itself, its
+     * parent with it (`found` false when it is not there).
+     */
+    parentVersionId: number | null | { root: VersionIdParam },
     scopeLtree: string,
     page: { cursor: string | null; limit: number } | null,
     pathsOnly: boolean,
     contentMode: DiffContentMode = NO_DIFF_CONTENT
-  ): Promise<{ entries: VersionDiffEntry[]; lastLtree: string | null }> => {
+  ): Promise<{
+    entries: VersionDiffEntry[];
+    lastLtree: string | null;
+    found: boolean;
+  }> => {
     const withContent = needsBlobContent(contentMode) && !pathsOnly;
     const params: SqlParam[] = [ctx.workspaceId, versionId, scopeLtree];
     let parentClause = "";
-    if (parentVersionId !== null) {
+    let lookup = "";
+    if (typeof parentVersionId === "number") {
       params.push(parentVersionId);
       parentClause = `AND a.descendant_id = $${params.length}`;
+    } else if (parentVersionId !== null) {
+      params.push(parentVersionId.root);
+      // One row: whether the version is under the root, and its parent
+      // (NULL for a root version: no ancestor matches, every write is
+      // added, as the parentless form below has it).
+      lookup = `head_v AS MATERIALIZED (
+         SELECT count(*) > 0 AS found, max(v.parent_version_id) AS parent
+         FROM fs_versions v
+         WHERE v.workspace_id = $1
+           AND v.version_root_id = ${versionRootIdSql(params.length)}
+           AND v.id = $2
+       ),`;
+      parentClause = "AND a.descendant_id = (SELECT parent FROM head_v)";
     }
     const exc = ctx.buildExcludeClause("w.path", params.length + 1);
     params.push(...exc.params);
@@ -195,7 +220,7 @@ export const fetchVersionChanges = op(
           ${cursorClause}
         ORDER BY w.path
        ${limitClause}`
-        : `WITH v_writes AS MATERIALIZED (
+        : `WITH ${lookup} v_writes AS MATERIALIZED (
          SELECT w.path, w.node_type, w.blob_hash, w.symlink_target,
                 w.mode, w.size_bytes, w.mtime
          FROM fs_entries w
@@ -207,6 +232,7 @@ export const fetchVersionChanges = op(
             ${cursorClause}
         ),
        ${parentVisibleCte(parentClause, "ARRAY(SELECT path FROM v_writes)")}
+       ${lookup === "" ? "" : "SELECT h.found, d.* FROM head_v h LEFT JOIN LATERAL ("}
        SELECT
          w.path::text AS path,
          (CASE WHEN w.node_type = 'tombstone' THEN NULL ELSE w.node_type END) AS o_type,
@@ -229,10 +255,19 @@ export const fetchVersionChanges = op(
            OR w.blob_hash IS DISTINCT FROM pv.blob_hash
          )
        ORDER BY w.path
-       ${limitClause}`;
+       ${limitClause}${
+         // By lookup: one row at least, the changes (none when the version
+         // is not there) joined to it, in the same (ltree) order.
+         lookup === "" ? "" : ") d ON h.found ORDER BY d.path::ltree"
+       }`;
 
-    const result = await tx.query<ChangeRow>(sql, params);
-    const entries: VersionDiffEntry[] = result.rows.map((row) => {
+    const result = await tx.query<ChangeRow & { found?: boolean }>(sql, params);
+    if (result.rows[0]?.found === false) {
+      return { entries: [], lastLtree: null, found: false };
+    }
+    const rows =
+      lookup === "" ? result.rows : result.rows.filter((r) => r.path !== null);
+    const entries: VersionDiffEntry[] = rows.map((row) => {
       const before = pathsOnly
         ? null
         : mapDiffSide(
@@ -277,7 +312,7 @@ export const fetchVersionChanges = op(
       }
       return entry;
     });
-    const lastLtree = result.rows.length > 0 ? result.rows.at(-1)!.path : null;
-    return { entries, lastLtree };
+    const lastLtree = rows.length > 0 ? rows.at(-1)!.path : null;
+    return { entries, lastLtree, found: true };
   }
 );

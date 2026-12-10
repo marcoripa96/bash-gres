@@ -1,18 +1,8 @@
 import { pathToLtree, normalizePath } from "../../path-encoding.js";
-import type {
-  SqlClient,
-  VersionDiffEntry,
-  VersionDiffOptions,
-} from "../../types.js";
+import type { VersionDiffEntry, VersionDiffOptions } from "../../types.js";
 import { diffContentMode } from "../internals/entry-shapes.js";
-import { versionRootIdSql } from "../internals/version-sql.js";
 import { op } from "./context.js";
-import type { FilesystemOpsContext } from "./context.js";
 import { fetchDiff } from "./fetch-diff.js";
-
-interface IdRow {
-  id: number | string;
-}
 
 /**
  * Compare the visible trees of two versions of this version root, both
@@ -52,39 +42,29 @@ export const diffVersions = op(
     const internalScope = ctx.toInternalPath(scopeUser);
 
     return ctx.withReadOnlyWorkspace(async (tx) => {
-      await requireVersionsInRoot(ctx, tx, [from, to]);
       const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
-      const { entries } = await fetchDiff(
+      // One statement: both ids are checked against the root in it.
+      const { entries, missingIds } = await fetchDiff(
         ctx,
         tx,
         from,
         to,
         scopeLtree,
         null,
-        diffContentMode(opts)
+        diffContentMode(opts),
+        await ctx.versionRootIdParam(tx)
       );
+      const [missing] = missingIds;
+      if (missing !== undefined) {
+        throw notFound(missing);
+      }
       return entries;
     });
   }
 );
 
-async function requireVersionsInRoot<TFs>(
-  ctx: FilesystemOpsContext<TFs>,
-  tx: SqlClient,
-  ids: number[]
-): Promise<void> {
-  const versionRootId = await ctx.versionRootIdParam(tx);
-  const r = await tx.query<IdRow>(
-    `SELECT id FROM fs_versions
-      WHERE workspace_id = $1 AND version_root_id = ${versionRootIdSql(2)} AND id = ANY($3::bigint[])`,
-    [ctx.workspaceId, versionRootId, ids]
+function notFound(id: number): Error {
+  return new Error(
+    `diffVersions: version id ${id} not found in this version root`
   );
-  const found = new Set(r.rows.map((row) => Number(row.id)));
-  for (const id of ids) {
-    if (!found.has(id)) {
-      throw new Error(
-        `diffVersions: version id ${id} not found in this version root`
-      );
-    }
-  }
 }

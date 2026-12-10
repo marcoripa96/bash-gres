@@ -25,6 +25,15 @@ export type DiffSide =
   | { handle: VersionIdParam }
   | { label: string; root: VersionIdParam };
 
+/** A bigint[] column: an array, or its text form (`{1,2}`) from a driver that does not parse it. */
+function parseIds(v: (number | string)[] | string | undefined): number[] {
+  if (v === undefined) {
+    return [];
+  }
+  const list = typeof v === "string" ? v.replace(/[{}]/gu, "").split(",") : v;
+  return list.filter((x) => x !== "").map(Number);
+}
+
 const NULL_O_CONTENT_COLS = `
   NULL::text  AS o_content,
   NULL::bytea AS o_binary`;
@@ -60,12 +69,18 @@ export const fetchDiff = op(
     theirs: DiffSide,
     scopeLtree: string,
     page: { cursor: string | null; limit: number } | null,
-    contentMode: DiffContentMode = NO_DIFF_CONTENT
+    contentMode: DiffContentMode = NO_DIFF_CONTENT,
+    /**
+     * A version root both sides (ids) must belong to, checked in the
+     * statement: `missingIds` lists those that do not (no entries then).
+     */
+    checkRoot?: VersionIdParam
   ): Promise<{
     entries: VersionDiffEntry[];
     lastLtree: string | null;
     /** False when `theirs` is a label no live version has (no entries then). */
     theirsFound: boolean;
+    missingIds: number[];
   }> => {
     const includeContent = needsBlobContent(contentMode);
     const sideParam = (side: DiffSide): SqlParam =>
@@ -99,6 +114,18 @@ export const fetchDiff = op(
                   AND version_root_id = ${versionRootIdSql(params.length)}
                   AND label = $3::text AND deleted_at IS NULL
                 LIMIT 1) AS id
+      ),`;
+    }
+    // Both ids checked against the root ahead of the diff: one row with the
+    // ids found, the diff gated on both.
+    const byRootCheck = checkRoot !== undefined && !byLabel;
+    if (byRootCheck) {
+      params.push(checkRoot);
+      theirV = `ids_v AS MATERIALIZED (
+        SELECT ARRAY(SELECT id FROM fs_versions
+                     WHERE workspace_id = $1
+                       AND version_root_id = ${versionRootIdSql(params.length)}
+                       AND id = ANY (ARRAY[$2::bigint, $3::bigint])) AS found
       ),`;
     }
     let cursorClause = "";
@@ -210,18 +237,42 @@ export const fetchDiff = op(
       FROM their_v t
       LEFT JOIN LATERAL (${select}) d ON t.id IS NOT NULL
       ORDER BY d.path`
-      : `${ctes}${select}`;
+      : byRootCheck
+        ? `${ctes}
+      SELECT d.*, t.found AS found_ids
+      FROM ids_v t
+      LEFT JOIN LATERAL (${select}) d
+        ON $2::bigint = ANY (t.found) AND $3::bigint = ANY (t.found)
+      ORDER BY d.path`
+        : `${ctes}${select}`;
 
-    const result = await tx.query<DiffRow & { their_missing?: boolean }>(
-      sql,
-      params
-    );
+    const result = await tx.query<
+      DiffRow & {
+        their_missing?: boolean;
+        found_ids?: (number | string)[] | string;
+      }
+    >(sql, params);
     if (result.rows[0]?.their_missing === true) {
-      return { entries: [], lastLtree: null, theirsFound: false };
+      return {
+        entries: [],
+        lastLtree: null,
+        theirsFound: false,
+        missingIds: [],
+      };
     }
-    const rows = byLabel
-      ? result.rows.filter((row) => row.path !== null)
-      : result.rows;
+    if (byRootCheck) {
+      const found = new Set(parseIds(result.rows[0]?.found_ids));
+      const missingIds = [ours, theirs].filter(
+        (id): id is number => typeof id === "number" && !found.has(id)
+      );
+      if (missingIds.length > 0) {
+        return { entries: [], lastLtree: null, theirsFound: true, missingIds };
+      }
+    }
+    const rows =
+      byLabel || byRootCheck
+        ? result.rows.filter((row) => row.path !== null)
+        : result.rows;
     const entries: VersionDiffEntry[] = [];
     for (const row of rows) {
       const before = mapDiffSide(
@@ -257,6 +308,6 @@ export const fetchDiff = op(
       entries.push(entry);
     }
     const lastLtree = rows.length > 0 ? rows.at(-1)!.path : null;
-    return { entries, lastLtree, theirsFound: true };
+    return { entries, lastLtree, theirsFound: true, missingIds: [] };
   }
 );

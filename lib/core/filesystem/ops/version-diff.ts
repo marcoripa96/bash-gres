@@ -41,21 +41,30 @@ export const versionDiff = op(
 
     return ctx.withReadOnlyWorkspace(async (tx) => {
       const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
-      const parentVersionId = await resolveParentVersionId(ctx, tx, versionId);
-      const { entries } = await fetchVersionChanges(
+      // One statement: the version and its parent are looked up in it.
+      const { entries, found } = await fetchVersionChanges(
         ctx,
         tx,
         versionId,
-        parentVersionId,
+        { root: await ctx.versionRootIdParam(tx) },
         scopeLtree,
         null,
         false,
         diffContentMode(opts)
       );
+      if (!found) {
+        throw notFound(versionId);
+      }
       return entries;
     });
   }
 );
+
+function notFound(versionId: number): Error {
+  return new Error(
+    `versionDiff: version id ${versionId} not found in this version root`
+  );
+}
 
 export async function resolveParentVersionId<TFs>(
   ctx: FilesystemOpsContext<TFs>,
@@ -70,9 +79,7 @@ export async function resolveParentVersionId<TFs>(
     [ctx.workspaceId, versionRootId, versionId]
   );
   if (r.rows.length === 0) {
-    throw new Error(
-      `versionDiff: version id ${versionId} not found in this version root`
-    );
+    throw notFound(versionId);
   }
   const parent = r.rows[0]!.parent_version_id;
   return parent === null ? null : Number(parent);
