@@ -29,9 +29,12 @@ export interface CoalescerLoaders<V> {
  * statement timeout.
  */
 export class Coalescer<V> {
+  private readonly loaders: CoalescerLoaders<V>;
   private pending: Map<string, Waiter<V>[]> | null = null;
 
-  constructor(private readonly loaders: CoalescerLoaders<V>) {}
+  constructor(loaders: CoalescerLoaders<V>) {
+    this.loaders = loaders;
+  }
 
   load(key: string): Promise<V | null> {
     if (this.loaders.unbatched()) {

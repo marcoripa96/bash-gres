@@ -53,38 +53,57 @@ export interface SqlClient {
 export type TxSettings = readonly (readonly [name: string, value: string])[];
 
 export class SqlError extends Error {
+  readonly code: string;
+  readonly detail?: string;
+  readonly constraint?: string;
+  readonly cause?: Error;
+
   constructor(
     message: string,
-    public readonly code: string,
-    public readonly detail?: string,
-    public readonly constraint?: string,
-    public readonly cause?: Error
+    code: string,
+    detail?: string,
+    constraint?: string,
+    cause?: Error
   ) {
     super(message);
+    this.code = code;
+    this.detail = detail;
+    this.constraint = constraint;
+    this.cause = cause;
     this.name = "SqlError";
   }
 }
 
 export class FsError extends Error {
-  constructor(
-    public readonly code: string,
-    public readonly op: string,
-    public readonly path: string
-  ) {
+  readonly code: string;
+  readonly op: string;
+  readonly path: string;
+
+  constructor(code: string, op: string, path: string) {
     super(`${code}: ${op}, '${path}'`);
+    this.code = code;
+    this.op = op;
+    this.path = path;
     this.name = "FsError";
   }
 }
 
 export class FsQuotaError extends FsError {
+  readonly limit: number;
+  readonly current: number;
+  readonly attemptedDelta: number;
+
   constructor(
     op: string,
     path: string,
-    public readonly limit: number,
-    public readonly current: number,
-    public readonly attemptedDelta: number
+    limit: number,
+    current: number,
+    attemptedDelta: number
   ) {
     super("ENOSPC", op, path);
+    this.limit = limit;
+    this.current = current;
+    this.attemptedDelta = attemptedDelta;
     this.name = "FsQuotaError";
   }
 }
@@ -95,18 +114,22 @@ export class FsQuotaError extends FsError {
  * Nothing was written.
  */
 export class FsWriteConflictError extends FsError {
+  /**
+   * `"no-resolver"`: no `resolve` option. `"declined"`: the resolver
+   * returned `null`/`undefined`. `"not-a-file"`: the path is a directory or
+   * a symlink.
+   */
+  readonly reason: "no-resolver" | "declined" | "not-a-file";
+  /** Hex sha256 of the stored file; `null` when absent or not a file. */
+  readonly currentHash: string | null;
+  /** What is stored at the path; `null` when nothing is. */
+  readonly currentType: NodeType | null;
+
   constructor(
     path: string,
-    /**
-     * `"no-resolver"`: no `resolve` option. `"declined"`: the resolver
-     * returned `null`/`undefined`. `"not-a-file"`: the path is a directory or
-     * a symlink.
-     */
-    public readonly reason: "no-resolver" | "declined" | "not-a-file",
-    /** Hex sha256 of the stored file; `null` when absent or not a file. */
-    public readonly currentHash: string | null,
-    /** What is stored at the path; `null` when nothing is. */
-    public readonly currentType: NodeType | null
+    reason: "no-resolver" | "declined" | "not-a-file",
+    currentHash: string | null,
+    currentType: NodeType | null
   ) {
     super(
       "ECONFLICT",
@@ -115,6 +138,9 @@ export class FsWriteConflictError extends FsError {
         : "file changed since base, write",
       path
     );
+    this.reason = reason;
+    this.currentHash = currentHash;
+    this.currentType = currentType;
     this.name = "FsWriteConflictError";
   }
 }
@@ -125,12 +151,12 @@ export class FsWriteConflictError extends FsError {
  * `{ base: { content } }`. Nothing was written.
  */
 export class FsBaseUnavailableError extends FsError {
-  constructor(
-    path: string,
-    /** The hex sha256 the caller named as its base. */
-    public readonly baseHash: string
-  ) {
+  /** The hex sha256 the caller named as its base. */
+  readonly baseHash: string;
+
+  constructor(path: string, baseHash: string) {
     super("ENOBASE", "base content no longer stored, write", path);
+    this.baseHash = baseHash;
     this.name = "FsBaseUnavailableError";
   }
 }
