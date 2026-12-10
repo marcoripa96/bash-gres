@@ -8,6 +8,27 @@ import type { EntryRow, FileReadRow } from "./rows.js";
 import { versionIdSql } from "./version-sql.js";
 import type { VersionIdParam } from "./version-sql.js";
 
+/** Printable ASCII: the characters of the targets the statement resolves. */
+const PRINTABLE_ASCII = String.fromCharCode(
+  ...Array.from({ length: 95 }, (_, i) => 32 + i)
+);
+
+/**
+ * `encodeLabel` over the segments of a `/`-separated path of printable
+ * ASCII (SQL text `expr`), labels joined by `.`: `_` first (the escape
+ * itself), then every other character outside [A-Za-z0-9-] and `/`, then
+ * `/` to `.`. Characters go in as `chr(n)`: no quoting to get wrong.
+ */
+function encodeSql(expr: string): string {
+  let out = `replace(${expr}, chr(95), '_x5F_')`;
+  for (let c = 32; c < 127; c++) {
+    if (!/[A-Za-z0-9\-/_]/u.test(String.fromCharCode(c))) {
+      out = `replace(${out}, chr(${c}), '_x${c.toString(16).toUpperCase()}_')`;
+    }
+  }
+  return `replace(${out}, '/', '.')`;
+}
+
 /** One visible entry of a chain: an entry row, with its blob for a file. */
 export type ChainRow = EntryRow & FileReadRow;
 
@@ -83,53 +104,47 @@ export async function fetchSymlinkChain(
     WHERE a.descendant_id = ${versionIdSql(3)}
     ORDER BY a.depth
     LIMIT 1`;
+  params.push(PRINTABLE_ASCII);
+  const printable = `$${params.length}::text`;
   /**
    * The ltree a link at `c.path` names, as `resolveLinkTargetPath` +
-   * `pathToLtree` compute it, or NULL where this form gives up. Empty and
+   * `pathToLtree` compute it, or NULL where this form gives up: empty and
    * `.` segments drop; leading `..` pop the base (the link's parent, or the
-   * root for an absolute target), never its workspace label; each name is
-   * encoded as `encodeLabel` does (code points outside [A-Za-z0-9-] as
-   * `_xHEX_`).
+   * root for an absolute target), never its workspace label; names are
+   * encoded as `encodeLabel` does, for printable ASCII targets only. Each
+   * step is fenced (OFFSET 0): pulled up, the expressions would be copied
+   * into every reference and the statement would take far longer to plan.
    */
-  const next = `SELECT CASE WHEN l.ok THEN
-             CASE WHEN l.labels IS NULL THEN k.base
-                  ELSE k.base || text2ltree(l.labels) END
+  const next = `SELECT CASE
+             WHEN translate(c.symlink_target, ${printable}, '') = ''
+              AND r.rest !~ '(^|/)\\.\\.(/|$)'
+              AND r.enc !~ '[^.]{255}[^.]'
+             THEN CASE WHEN r.enc = '' THEN r.base
+                       ELSE r.base || text2ltree(r.enc) END
            END AS next
     FROM (
-      SELECT array_remove(array_remove(
-               string_to_array(c.symlink_target, '/'), ''), '.') AS segs
-    ) s
+      SELECT btrim(regexp_replace('/' || c.symlink_target || '/',
+                                  '/(\\./|/)*', '/', 'g'), '/') AS s
+      OFFSET 0
+    ) n
     CROSS JOIN LATERAL (
-      SELECT COALESCE(
-               (SELECT min(u.o) - 1 FROM unnest(s.segs) WITH ORDINALITY u(x, o)
-                WHERE u.x <> '..'),
-               cardinality(s.segs))::int AS up
-    ) u
+      SELECT substring(n.s FROM '^(?:\\.\\.(?:/|$))*') AS lead
+      OFFSET 0
+    ) l
     CROSS JOIN LATERAL (
-      SELECT subpath(b.b, 0, greatest(1, nlevel(b.b) - u.up)) AS base
+      SELECT subpath(b.b, 0,
+               greatest(1, nlevel(b.b) - (length(l.lead) + 1) / 3)) AS base,
+             b.rest,
+             ${encodeSql("b.rest")} AS enc
       FROM (
         SELECT CASE WHEN left(c.symlink_target, 1) = '/' THEN $4::ltree
                     ELSE subpath(c.path, 0, greatest(1, nlevel(c.path) - 1))
-               END AS b
+               END AS b,
+               substr(n.s, length(l.lead) + 1) AS rest
+        OFFSET 0
       ) b
-    ) k
-    CROSS JOIN LATERAL (
-      SELECT bool_and(t.x <> '..' AND length(enc.label) <= 255)
-               IS NOT FALSE AS ok,
-             string_agg(enc.label, '.' ORDER BY t.o) AS labels
-      FROM unnest(s.segs[u.up + 1:]) WITH ORDINALITY t(x, o)
-      CROSS JOIN LATERAL (
-        SELECT string_agg(
-                 CASE WHEN ascii(r.ch) BETWEEN 48 AND 57
-                        OR ascii(r.ch) BETWEEN 65 AND 90
-                        OR ascii(r.ch) BETWEEN 97 AND 122
-                        OR ascii(r.ch) = 45
-                      THEN r.ch
-                      ELSE '_x' || lpad(upper(to_hex(ascii(r.ch))), 2, '0') || '_'
-                 END, '' ORDER BY r.i) AS label
-        FROM regexp_split_to_table(t.x, '') WITH ORDINALITY r(ch, i)
-      ) enc
-    ) l`;
+      OFFSET 0
+    ) r`;
   const r = await tx.query<ChainRow & { hop: number }>(
     `WITH RECURSIVE chain AS (
        SELECT 0 AS hop, $2::ltree AS path, h.*

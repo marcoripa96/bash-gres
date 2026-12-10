@@ -60,6 +60,22 @@ async function seed(ws: string): Promise<void> {
   }
   for (let v = 0; v < 20; v++) await fs.writeFile("/history.md", `v${v}\n`);
   await fs.mkdir("/copies", { recursive: true });
+  await fs.mkdir("/links", { recursive: true });
+  await fs.symlink(pathOf(9), "/links/l0");
+  await fs.symlink("l0", "/links/l1");
+  await fs.symlink("../links/l1", "/links/l2");
+  await fs.fork("bench-fork");
+  const fork = new PgFileSystem({
+    db: raw,
+    workspaceId: ws,
+    version: "bench-fork",
+  });
+  await fork.writeFiles(
+    Array.from({ length: 30 }, (_, k) => ({
+      path: pathOf(k * 7),
+      content: "changed\n",
+    }))
+  );
 }
 
 if (STATS === "new-tenant") {
@@ -91,6 +107,20 @@ const OPS: [string, (fs: PgFileSystem, k: number) => Promise<unknown>][] = [
   ["exists", (fs) => fs.exists(pathOf(7))],
   ["stat", (fs) => fs.stat(pathOf(8))],
   ["readFile", (fs) => fs.readFile(pathOf(9))],
+  ["readFile via 3 links", (fs) => fs.readFile("/links/l2")],
+  ["realpath via 3 links", (fs) => fs.realpath("/links/l2")],
+  ["grep -n", (fs) => fs.grep("Line [0-9]+ of", { path: "/docs", limit: 100 })],
+  ["grepFiles", (fs) => fs.grepFiles("TODO revisit", { path: "/" })],
+  ["grepCount", (fs) => fs.grepCount("TODO revisit", { path: "/" })],
+  [
+    "listHistory paths",
+    (fs) => fs.listHistory({ limit: 20, includeChanges: "paths" }),
+  ],
+  [
+    "listHistory full",
+    (fs) => fs.listHistory({ limit: 20, includeChanges: true }),
+  ],
+  ["diff", (fs) => fs.diff("bench-fork")],
   [
     "readFiles x50",
     (fs) => fs.readFiles(Array.from({ length: 50 }, (_, k) => pathOf(k))),

@@ -1,13 +1,15 @@
 import { normalizePath, pathToLtree } from "../../path-encoding.js";
 import type {
   SqlParam,
+  VersionDiffEntry,
   VersionHistoryEntry,
   VersionHistoryOptions,
   VersionHistoryResult,
 } from "../../types.js";
 import { versionIdSql, versionRootIdSql } from "../internals/version-sql.js";
 import { op } from "./context.js";
-import { fetchPageChanges } from "./fetch-page-changes.js";
+import { mapPageChange, pageChangesSql } from "./fetch-page-changes.js";
+import type { PageChangeRow } from "./fetch-page-changes.js";
 
 interface HistoryVersionRow {
   id: number | string;
@@ -51,8 +53,7 @@ export const listHistory = op(
         maxDepth,
       ];
 
-      const versions = await tx.query<HistoryVersionRow>(
-        `WITH RECURSIVE chain(id, depth) AS (
+      const chainCte = `chain(id, depth) AS (
          SELECT ${versionIdSql(2)}, $4::int
          UNION ALL
          SELECT v.parent_version_id, c.depth + 1
@@ -62,8 +63,8 @@ export const listHistory = op(
           AND v.id = c.id
          WHERE v.parent_version_id IS NOT NULL
            AND c.depth < $6
-       )
-       SELECT
+       )`;
+      const pageSelect = `SELECT
          v.id,
          c.depth,
          v.label,
@@ -85,26 +86,84 @@ export const listHistory = op(
          ON p.workspace_id = v.workspace_id
         AND p.id = v.parent_version_id
        WHERE v.version_root_id = ${versionRootIdSql(3)}
-         AND c.depth >= $5
-       ORDER BY c.depth ASC`,
-        params
-      );
+         AND c.depth >= $5`;
 
-      const pageRows = versions.rows.slice(0, limit);
+      const changesByVersion = new Map<number, VersionDiffEntry[]>();
+      let versionRows: HistoryVersionRow[];
+      if (changesMode === false) {
+        versionRows = (
+          await tx.query<HistoryVersionRow>(
+            `WITH RECURSIVE ${chainCte}
+             ${pageSelect}
+             ORDER BY c.depth ASC`,
+            params
+          )
+        ).rows;
+      } else {
+        // The page and its changes in one statement: version rows (`v`)
+        // and change rows (`c`), in (owner_v, path) order: CTE scans keep
+        // the plan serial, and Append returns its branches' rows as they
+        // come, so the changes keep their ORDER BY (a row_number() to sort
+        // them by again costs more than the round trip saved).
+        const pathsOnly = changesMode === "paths";
+        params.push(limit, includeRoot);
+        const pageIds = `SELECT p.id FROM (
+             SELECT id, parent_version_id FROM page ORDER BY depth LIMIT $7
+           ) p
+           WHERE $8::boolean OR p.parent_version_id IS NOT NULL`;
+        const changes = pageChangesSql(
+          ctx,
+          params,
+          pageIds,
+          scopeLtree,
+          pathsOnly
+        );
+        const r = await tx.query<
+          HistoryVersionRow &
+            PageChangeRow & { kind: "v" | "c"; ord: number | string | null }
+        >(
+          `WITH RECURSIVE ${chainCte},
+           page AS MATERIALIZED (${pageSelect}),
+           ${changes.ctes}
+           SELECT 'v' AS kind, page.depth::bigint AS ord, page.id,
+                  page.depth, page.label, page.parent_version_id,
+                  page.parent_label, page.created_at, page.deleted_at,
+                  page.frozen_at, page.merged_from,
+                  NULL AS owner_v, NULL AS path,
+                  NULL AS o_type, NULL AS o_hash, NULL AS o_link,
+                  NULL AS o_mode, NULL AS o_size, NULL AS o_mtime,
+                  NULL AS p_type, NULL AS p_hash, NULL AS p_link,
+                  NULL AS p_mode, NULL AS p_size, NULL AS p_mtime
+           FROM page
+           UNION ALL
+           SELECT 'c', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  NULL, NULL,
+                  ch.owner_v, ch.path,
+                  ch.o_type, ch.o_hash, ch.o_link,
+                  ch.o_mode, ch.o_size, ch.o_mtime,
+                  ch.p_type, ch.p_hash, ch.p_link,
+                  ch.p_mode, ch.p_size, ch.p_mtime
+           FROM (${changes.select}) ch`,
+          params
+        );
+        versionRows = r.rows
+          .filter((row) => row.kind === "v")
+          .sort((a, b) => Number(a.ord) - Number(b.ord));
+        for (const row of r.rows) {
+          if (row.kind !== "c") {
+            continue;
+          }
+          const owner = Number(row.owner_v);
+          const list = changesByVersion.get(owner) ?? [];
+          list.push(mapPageChange(ctx, row, pathsOnly));
+          changesByVersion.set(owner, list);
+        }
+      }
+
+      const pageRows = versionRows.slice(0, limit);
       const visibleRows = includeRoot
         ? pageRows
         : pageRows.filter((row) => row.parent_version_id !== null);
-
-      const changesByVersion =
-        changesMode === false || visibleRows.length === 0
-          ? new Map<number, []>()
-          : await fetchPageChanges(
-              ctx,
-              tx,
-              visibleRows.map((row) => Number(row.id)),
-              scopeLtree,
-              changesMode === "paths"
-            );
 
       const entries: VersionHistoryEntry[] = visibleRows.map((row) => {
         const versionId = Number(row.id);
@@ -126,7 +185,7 @@ export const listHistory = op(
       return {
         entries,
         nextCursor:
-          versions.rows.length > limit && last
+          versionRows.length > limit && last
             ? encodeCursor(Number(last.depth), Number(last.id))
             : null,
       };

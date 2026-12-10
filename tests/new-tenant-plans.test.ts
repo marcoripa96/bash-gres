@@ -80,6 +80,11 @@ async function seed(client: SqlClient, ws: string): Promise<void> {
       content: body(k),
     }))
   );
+  await fs.mkdir("/links");
+  // A chain of links: absolute, relative, through `..`.
+  await fs.symlink(pathOf(0), "/links/l0");
+  await fs.symlink("l0", "/links/l1");
+  await fs.symlink("../links/l1", "/links/l2");
   await fs.fork("fork");
   const fork = new PgFileSystem({
     db: client,
@@ -231,6 +236,11 @@ describe("plans for a workspace the statistics do not know", () => {
       (fs) => fs.readFiles(Array.from({ length: 50 }, (_, k) => pathOf(k * 3))),
     ],
     ["getUsage", FILES, (fs) => fs.getUsage({ includeAcrossVersions: true })],
+    // Each link of the chain is one lookup in the same statement.
+    ["readFile", 1, (fs) => fs.readFile(pathOf(3))],
+    ["readFile through 3 links", 4, (fs) => fs.readFile("/links/l2")],
+    ["realpath through 3 links", 4, (fs) => fs.realpath("/links/l2")],
+    ["diff", FILES, (fs) => fs.diff("fork")],
     ["grepCount", FILES, (fs) => fs.grepCount("TODO revisit", { path: "/" })],
     ["grepFiles", FILES, (fs) => fs.grepFiles("TODO revisit", { path: "/" })],
     [

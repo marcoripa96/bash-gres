@@ -443,7 +443,8 @@ export class PgFileSystem extends FsFusedWritesBase {
     if (this.isHiddenFromReads(internal)) {
       throw new FsError("ENOENT", "no such file or directory", userPath);
     }
-    const row = await this.fetchReadRow(tx, internal);
+    // Reached through a link: the rest of the chain comes with it.
+    const row = await this.fetchReadRow(tx, internal, maxDepth);
     return this.contentOfReadRow(row, internal, userPath, maxDepth, tx);
   }
 
@@ -520,21 +521,67 @@ export class PgFileSystem extends FsFusedWritesBase {
   }
 
   /**
-   * The visible row at `internal` with its blob, and when it is a symlink
-   * the rows its links lead to, in the same statement (`fetchSymlinkChain`,
-   * as `hops`): a read through symlinks costs one round trip.
+   * The visible row at `internal` with its blob. With `chainHops` (a read
+   * that already met a symlink), also the rows the links from there lead
+   * to, up to that many, in the same statement (`fetchSymlinkChain`, as
+   * `hops`): a read through any number of links costs two round trips.
+   * A first lookup does not: the chain statement takes about 0.3 ms longer
+   * to plan, which every plain read would pay.
    */
   private async fetchReadRow(
     tx: SqlClient,
-    internal: string
+    internal: string,
+    chainHops: number | null = null
   ): Promise<ChainedReadRow | null> {
     const versionId = await this.versionIdParam(tx);
+    if (chainHops === null) {
+      const lt = pathToLtree(internal, this.workspaceId);
+      // Same flip as resolveEntry, with the CTE materialized as a planner
+      // fence so prepared-statement plan caching can't invert the join
+      // order. The LEFT JOIN to fs_blobs runs once against the winning row
+      // (after LIMIT 1).
+      const r = await tx.query<FileReadRow>(
+        `WITH e AS MATERIALIZED (
+           SELECT workspace_id, version_id, path, blob_hash, node_type,
+                  symlink_target, size_bytes
+           FROM fs_entries
+           WHERE workspace_id = $1 AND path = $2::ltree
+         ),
+         picked AS (
+           SELECT e.path, e.blob_hash, e.node_type, e.symlink_target, e.size_bytes
+           FROM e
+           JOIN version_ancestors a
+             ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
+           WHERE a.descendant_id = ${versionIdSql(3)}
+           ORDER BY a.depth ASC
+           LIMIT 1
+         )
+         SELECT picked.path::text AS path,
+                picked.blob_hash,
+                picked.node_type,
+                picked.symlink_target,
+                picked.size_bytes,
+                b.content AS blob_content,
+                b.binary_data AS blob_binary_data
+         FROM picked
+         -- OFFSET 0: a primary-key lookup. As a join, a low estimate of
+         -- the workspace's blobs (a new tenant) hashes them all.
+         LEFT JOIN LATERAL (
+           SELECT b.content, b.binary_data
+           FROM fs_blobs b
+           WHERE b.workspace_id = $1 AND b.hash = picked.blob_hash
+           OFFSET 0
+         ) b ON true`,
+        [this.workspaceId, lt, versionId]
+      );
+      return r.rows[0] ?? null;
+    }
     const { first, hops } = await fetchSymlinkChain(tx, {
       workspaceId: this.workspaceId,
       versionId,
       path: internal,
       rootDir: this.rootDir,
-      maxHops: this.maxSymlinkDepth,
+      maxHops: chainHops,
       excludes: this.excludes,
       mounts: this.mounts,
       content: true,
@@ -1163,7 +1210,8 @@ export class PgFileSystem extends FsFusedWritesBase {
     internal: string,
     userPath: string,
     maxDepth: number = this.maxSymlinkDepth,
-    prefetched?: ChainedReadRow | null
+    prefetched?: ChainedReadRow | null,
+    followed = false
   ): Promise<Uint8Array> {
     if (this.isHiddenFromReads(internal)) {
       throw new FsError("ENOENT", "no such file or directory", userPath);
@@ -1171,7 +1219,7 @@ export class PgFileSystem extends FsFusedWritesBase {
 
     const row =
       prefetched === undefined
-        ? await this.fetchReadRow(tx, internal)
+        ? await this.fetchReadRow(tx, internal, followed ? maxDepth : null)
         : prefetched;
     const step = checkReadRow(row, userPath, undefined);
     if ("file" in step) {
@@ -1182,7 +1230,14 @@ export class PgFileSystem extends FsFusedWritesBase {
     }
     const target = this.resolveLinkTargetPath(internal, step.follow);
     const hop = this.prefetchedHop(row, target, userPath);
-    return this.internalReadFileBuffer(tx, target, userPath, maxDepth - 1, hop);
+    return this.internalReadFileBuffer(
+      tx,
+      target,
+      userPath,
+      maxDepth - 1,
+      hop,
+      true
+    );
   }
 
   async writeFile(
@@ -1351,43 +1406,48 @@ export class PgFileSystem extends FsFusedWritesBase {
   }
 
   /**
-   * The links from `path` are read in one statement (`fetchSymlinkChain`);
-   * a hop it did not reach is looked up on its own (`resolveEntry`).
+   * `path` is looked up alone (`resolveEntry`, cheap to plan: realpath runs
+   * on every cwd); when it is a symlink, the links from its target are read
+   * in one statement (`fetchSymlinkChain`), so any number of links costs two
+   * round trips. A hop that statement did not reach is looked up on its own.
    */
   private async internalRealpath(
     tx: SqlClient,
     path: string,
     maxDepth: number = this.maxSymlinkDepth
   ): Promise<string> {
-    let hops: ChainHops = new Map();
-    /** `resolveEntry`, from the statement's rows where it got there. */
-    const visible = async (at: string): Promise<EntryRow | null> => {
+    let hops: ChainHops | null = null;
+    /** `resolveEntry`, from the chain statement's rows where it got there. */
+    const visible = async (
+      at: string,
+      hopsLeft: number
+    ): Promise<EntryRow | null> => {
       if (this.isHiddenFromReads(at)) {
         return null;
       }
+      if (at !== path && hops === null) {
+        ({ hops } = await fetchSymlinkChain(tx, {
+          workspaceId: this.workspaceId,
+          versionId: await this.versionIdParam(tx),
+          path: at,
+          rootDir: this.rootDir,
+          maxHops: hopsLeft,
+          excludes: this.excludes,
+          mounts: this.mounts,
+          content: false,
+        }));
+      }
       const lt = pathToLtree(at, this.workspaceId);
-      if (!hops.has(lt)) {
+      if (!hops?.has(lt)) {
         return this.resolveEntry(tx, at);
       }
       const row = hops.get(lt) ?? null;
       return row === null || row.node_type === TOMBSTONE ? null : row;
     };
-    if (!this.isHiddenFromReads(path)) {
-      ({ hops } = await fetchSymlinkChain(tx, {
-        workspaceId: this.workspaceId,
-        versionId: await this.versionIdParam(tx),
-        path,
-        rootDir: this.rootDir,
-        maxHops: maxDepth,
-        excludes: this.excludes,
-        mounts: this.mounts,
-        content: false,
-      }));
-    }
     let at = path;
     let depth = maxDepth;
     for (;;) {
-      const node = await visible(at);
+      const node = await visible(at, depth);
       if (!node) {
         throw new FsError("ENOENT", "no such file or directory, realpath", at);
       }

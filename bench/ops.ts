@@ -291,6 +291,8 @@ const OPS: Op[] = [
   { name: "exists (miss)", run: (fs, i) => fs.exists(`/docs/missing-${i}.md`) },
   { name: "stat", run: (fs, i) => fs.stat(pathOf(i)) },
   { name: "readFile", run: (fs, i) => fs.readFile(pathOf(i)) },
+  { name: "readFile via 3 links", run: (fs) => fs.readFile("/links/l2") },
+  { name: "realpath via 3 links", run: (fs) => fs.realpath("/links/l2") },
   {
     name: "readFiles x50",
     run: (fs, i) =>
@@ -415,6 +417,10 @@ const OPS: Op[] = [
     name: "listHistory paths",
     run: (fs) => fs.listHistory({ limit: 20, includeChanges: "paths" }),
   },
+  {
+    name: "listHistory full",
+    run: (fs) => fs.listHistory({ limit: 20, includeChanges: true }),
+  },
   { name: "diff vs fork", run: (fs) => fs.diff("bench-fork") },
   ...VERSION_OPS,
 ].filter(
@@ -440,6 +446,11 @@ async function seed(client: SqlClient, ws: string): Promise<void> {
     );
   }
   await fs.mkdir("/copies", { recursive: true });
+  // A chain of links: absolute, relative, through `..`.
+  await fs.mkdir("/links", { recursive: true });
+  await fs.symlink(pathOf(9), "/links/l0");
+  await fs.symlink("l0", "/links/l1");
+  await fs.symlink("../links/l1", "/links/l2");
   await fs.writeFiles(
     ["a", "b", "sub/c", "sub/d"].map((n) => ({
       path: `/tree/${n}.md`,
