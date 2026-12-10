@@ -344,6 +344,64 @@ describe.each(TEST_ADAPTERS)("read round trips [%s]", (_name, factory) => {
     });
   });
 
+  describe("other reads", () => {
+    it("partial reads, usage, last write, scoped listings: one round trip", async () => {
+      const ops: [string, (fs: PgFileSystem) => Promise<unknown>][] = [
+        ["readFileRange", (fs) => fs.readFileRange("/d/a.txt", { offset: 1 })],
+        [
+          "readFileLines",
+          (fs) => fs.readFileLines("/d/a.txt", { offset: 2, limit: 1 }),
+        ],
+        ["readFileChunks", (fs) => fs.readFileChunks("/d/a.txt")],
+        ["getLastModified", (fs) => fs.getLastModified()],
+        ["getUsage", (fs) => fs.getUsage()],
+        [
+          "getUsage acrossVersions",
+          (fs) => fs.getUsage({ includeAcrossVersions: true }),
+        ],
+      ];
+      for (const [name, op] of ops) {
+        const r = await roundTrips(client, op);
+        expect({ name, cold: r.cold, warm: r.warm }).toEqual({
+          name,
+          cold: 1,
+          warm: 1,
+        });
+      }
+      for (const options of [
+        { exclude: ["/d/sub"] },
+        { mount: [{ path: "/d" }, { path: "/c", readonly: true }] },
+      ] as Partial<PgFileSystemOptions>[]) {
+        const r = await roundTrips(client, (fs) => fs.readdir("/d"), options);
+        expect({ cold: r.cold, warm: r.warm }).toEqual({ cold: 1, warm: 1 });
+      }
+    });
+
+    it("versioned(): one read, then the handle's first call one more", async () => {
+      const prep = new PgFileSystem({ db: client, workspaceId: WS });
+      await prep.mkdir("/proj", { versioned: true });
+      await (await prep.versioned("/proj")).writeFile("/f.txt", "p");
+      const r = await roundTrips(client, async (fs) =>
+        (await fs.versioned("/proj")).version
+      );
+      expect({ cold: r.cold, warm: r.warm }).toEqual({ cold: 1, warm: 1 });
+      const first = await roundTrips(client, async (fs) =>
+        (await fs.versioned("/proj")).readFile("/f.txt")
+      );
+      expect(first).toEqual({ cold: 2, warm: 2, result: "p" });
+      expect(await failure(() => prep.versioned("/d"))).toBe(
+        "ENOTVERSIONED: ENOTVERSIONED: not a versioned directory, '/d'"
+      );
+    });
+
+    it("collectOrphanBlobs with nothing to collect: two round trips", async () => {
+      const r = await roundTrips(client, (fs) =>
+        fs.collectOrphanBlobs({ minAgeMs: 60_000 })
+      );
+      expect({ cold: r.cold, warm: r.warm }).toEqual({ cold: 2, warm: 2 });
+    });
+  });
+
   describe("history and diffs", () => {
     it("listHistory with changes: one round trip", async () => {
       for (const includeChanges of ["paths", true] as const) {
@@ -373,6 +431,64 @@ describe.each(TEST_ADAPTERS)("read round trips [%s]", (_name, factory) => {
           (e) => `${e.change} ${e.path}`
         )
       ).toEqual(["modified /d/a.txt", "removed /d/b.txt"]);
+    });
+
+    it("diffCount and each stream batch: one round trip", async () => {
+      const count = await roundTrips(client, (fs) => fs.diffCount("other"));
+      expect(count).toEqual({ cold: 1, warm: 1, result: 2 });
+      const files = await roundTrips(client, (fs) =>
+        fs.diffCount("other", { nodeType: "file" })
+      );
+      expect(files).toEqual({ cold: 1, warm: 1, result: 2 });
+      const drain = async (it: AsyncIterable<{ path: string }>) => {
+        const paths: string[] = [];
+        for await (const e of it) {
+          paths.push(e.path);
+        }
+        return paths;
+      };
+      // Two changes, batches of one: two full batches and an empty one.
+      const stream = await roundTrips(client, (fs) =>
+        drain(fs.diffStream("other", { batchSize: 1 }))
+      );
+      expect(stream).toEqual({
+        cold: 3,
+        warm: 3,
+        result: ["/d/a.txt", "/d/b.txt"],
+      });
+      const one = await roundTrips(client, (fs) =>
+        drain(fs.diffStream("other"))
+      );
+      expect({ cold: one.cold, warm: one.warm }).toEqual({ cold: 1, warm: 1 });
+      const versionStream = await roundTrips(client, (fs) =>
+        drain(fs.versionDiffStream(toId))
+      );
+      expect(versionStream).toEqual({
+        cold: 1,
+        warm: 1,
+        result: ["/d/a.txt", "/d/b.txt"],
+      });
+      const fs = new PgFileSystem({ db: client, workspaceId: WS });
+      expect(await failure(() => fs.diffCount("nope"))).toBe(
+        `Error: Version 'nope' does not exist in workspace '${WS}'.`
+      );
+      expect(await failure(() => drain(fs.diffStream("nope")))).toBe(
+        `Error: Version 'nope' does not exist in workspace '${WS}'.`
+      );
+      expect(await failure(() => drain(fs.versionDiffStream(999_999)))).toBe(
+        "Error: versionDiff: version id 999999 not found in this version root"
+      );
+      const gone = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "never-made",
+      });
+      expect(await failure(() => gone.diffCount("nope"))).toBe(
+        `Error: Version 'nope' does not exist in workspace '${WS}'.`
+      );
+      expect(await failure(() => gone.diffCount("other"))).toMatch(
+        /Version 'never-made' does not exist/u
+      );
     });
 
     it("missing versions fail as before", async () => {

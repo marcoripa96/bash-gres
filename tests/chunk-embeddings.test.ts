@@ -9,6 +9,7 @@ import {
 
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { setup } from "../lib/core/setup.js";
+import { queryWithSettings } from "../lib/core/tx-settings.js";
 import { SqlError } from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
@@ -111,6 +112,44 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
       "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
       [WS]
     );
+  });
+
+  it("one read, then one statement per embedded batch", async () => {
+    const { embed } = fakeEmbedder();
+    await makeFs(embed).init();
+    await makeFs(embed).writeFile("/a.md", PAGE("2026-01-01"));
+    for (const cold of [true, false]) {
+      const counter = { n: 0 };
+      const fs = new PgFileSystem({
+        db: {
+          query: (t, p) => {
+            counter.n++;
+            return client.query(t, p);
+          },
+          transaction: (fn) => {
+            counter.n += 2;
+            return client.transaction(fn);
+          },
+          queryWithSettings: (s, t, p) => {
+            counter.n++;
+            return queryWithSettings(client, s, t, p);
+          },
+        },
+        workspaceId: WS,
+        chunking: { volatileFrontmatterKeys: ["fetchedAt"] },
+        embed,
+        embeddingDimensions: 3,
+      });
+      if (!cold) {
+        await fs.exists("/");
+      }
+      counter.n = 0;
+      const result = await fs.indexChunkEmbeddings();
+      // The first pass embeds (one batch), the second finds all cached.
+      expect({ n: counter.n, embedded: result.embedded > 0 }).toEqual(
+        cold ? { n: 2, embedded: true } : { n: 1, embedded: false }
+      );
+    }
   });
 
   it("embeds every distinct chunk content once, in one batch", async () => {

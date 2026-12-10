@@ -259,6 +259,133 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
         expect(await det.readFile("/dir/a.md")).toBe("a\n");
       });
 
+      it(`writeFileWithBase: one statement, a fixed count to merge (${kind})`, async () => {
+        const m = await main();
+        const counter = { statements: 0, transactions: 0 };
+        const ops: [
+          string,
+          (fs: PgFileSystem) => Promise<unknown>,
+          unknown,
+          Counter,
+        ][] = [
+          [
+            "written",
+            (fs) =>
+              fs.writeFileWithBase("/dir/a.md", "a2\n", {
+                base: { content: "a\n" },
+              }),
+            "written",
+            { statements: 1, transactions: 0 },
+          ],
+          [
+            "unchanged",
+            (fs) =>
+              fs.writeFileWithBase("/dir/a.md", "a2\n", {
+                base: { content: "old\n" },
+              }),
+            "unchanged",
+            { statements: 1, transactions: 0 },
+          ],
+          [
+            "new file, null base",
+            (fs) =>
+              fs.writeFileWithBase(`/new/${kind}.md`, "n\n", { base: null }),
+            "written",
+            { statements: 1, transactions: 0 },
+          ],
+          [
+            // The first statement, then settings, lock, read, write.
+            "merge",
+            (fs) =>
+              fs.writeFileWithBase("/dir/b.md", "b\nmore\n", {
+                base: { content: "b\n" },
+                resolve: () => ({ content: "merged\n" }),
+              }),
+            "merged",
+            { statements: 5, transactions: 1 },
+          ],
+        ];
+        await m.writeFile("/dir/b.md", "theirs\n");
+        for (const [name, op, outcome, count] of ops) {
+          const fs = await counted("main", counter, { cold });
+          const r = (await op(fs)) as { outcome: string };
+          expect({ name, outcome: r.outcome, ...counter }).toEqual({
+            name,
+            outcome,
+            ...count,
+          });
+        }
+        expect(await m.readFile("/dir/b.md")).toBe("merged\n");
+        // A null base on a fork reads through a live parent: the
+        // transactional path, which locks the parent first.
+        await m.fork("child");
+        const fs = await counted("child", counter, { cold });
+        const r = await fs.writeFileWithBase("/dir/c.md", "c\n", {
+          base: null,
+        });
+        expect(r.outcome).toBe("written");
+        expect(counter.transactions).toBe(1);
+        // A null base where a file exists: no write, a conflict.
+        const again = await counted("main", counter, { cold });
+        await expect(
+          again.writeFileWithBase(`/new/${kind}.md`, "x\n", { base: null })
+        ).rejects.toThrow();
+        expect(await m.readFile(`/new/${kind}.md`)).toBe("n\n");
+      });
+
+      it(`dispose, init, version roots: one statement or a fixed count (${kind})`, async () => {
+        const m = await main();
+        const counter = { statements: 0, transactions: 0 };
+        await m.fork("gone");
+        const gone = await counted("gone", counter, { cold });
+        await gone.dispose();
+        expect(counter).toEqual({ statements: 1, transactions: 0 });
+        expect(await m.listVersions()).toEqual(["main"]);
+
+        const fresh = await counted(`label-${kind}`, counter, { cold: true });
+        await fresh.init();
+        expect(counter).toEqual({ statements: 1, transactions: 0 });
+        expect(await fresh.readdir("/")).toEqual([]);
+        counter.statements = 0;
+        await fresh.init();
+        expect(counter).toEqual({ statements: 1, transactions: 0 });
+
+        const root = await counted("main", counter, { cold });
+        await root.mkdir("/vr", { versioned: true });
+        // settings, resolve, mkdir, the root statement
+        expect(counter.transactions).toBe(1);
+        expect(counter.statements).toBeLessThanOrEqual(6);
+        const v = await m.versioned("/vr");
+        await v.writeFile("/f.md", "f\n");
+        const rm = await counted("main", counter, { cold });
+        await rm.rm("/vr", { recursive: true, deleteVersionRoot: true });
+        expect(counter).toEqual({ statements: 5, transactions: 1 });
+        await expect(m.versioned("/vr")).rejects.toThrow(/not a versioned/u);
+      });
+
+      it(`sweepHistory and compactHistory: a count that does not grow with the versions (${kind})`, async () => {
+        const counts: Counter[] = [];
+        for (const forks of [2, 6]) {
+          await resetWorkspace(client, WS);
+          const m = await main("retain");
+          for (let i = 0; i < forks; i++) {
+            const f = await m.fork(`f${i}`);
+            await f.writeFile(`/f${i}.md`, "x\n");
+            await f.freeze();
+            if (i % 2 === 1) {
+              await m.deleteVersion(`f${i}`);
+            }
+          }
+          const counter = { statements: 0, transactions: 0 };
+          const c = await counted("main", counter, { cold, retention: "retain" });
+          await c.compactHistory();
+          const s = await counted("main", counter, { cold, retention: "retain" });
+          await s.sweepHistory();
+          counts.push({ ...counter });
+        }
+        expect(counts[1]).toEqual(counts[0]!);
+      });
+
       it(`merge with conflicts: one statement without a resolver, a fixed count with one (${kind})`, async () => {
         const m = await main();
         const counts: Counter[] = [];
