@@ -275,6 +275,17 @@ describe("plans for a workspace the statistics do not know", () => {
       FILES,
       (fs) => fs.diff("fork", { includeContent: true }),
     ],
+    // A dry-run merge is the merge statement with its writes gated off.
+    [
+      "merge dryRun",
+      FILES,
+      (fs) => fs.merge("fork", { dryRun: true, includeContent: true }),
+    ],
+    [
+      "merge dryRun (big version)",
+      FILES,
+      () => fork().merge("big", { dryRun: true, includeContent: true }),
+    ],
     [
       "listHistory full (big version)",
       FILES,
