@@ -78,6 +78,12 @@ function clampGrepCount(value: number | undefined, fallback: number): number {
 }
 import { chunkMarkdown } from "./chunking.js";
 import { FsFusedWritesBase } from "./filesystem/base/fused-writes.js";
+import {
+  mapDirChildToDirent,
+  mapDirChildToStatEntry,
+  statFromEntry,
+} from "./filesystem/base/visibility.js";
+import { rethrowMissingChunkTable } from "./filesystem/base/write-ops.js";
 import { VERSION_LOCKED_CTE } from "./filesystem/internals/bump-version.js";
 import type { BumpedRow } from "./filesystem/internals/bump-version.js";
 import { Coalescer } from "./filesystem/internals/coalescer.js";
@@ -908,7 +914,7 @@ export class PgFileSystem extends FsFusedWritesBase {
         );
         rows = r.rows;
       } catch (error) {
-        this.rethrowMissingChunkTable(error);
+        rethrowMissingChunkTable(error);
       }
     }
     return rows.map((row) => ({
@@ -1044,7 +1050,7 @@ export class PgFileSystem extends FsFusedWritesBase {
           [this.workspaceId, versionId, scopeLtree, ...vis.params]
         );
       } catch (error) {
-        this.rethrowMissingChunkTable(error);
+        rethrowMissingChunkTable(error);
       }
       let chunks = 0;
       for (const row of r.rows) {
@@ -1136,7 +1142,7 @@ export class PgFileSystem extends FsFusedWritesBase {
           misses: missRows.rows,
         };
       } catch (error) {
-        this.rethrowMissingEmbeddingTable(error);
+        rethrowMissingEmbeddingTable(error);
       }
     });
 
@@ -1168,31 +1174,12 @@ export class PgFileSystem extends FsFusedWritesBase {
             params
           );
         } catch (error) {
-          this.rethrowMissingEmbeddingTable(error);
+          rethrowMissingEmbeddingTable(error);
         }
       });
       embedded += batch.length;
     }
     return { chunks: total, cacheHits: total - misses.length, embedded };
-  }
-
-  /**
-   * Like `rethrowMissingChunkTable`, but for the embedding cache: the table
-   * only ships when setup() runs with vector search enabled.
-   */
-  private rethrowMissingEmbeddingTable(e: unknown): never {
-    if (
-      e instanceof SqlError &&
-      e.code === "42P01" &&
-      /fs_chunk_embeddings/.test(e.message)
-    ) {
-      throw new Error(
-        "the fs_chunk_embeddings table does not exist in this database — " +
-          "re-run setup() (idempotent) with enableVectorSearch: true and " +
-          "embeddingDimensions to migrate it in"
-      );
-    }
-    throw e;
   }
 
   async readFileBuffer(path: string): Promise<Uint8Array> {
@@ -1380,7 +1367,7 @@ export class PgFileSystem extends FsFusedWritesBase {
       this.maxSymlinkDepth
     );
     return {
-      ...this.statFromEntry(node),
+      ...statFromEntry(node),
       isSymbolicLink: false,
     };
   }
@@ -1394,7 +1381,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     if (!node) {
       throw new FsError("ENOENT", "no such file or directory, lstat", path);
     }
-    return this.statFromEntry(node);
+    return statFromEntry(node);
   }
 
   async realpath(path: string): Promise<string> {
@@ -1505,7 +1492,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     const internal = this.guardRead(path);
     return this.withReadOnlyWorkspace(async (tx) => {
       const children = await this.listDirectory(tx, internal, path);
-      return children.map((c) => this.mapDirChildToDirent(c));
+      return children.map((c) => mapDirChildToDirent(c));
     });
   }
 
@@ -1513,7 +1500,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     const internal = this.guardRead(path);
     return this.withReadOnlyWorkspace(async (tx) => {
       const children = await this.listDirectory(tx, internal, path);
-      return children.map((c) => this.mapDirChildToStatEntry(c));
+      return children.map((c) => mapDirChildToStatEntry(c));
     });
   }
 
@@ -2061,9 +2048,9 @@ export class PgFileSystem extends FsFusedWritesBase {
           error.code === "42P01" &&
           /fs_chunk_embeddings/.test(error.message)
         ) {
-          this.rethrowMissingEmbeddingTable(error);
+          rethrowMissingEmbeddingTable(error);
         }
-        this.rethrowMissingChunkTable(error);
+        rethrowMissingChunkTable(error);
       }
       return results.map((r) => ({ ...r, path: this.toUserPath(r.path) }));
     });
@@ -2358,3 +2345,22 @@ export class PgFileSystem extends FsFusedWritesBase {
 export interface PgFileSystem extends FilesystemOpsApi<PgFileSystem> {}
 
 installFilesystemOps(PgFileSystem.prototype);
+
+/**
+ * Like `rethrowMissingChunkTable`, but for the embedding cache: the table
+ * only ships when setup() runs with vector search enabled.
+ */
+function rethrowMissingEmbeddingTable(e: unknown): never {
+  if (
+    e instanceof SqlError &&
+    e.code === "42P01" &&
+    /fs_chunk_embeddings/.test(e.message)
+  ) {
+    throw new Error(
+      "the fs_chunk_embeddings table does not exist in this database — " +
+        "re-run setup() (idempotent) with enableVectorSearch: true and " +
+        "embeddingDimensions to migrate it in"
+    );
+  }
+  throw e;
+}

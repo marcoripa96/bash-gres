@@ -527,28 +527,6 @@ export class FsVisibilityBase extends FsVersionBase {
 
   // -- Mappers ---------------------------------------------------------------
 
-  protected mapDirChildToDirent(row: DirChildRow): DirentEntry {
-    return {
-      name: ltreeFileName(row.path),
-      isFile: row.node_type === "file",
-      isDirectory: row.node_type === "directory",
-      isSymbolicLink: row.node_type === "symlink",
-    };
-  }
-
-  protected mapDirChildToStatEntry(row: DirChildRow): DirentStatEntry {
-    return {
-      name: ltreeFileName(row.path),
-      isFile: row.node_type === "file",
-      isDirectory: row.node_type === "directory",
-      isSymbolicLink: row.node_type === "symlink",
-      mode: row.mode,
-      size: Number(row.size_bytes),
-      mtime: new Date(row.mtime),
-      symlinkTarget: row.symlink_target,
-    };
-  }
-
   protected mapSubtreeToWalk(row: SubtreeRow): WalkEntry {
     const userPath = ltreeToPath(row.path);
     return {
@@ -564,15 +542,37 @@ export class FsVisibilityBase extends FsVersionBase {
       symlinkTarget: row.symlink_target,
     };
   }
+}
 
-  protected statFromEntry(row: EntryRow): FsStat {
-    return {
-      isFile: row.node_type === "file",
-      isDirectory: row.node_type === "directory",
-      isSymbolicLink: row.node_type === "symlink",
-      mode: row.mode,
-      size: Number(row.size_bytes),
-      mtime: new Date(row.mtime),
-    };
-  }
+export function mapDirChildToDirent(row: DirChildRow): DirentEntry {
+  return {
+    name: ltreeFileName(row.path),
+    isFile: row.node_type === "file",
+    isDirectory: row.node_type === "directory",
+    isSymbolicLink: row.node_type === "symlink",
+  };
+}
+
+export function mapDirChildToStatEntry(row: DirChildRow): DirentStatEntry {
+  return {
+    name: ltreeFileName(row.path),
+    isFile: row.node_type === "file",
+    isDirectory: row.node_type === "directory",
+    isSymbolicLink: row.node_type === "symlink",
+    mode: row.mode,
+    size: Number(row.size_bytes),
+    mtime: new Date(row.mtime),
+    symlinkTarget: row.symlink_target,
+  };
+}
+
+export function statFromEntry(row: EntryRow): FsStat {
+  return {
+    isFile: row.node_type === "file",
+    isDirectory: row.node_type === "directory",
+    isSymbolicLink: row.node_type === "symlink",
+    mode: row.mode,
+    size: Number(row.size_bytes),
+    mtime: new Date(row.mtime),
+  };
 }

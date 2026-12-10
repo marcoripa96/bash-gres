@@ -802,7 +802,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
         [this.workspaceId, [...wanted.keys()]]
       );
     } catch (error) {
-      this.rethrowMissingChunkTable(error);
+      rethrowMissingChunkTable(error);
     }
     for (const row of existing.rows) {
       wanted.delete(bytesKey(row.blob_hash));
@@ -815,29 +815,6 @@ export class FsWriteOpsBase extends FsVisibilityBase {
         chunks: chunkMarkdown(b.text, chunking),
       }))
     );
-  }
-
-  /**
-   * Turn Postgres's "relation does not exist" for `fs_blob_chunks` into the
-   * migration story. The table ships with newer `setup()` runs; a database
-   * migrated by an older bash-gres doesn't have it, and the chunking feature
-   * fails fast with instructions rather than a bare SQL error. Databases
-   * that never enable `chunking` are untouched — the table is only queried
-   * when the feature (or one of its explicit APIs) is used.
-   */
-  protected rethrowMissingChunkTable(e: unknown): never {
-    if (
-      e instanceof SqlError &&
-      e.code === "42P01" &&
-      /fs_blob_chunks/.test(e.message)
-    ) {
-      throw new Error(
-        "the fs_blob_chunks table does not exist in this database — " +
-          "re-run setup() (idempotent) to migrate it in, then " +
-          "backfillChunks() once per workspace to index pre-existing content"
-      );
-    }
-    throw e;
   }
 
   /** Batched insert of one blob's chunk rows (no-op on an empty set). */
@@ -1541,4 +1518,27 @@ export class FsWriteOpsBase extends FsVisibilityBase {
       await this.internalWriteFile(tx, versionId, dest, "");
     }
   }
+}
+
+/**
+ * Turn Postgres's "relation does not exist" for `fs_blob_chunks` into the
+ * migration story. The table ships with newer `setup()` runs; a database
+ * migrated by an older bash-gres doesn't have it, and the chunking feature
+ * fails fast with instructions rather than a bare SQL error. Databases
+ * that never enable `chunking` are untouched — the table is only queried
+ * when the feature (or one of its explicit APIs) is used.
+ */
+export function rethrowMissingChunkTable(e: unknown): never {
+  if (
+    e instanceof SqlError &&
+    e.code === "42P01" &&
+    /fs_blob_chunks/.test(e.message)
+  ) {
+    throw new Error(
+      "the fs_blob_chunks table does not exist in this database — " +
+        "re-run setup() (idempotent) to migrate it in, then " +
+        "backfillChunks() once per workspace to index pre-existing content"
+    );
+  }
+  throw e;
 }

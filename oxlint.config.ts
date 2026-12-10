@@ -34,6 +34,15 @@ export default defineConfig({
     // awaiting. Dropping `async` turns a synchronous throw into an exception
     // at the call instead of a rejection.
     "require-await": "off",
+    // IFileSystem methods (resolvePath, getAllPaths) and a hook subclasses
+    // override (settingsVersionLookup) stay instance methods.
+    "class-methods-use-this": [
+      "error",
+      {
+        ignoreOverrideMethods: true,
+        exceptMethods: ["getAllPaths", "resolvePath", "settingsVersionLookup"],
+      },
+    ],
   },
   overrides: [
     {

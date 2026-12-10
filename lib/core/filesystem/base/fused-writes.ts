@@ -27,6 +27,7 @@ import {
   FsWriteOpsBase,
   NODE_COUNT_HEADROOM,
   boundedBatches,
+  rethrowMissingChunkTable,
 } from "./write-ops.js";
 
 /**
@@ -232,22 +233,6 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     }
   }
 
-  private async runFused<T>(
-    client: SqlClient,
-    text: string,
-    params: SqlParam[]
-  ): Promise<T> {
-    try {
-      const r = await client.query<T>(text, params);
-      return r.rows[0]!;
-    } catch (error) {
-      if (error instanceof SqlError && error.code === "25006") {
-        throw readOnlyError(error);
-      }
-      throw error;
-    }
-  }
-
   private anyHidden(paths: string[]): boolean {
     return paths.some((p) => this.isHiddenFromReads(p));
   }
@@ -412,26 +397,6 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
   }
 
   /**
-   * A refused call: throw `error`, the one the transactional path raises for
-   * this status, or return `false` (that path decides) when there is none,
-   * or when the version row is gone (that path reports it as it always did).
-   */
-  private refuse(row: FusedRow, error?: Error | null): false {
-    if (error && row.version_exists !== false) {
-      throw error;
-    }
-    return false;
-  }
-
-  /**
-   * The error of a check the transactional path makes after it has already
-   * written (a `mkdir -p` step): EPERM there on a frozen version.
-   */
-  private afterWrite(row: { frozen: boolean }, error: Error): Error {
-    return row.frozen ? frozenVersionError() : error;
-  }
-
-  /**
    * The chunk index rows of `blobs` (text blobs this statement stores) as a
    * data-modifying CTE, `chunkBlobs`' work in the same statement: a blob
    * that already has chunk rows gets none (its probe), the rest get
@@ -503,10 +468,10 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     params: SqlParam[]
   ): Promise<T> {
     try {
-      return await this.runFused<T>(client, text, params);
+      return await runFused<T>(client, text, params);
     } catch (error) {
       if (this.chunking) {
-        this.rethrowMissingChunkTable(error);
+        rethrowMissingChunkTable(error);
       }
       throw error;
     }
@@ -1077,7 +1042,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       if (this.anyHidden([path, parent])) {
         return false;
       }
-      const row = await this.runFused<FusedRow>(
+      const row = await runFused<FusedRow>(
         target.client,
         `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree, $4::ltree]")},
          validation AS MATERIALIZED (
@@ -1108,7 +1073,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       if (row.status === "ok") {
         return this.wrote(row);
       }
-      return this.refuse(
+      return refuse(
         row,
         {
           eexist: new FsError("EEXIST", "file already exists, mkdir", path),
@@ -1126,7 +1091,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     if (this.anyHidden(paths)) {
       return false;
     }
-    const row = await this.runFused<
+    const row = await runFused<
       FusedRow & {
         needed: number | string;
         bad_path: string | null;
@@ -1171,10 +1136,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
         "not a directory, mkdir",
         rowPath(row.bad_path, path)
       );
-      return this.refuse(
-        row,
-        row.missing_before ? this.afterWrite(row, error) : error
-      );
+      return refuse(row, row.missing_before ? afterWrite(row, error) : error);
     }
     return Number(row.needed) === 0 || this.wrote(row);
   }
@@ -1207,7 +1169,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       : `WHEN (SELECT node_type FROM live) = 'directory'
               AND ${this.hasVisibleChildrenSql("$3::ltree", params)}
            THEN 'enotempty'`;
-    const row = await this.runFused<FusedRow>(
+    const row = await runFused<FusedRow>(
       target.client,
       `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree]")},
        validation AS MATERIALIZED (
@@ -1245,7 +1207,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     if (row.status === "ok") {
       return this.wrote(row);
     }
-    return this.refuse(
+    return refuse(
       row,
       {
         enoent: new FsError(
@@ -1304,7 +1266,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     ];
     const destHasChildren = this.hasVisibleChildrenSql("$5::ltree", params);
     const moved = this.visibleSubtreeSql("$3::ltree", params);
-    const row = await this.runFused<FusedRow>(
+    const row = await runFused<FusedRow>(
       target.client,
       `WITH ${FsFusedWritesBase.lookupCtes(
         "ARRAY[$3::ltree, $4::ltree, $5::ltree]"
@@ -1360,7 +1322,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     if (row.status === "ok") {
       return this.wrote(row);
     }
-    return this.refuse(
+    return refuse(
       row,
       {
         enoent_src: new FsError(
@@ -1529,7 +1491,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       frozen: boolean;
     };
     try {
-      row = await this.runFused(
+      row = await runFused(
         target.client,
         `WITH ${FsFusedWritesBase.lookupCtes(
           "ARRAY[$3::ltree, $4::ltree, $5::ltree]"
@@ -1616,7 +1578,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       "not a directory, mkdir",
       rowPath(row.bad_path, dest)
     );
-    return this.refuse(
+    return refuse(
       row,
       {
         enoent_src: new FsError("ENOENT", "no such file or directory, cp", src),
@@ -1638,9 +1600,9 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
         ),
         toomany: tooMany,
         // dest is missing: the transactional mkdir -p wrote it first.
-        toomany_after_mkdir: this.afterWrite(row, tooMany),
+        toomany_after_mkdir: afterWrite(row, tooMany),
         mkdir_enotdir: row.missing_before
-          ? this.afterWrite(row, mkdirError)
+          ? afterWrite(row, mkdirError)
           : mkdirError,
       }[row.status]
     );
@@ -1674,7 +1636,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       return false;
     }
     const ws = this.workspaceId;
-    const row = await this.runFused<FusedRow>(
+    const row = await runFused<FusedRow>(
       fused.client,
       `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree]")},
        validation AS MATERIALIZED (
@@ -1709,7 +1671,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     if (row.status === "ok") {
       return this.wrote(row);
     }
-    return this.refuse(
+    return refuse(
       row,
       {
         enoent: new FsError(
@@ -1755,7 +1717,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       node_count: number | string | null;
     };
     try {
-      row = await this.runFused(
+      row = await runFused(
         target.client,
         `WITH ${FsFusedWritesBase.lookupCtes(
           "ARRAY[$3::ltree, $4::ltree, $5::ltree]"
@@ -1807,7 +1769,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     if (row.status === "ok") {
       return this.wrote(row);
     }
-    return this.refuse(
+    return refuse(
       row,
       {
         enoent_src: new FsError(
@@ -1852,7 +1814,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     }
     const ws = this.workspaceId;
     const isMode = "mode" in set;
-    const row = await this.runFused<FusedRow>(
+    const row = await runFused<FusedRow>(
       target.client,
       `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree]")},
        validation AS MATERIALIZED (
@@ -1895,7 +1857,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     if (row.status === "ok") {
       return this.wrote(row);
     }
-    return this.refuse(
+    return refuse(
       row,
       row.status === "enoent"
         ? new FsError("ENOENT", "no such file or directory", path)
@@ -1965,7 +1927,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       node_count: number | string | null;
     };
     try {
-      row = await this.runFused(
+      row = await runFused(
         target.client,
         `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree, $4::ltree]")},
          t AS MATERIALIZED (SELECT * FROM live WHERE path = $4::ltree),
@@ -2041,4 +2003,40 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     // Refused: nothing was written; the transactional path decides.
     return row.status === "ok" ? this.wrote(row) : false;
   }
+}
+
+async function runFused<T>(
+  client: SqlClient,
+  text: string,
+  params: SqlParam[]
+): Promise<T> {
+  try {
+    const r = await client.query<T>(text, params);
+    return r.rows[0]!;
+  } catch (error) {
+    if (error instanceof SqlError && error.code === "25006") {
+      throw readOnlyError(error);
+    }
+    throw error;
+  }
+}
+
+/**
+ * A refused call: throw `error`, the one the transactional path raises for
+ * this status, or return `false` (that path decides) when there is none,
+ * or when the version row is gone (that path reports it as it always did).
+ */
+function refuse(row: FusedRow, error?: Error | null): false {
+  if (error && row.version_exists !== false) {
+    throw error;
+  }
+  return false;
+}
+
+/**
+ * The error of a check the transactional path makes after it has already
+ * written (a `mkdir -p` step): EPERM there on a frozen version.
+ */
+function afterWrite(row: { frozen: boolean }, error: Error): Error {
+  return row.frozen ? frozenVersionError() : error;
 }
