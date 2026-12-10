@@ -98,14 +98,15 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
         workspaceId: "write-fast-path-workspace",
       });
 
+      // A new workspace is created in one statement, outside a transaction.
       await fastFs.init();
-      expect(counted.transactions()).toBe(1);
+      expect(counted.transactions()).toBe(0);
 
       await fastFs.writeFile("/first.txt", "first");
-      expect(counted.transactions()).toBe(1);
+      expect(counted.transactions()).toBe(0);
 
       await fastFs.writeFile("/second.txt", "second");
-      expect(counted.transactions()).toBe(1);
+      expect(counted.transactions()).toBe(0);
       expect(await fastFs.readFile("/second.txt")).toBe("second");
     });
 
@@ -119,10 +120,10 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
 
       await fastFs.init();
       await fastFs.writeFile("/warm.txt", "warm");
-      expect(counted.transactions()).toBe(1);
+      expect(counted.transactions()).toBe(0);
 
       await fastFs.writeFile("/a/b/file.txt", "deep");
-      expect(counted.transactions()).toBe(1);
+      expect(counted.transactions()).toBe(0);
       expect((await fastFs.stat("/a")).isDirectory).toBe(true);
       expect((await fastFs.stat("/a/b")).mode).toBe(0o755);
       expect(await fastFs.readFile("/a/b/file.txt")).toBe("deep");

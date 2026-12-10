@@ -68,6 +68,7 @@ import type { ChunkSearchOpts } from "./search.js";
 import {
   BLOB_GUARD_SETTING,
   PROBE_FUNCTION_CHECK_SETTING,
+  WRITE_SETTING,
 } from "./tx-settings.js";
 import type {
   SqlClient,
@@ -323,7 +324,7 @@ export class PgFileSystem extends FsFusedWritesBase {
   }
 
   async init(): Promise<void> {
-    if (await this.isAlreadyInitialized()) {
+    if (await this.initInOneStatement()) {
       return;
     }
     // Resolve again rather than trust ids cached before the workspace may
@@ -358,17 +359,19 @@ export class PgFileSystem extends FsFusedWritesBase {
       }
     });
   }
+
   /**
-   * One read that tells whether init() would change nothing: the version
-   * root, the labeled version, and a root entry owned by that version all
-   * exist (the full path's root insert would hit ON CONFLICT DO NOTHING).
-   * Apps that init() on every request skip a write transaction with a
-   * no-op insert. Writable top-level instances with rootDir "/" only: a
-   * read-only init() must keep failing with EPERM, a rootDir also needs its
-   * directory created, and a fork that doesn't own a root row yet gets one.
-   * Any failure here falls through to the full path and its errors.
+   * init() in one statement, when it can be: true when the version root,
+   * the labeled version and a root entry owned by that version all exist
+   * (the full path's root insert would hit ON CONFLICT DO NOTHING), or when
+   * the statement created them. Apps that init() on every request skip a
+   * write transaction with a no-op insert, and a new workspace is created
+   * in one round trip. Writable top-level instances with rootDir "/" only:
+   * a read-only init() must keep failing with EPERM, a rootDir also needs
+   * its directory created, and a fork that doesn't own a root row yet gets
+   * one. Any failure here falls through to the full path and its errors.
    */
-  private async isAlreadyInitialized(): Promise<boolean> {
+  private async initInOneStatement(): Promise<boolean> {
     if (
       !this.permissions.write ||
       this.txClient ||
@@ -379,30 +382,92 @@ export class PgFileSystem extends FsFusedWritesBase {
     }
     try {
       const rootLtree = pathToLtree(this.versionRootPath, this.workspaceId);
-      const r = await this.withReadOnlyWorkspace((tx) =>
-        tx.query<{ root_id: number; version_id: number }>(
-          `SELECT r.id AS root_id, v.id AS version_id
-             FROM fs_version_roots r
-             JOIN fs_versions v
-               ON v.workspace_id = r.workspace_id
-              AND v.version_root_id = r.id
-              AND v.label = $3
-              AND v.deleted_at IS NULL
-             JOIN fs_entries e
-               ON e.workspace_id = r.workspace_id
-              AND e.version_id = v.id
-              AND e.path = $2::ltree
-            WHERE r.workspace_id = $1 AND r.path = $2::ltree
-            LIMIT 1`,
-          [this.workspaceId, rootLtree, this.versionLabel]
-        )
+      // The same statement creates what a new workspace (or a new label)
+      // lacks: the version root, a parentless version with its closure
+      // row, and its root entry, as the full path's ensureVersion and root
+      // insert do. It writes only when the label has no live version, so
+      // no existing version gets an entry without its row lock and bump.
+      // A version created concurrently (the label's unique index) leaves
+      // the insert empty: the full path then finds it. The settings take
+      // the blob guard shared, as the full path's transaction does, so a
+      // concurrent dropWorkspace waits for it.
+      const client = this.readClientWith([
+        [BLOB_GUARD_SETTING, this.workspaceId],
+        [WRITE_SETTING, "on"],
+      ]);
+      const r = await client.query<{
+        root_id: number | string | null;
+        version_id: number | string | null;
+        had_entry: boolean;
+        created: boolean;
+      }>(
+        `WITH r_found AS MATERIALIZED (
+             SELECT id FROM fs_version_roots
+             WHERE workspace_id = $1 AND path = $2::ltree
+           ),
+           v_found AS MATERIALIZED (
+             SELECT id FROM fs_versions
+             WHERE workspace_id = $1
+               AND version_root_id = (SELECT id FROM r_found)
+               AND label = $3 AND deleted_at IS NULL
+             LIMIT 1
+           ),
+           e_found AS MATERIALIZED (
+             SELECT 1 FROM fs_entries
+             WHERE workspace_id = $1 AND version_id = (SELECT id FROM v_found)
+               AND path = $2::ltree
+           ),
+           r_new AS (
+             INSERT INTO fs_version_roots (workspace_id, path)
+             SELECT $1, $2::ltree
+             WHERE NOT EXISTS (SELECT 1 FROM r_found)
+             ON CONFLICT (workspace_id, path) DO UPDATE SET path = EXCLUDED.path
+             RETURNING id
+           ),
+           v_new AS (
+             INSERT INTO fs_versions
+               (workspace_id, version_root_id, label, parent_version_id)
+             SELECT $1, COALESCE((SELECT id FROM r_found), (SELECT id FROM r_new)),
+                    $3, NULL
+             WHERE NOT EXISTS (SELECT 1 FROM v_found)
+             ON CONFLICT (workspace_id, version_root_id, label)
+               WHERE version_root_id IS NOT NULL AND deleted_at IS NULL
+               DO NOTHING
+             RETURNING id
+           ),
+           closure AS (
+             INSERT INTO version_ancestors
+               (workspace_id, descendant_id, ancestor_id, depth)
+             SELECT $1, id, id, 0 FROM v_new
+             ON CONFLICT DO NOTHING
+           ),
+           root_entry AS (
+             INSERT INTO fs_entries
+               (workspace_id, version_id, path, node_type, mode)
+             SELECT $1, id, $2::ltree, 'directory', $4 FROM v_new
+             ON CONFLICT (workspace_id, version_id, path) DO NOTHING
+           )
+           SELECT COALESCE((SELECT id FROM r_found), (SELECT id FROM r_new))
+                    AS root_id,
+                  COALESCE((SELECT id FROM v_found), (SELECT id FROM v_new))
+                    AS version_id,
+                  EXISTS (SELECT 1 FROM e_found) AS had_entry,
+                  EXISTS (SELECT 1 FROM v_new) AS created`,
+        [this.workspaceId, rootLtree, this.versionLabel, 0o755]
       );
       const row = r.rows[0];
-      if (!row) {
+      if (!row || row.version_id === null || row.root_id === null) {
+        return false;
+      }
+      if (!row.created && !row.had_entry) {
+        // A version without its root entry (a fork): the full path.
         return false;
       }
       this.cachedVersionRootId = Number(row.root_id);
       this.cachedVersionId = Number(row.version_id);
+      if (row.created) {
+        this.cachedNodeCount = 1;
+      }
       return true;
     } catch {
       return false;
@@ -1161,7 +1226,10 @@ export class PgFileSystem extends FsFusedWritesBase {
         const misses: { content_hash: Uint8Array; content: string }[] = [];
         for (const row of r.rows) {
           if (row.content_hash !== null && row.content !== null) {
-            misses.push({ content_hash: row.content_hash, content: row.content });
+            misses.push({
+              content_hash: row.content_hash,
+              content: row.content,
+            });
           }
         }
         return { total: Number(r.rows[0]?.total ?? 0), misses };
