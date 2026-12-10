@@ -27,8 +27,11 @@ export async function materializeVersion<TFs>(
   ctx: FilesystemOpsContext<TFs>,
   client: SqlClient
 ): Promise<void> {
-  await client.query(settleVersionSql({ detach: false }), [
-    ctx.workspaceId,
-    await ctx.versionIdParam(client),
-  ]);
+  const r = await client.query<{ found: boolean }>(
+    settleVersionSql({ detach: false }),
+    [ctx.workspaceId, await ctx.versionIdParam(client)]
+  );
+  if (!r.rows[0]?.found) {
+    throw ctx.forgetVersionError();
+  }
 }

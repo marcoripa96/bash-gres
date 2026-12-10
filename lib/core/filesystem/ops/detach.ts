@@ -36,9 +36,13 @@ import { settleVersionSql } from "./inherited-entries.js";
  */
 export const detach = op(async (ctx): Promise<void> => {
   await ctx.withVersionOp({ lock: true }, async (client) => {
-    await client.query(settleVersionSql({ detach: true }), [
-      ctx.workspaceId,
-      await ctx.versionIdParam(client),
-    ]);
+    const r = await client.query<{ found: boolean }>(
+      settleVersionSql({ detach: true }),
+      [ctx.workspaceId, await ctx.versionIdParam(client)]
+    );
+    // No subtree: the version was dropped since this handle cached its id.
+    if (!r.rows[0]?.found) {
+      throw ctx.forgetVersionError();
+    }
   });
 });
