@@ -882,11 +882,12 @@ export interface PgFileSystemOptions {
   /**
    * Milliseconds that a directory listing (`readdir`,
    * `readdirWithFileTypes`, `readdirWithStats`) also answers
-   * `exists` / `stat` / `lstat` of its children, without a query. A shell
-   * lists a directory, then stats what it found (`du`, `ls *.ts`, `cp -r`):
-   * this turns one round trip per entry into none. Any write to the
-   * workspace through a `PgFileSystem` in this process drops the cached
-   * listings at once; a write from elsewhere (another process, raw SQL) is
+   * `exists` / `stat` / `lstat` of its children, and an `exists` / `stat` /
+   * `lstat` answer is reused, without a query. A shell lists a directory,
+   * then stats what it found (`du`, `ls *.ts`, `cp -r`), and stats the same
+   * path twice (`cp`, `mv`): this turns one round trip per entry into none. Any write to the
+   * workspace through a `PgFileSystem` in this process (or `dropWorkspace`)
+   * drops the cached answers at once; a write from elsewhere (another process, raw SQL) is
    * seen once they expire. Not used inside `transaction()`. `0` (the
    * default) turns it off; at most 1000.
    */

@@ -38,9 +38,13 @@ version and the target, oldest first.
   every command; skip it if the host stores files there. `statCacheMs`
   (0 to 1000) lets a directory listing answer `exists` / `stat` / `lstat`
   of its children for that many milliseconds: a write through any
-  `PgFileSystem` of the workspace in the process drops it at once, a write
-  from another process is seen once it expires. Not used inside
-  `transaction()`. Recommended for agent sessions: `{ commandDirs: false,
+  `PgFileSystem` of the workspace in the process (or `dropWorkspace`)
+  drops it at once, a write from another process is seen once it expires.
+  It also keeps each `exists` / `stat` / `lstat` answer for that long, so a
+  path stat'ed twice (`cp`, `mv`) costs one query. Not used inside
+  `transaction()`. A `dropWorkspace` inside your own transaction is seen
+  once it returns, before your COMMIT; a listing read in between is served
+  until it expires. Recommended for agent sessions: `{ commandDirs: false,
   statCacheMs: 100 }`.
 - `stat` of a symlink now looks each hop up the way `stat` looks up its
   path, so the hops of concurrent `stat` calls share a query. Same results.

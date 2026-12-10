@@ -76,13 +76,15 @@ const fs = new PgFileSystem({
   just-bash runs its built-in commands. Leave it on if you store files
   there.
 - **`statCacheMs`**: `du`, `ls *.ts`, `cp -r` and globs list a directory,
-  then stat each entry, a query each. With this, the listing answers those
-  stats. Any write to the workspace through a `PgFileSystem` in the same
+  then stat each entry, a query each; `cp` and `mv` stat each path twice.
+  With this, the listing answers those stats, and a path stat'ed again
+  reuses its first answer. Any write to the workspace through a `PgFileSystem` in the same
   process drops the cache at once; a write from another process or raw SQL
   is seen after at most `statCacheMs`.
 
 On a 30-file tree, `du -s` went from 43 queries to 6, `ls dir/*.ts` from 24
-to 1, a 10-file `for` loop of `wc -l` from 50 to 11, `pwd` from 3 to 0.
+to 1, a 10-file `for` loop of `wc -l` from 50 to 11, `pwd` from 3 to 0,
+`cp a b` from 9 to 3.
 
 ### With node-postgres (pg)
 

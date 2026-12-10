@@ -1,4 +1,5 @@
 import { BLOB_GUARD_LOCK_KEY } from "./filesystem/internals/blob-guard.js";
+import { tracked } from "./filesystem/internals/write-clock.js";
 import type {
   DropWorkspaceOptions,
   DropWorkspaceResult,
@@ -64,16 +65,19 @@ export async function dropWorkspace(
     );
   }
 
-  return db.transaction(async (tx) => {
-    // The previous settings are read before they are replaced (OFFSET 0
-    // keeps the subquery from being flattened into the same projection).
-    const before = await tx.query<{
-      ws: string | null;
-      st: string;
-      isolation: string;
-      embeddings: boolean;
-    }>(
-      `SELECT p.ws, p.st, p.isolation, p.embeddings,
+  // Reported as a write to the workspace: stat caches of PgFileSystem
+  // handles in this process stop serving what they listed before it.
+  return tracked(workspaceId, () =>
+    db.transaction(async (tx) => {
+      // The previous settings are read before they are replaced (OFFSET 0
+      // keeps the subquery from being flattened into the same projection).
+      const before = await tx.query<{
+        ws: string | null;
+        st: string;
+        isolation: string;
+        embeddings: boolean;
+      }>(
+        `SELECT p.ws, p.st, p.isolation, p.embeddings,
               set_config('app.workspace_id', $1, true),
               set_config('statement_timeout', $2, true)
        FROM (
@@ -83,74 +87,75 @@ export async function dropWorkspace(
                 to_regclass('fs_chunk_embeddings') IS NOT NULL AS embeddings
          OFFSET 0
        ) p`,
-      [workspaceId, String(timeoutMs)]
-    );
-    const prev = before.rows[0]!;
-    // A transaction already scoped to another workspace (a tenant-scoped
-    // connection, or bash-gres handles of that workspace earlier in it) may
-    // not reach a different tenant's rows through the drop.
-    if (prev.ws !== null && prev.ws !== "" && prev.ws !== workspaceId) {
-      throw new Error(
-        `dropWorkspace: the transaction is scoped to another workspace (app.workspace_id = '${prev.ws}')`
+        [workspaceId, String(timeoutMs)]
       );
-    }
-    if (prev.isolation !== "read committed") {
-      throw new Error(
-        `dropWorkspace: needs READ COMMITTED, the transaction is ${prev.isolation}`
-      );
-    }
+      const prev = before.rows[0]!;
+      // A transaction already scoped to another workspace (a tenant-scoped
+      // connection, or bash-gres handles of that workspace earlier in it) may
+      // not reach a different tenant's rows through the drop.
+      if (prev.ws !== null && prev.ws !== "" && prev.ws !== workspaceId) {
+        throw new Error(
+          `dropWorkspace: the transaction is scoped to another workspace (app.workspace_id = '${prev.ws}')`
+        );
+      }
+      if (prev.isolation !== "read committed") {
+        throw new Error(
+          `dropWorkspace: needs READ COMMITTED, the transaction is ${prev.isolation}`
+        );
+      }
 
-    // Before any row is read: see the doc comment.
-    await tx.query(
-      `SELECT pg_advisory_xact_lock(hashtext($1), ${BLOB_GUARD_LOCK_KEY})`,
-      [workspaceId]
-    );
-
-    const del = async (table: string): Promise<number> => {
-      const r = await tx.query<{ n: number | string }>(
-        `WITH d AS (DELETE FROM ${table} WHERE workspace_id = $1 RETURNING 1)
-         SELECT count(*) AS n FROM d`,
+      // Before any row is read: see the doc comment.
+      await tx.query(
+        `SELECT pg_advisory_xact_lock(hashtext($1), ${BLOB_GUARD_LOCK_KEY})`,
         [workspaceId]
       );
-      return Number(r.rows[0]?.n ?? 0);
-    };
 
-    // Referencing rows first: chunks before blobs (FK), versions before
-    // their roots (FK). One DELETE covers the parent_version_id chain.
-    const chunkEmbeddings = prev.embeddings
-      ? await del("fs_chunk_embeddings")
-      : 0;
-    const chunks = await del("fs_blob_chunks");
-    const entries = await del("fs_entries");
-    const versionMerges = await del("fs_version_merges");
-    const versionAncestors = await del("version_ancestors");
-    const versions = await del("fs_versions");
-    const versionRoots = await del("fs_version_roots");
-    const blobRows = await tx.query<{
-      n: number | string;
-      bytes: number | string;
-    }>(
-      `WITH d AS (DELETE FROM fs_blobs WHERE workspace_id = $1 RETURNING size_bytes)
+      const del = async (table: string): Promise<number> => {
+        const r = await tx.query<{ n: number | string }>(
+          `WITH d AS (DELETE FROM ${table} WHERE workspace_id = $1 RETURNING 1)
+         SELECT count(*) AS n FROM d`,
+          [workspaceId]
+        );
+        return Number(r.rows[0]?.n ?? 0);
+      };
+
+      // Referencing rows first: chunks before blobs (FK), versions before
+      // their roots (FK). One DELETE covers the parent_version_id chain.
+      const chunkEmbeddings = prev.embeddings
+        ? await del("fs_chunk_embeddings")
+        : 0;
+      const chunks = await del("fs_blob_chunks");
+      const entries = await del("fs_entries");
+      const versionMerges = await del("fs_version_merges");
+      const versionAncestors = await del("version_ancestors");
+      const versions = await del("fs_versions");
+      const versionRoots = await del("fs_version_roots");
+      const blobRows = await tx.query<{
+        n: number | string;
+        bytes: number | string;
+      }>(
+        `WITH d AS (DELETE FROM fs_blobs WHERE workspace_id = $1 RETURNING size_bytes)
        SELECT count(*) AS n, COALESCE(sum(size_bytes), 0) AS bytes FROM d`,
-      [workspaceId]
-    );
+        [workspaceId]
+      );
 
-    await tx.query(
-      `SELECT set_config('app.workspace_id', $1, true),
+      await tx.query(
+        `SELECT set_config('app.workspace_id', $1, true),
               set_config('statement_timeout', $2, true)`,
-      [prev.ws ?? "", prev.st]
-    );
+        [prev.ws ?? "", prev.st]
+      );
 
-    return {
-      versionRoots,
-      versions,
-      versionAncestors,
-      versionMerges,
-      entries,
-      blobs: Number(blobRows.rows[0]?.n ?? 0),
-      bytes: Number(blobRows.rows[0]?.bytes ?? 0),
-      chunks,
-      chunkEmbeddings,
-    };
-  });
+      return {
+        versionRoots,
+        versions,
+        versionAncestors,
+        versionMerges,
+        entries,
+        blobs: Number(blobRows.rows[0]?.n ?? 0),
+        bytes: Number(blobRows.rows[0]?.bytes ?? 0),
+        chunks,
+        chunkEmbeddings,
+      };
+    })
+  );
 }

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { performance } from "node:perf_hooks";
 
+import { monotonicNow } from "./monotonic-now.js";
 import type {
   TxPlan,
   TxSettings,
@@ -31,9 +31,7 @@ interface OpFrame extends TraceOpRef {
 }
 
 const currentOp = new AsyncLocalStorage<OpFrame>();
-// Bound at load: just-bash blocks `globalThis.performance` while a script
-// runs, and these calls sit on the filesystem call path, outside `emit`'s guard.
-const now = performance.now.bind(performance);
+
 let nextOpId = 1;
 
 function newOpId(): number {
@@ -118,10 +116,10 @@ export function traceSqlClient(
     ): Promise<QueryResult<T>> {
       const frame = currentOp.getStore() ?? null;
       const op = frame ? { id: frame.id, name: frame.name } : null;
-      const t0 = now();
+      const t0 = monotonicNow();
       try {
         const r = await inner.query<T>(text, params);
-        const durationMs = now() - t0;
+        const durationMs = monotonicNow() - t0;
         if (frame) {
           frame.queries++;
           frame.sqlMs += durationMs;
@@ -137,7 +135,7 @@ export function traceSqlClient(
         });
         return r;
       } catch (error) {
-        const durationMs = now() - t0;
+        const durationMs = monotonicNow() - t0;
         if (frame) {
           frame.queries++;
           frame.sqlMs += durationMs;
@@ -168,7 +166,7 @@ export function traceSqlClient(
           ): Promise<QueryResult<T>> {
             const frame = currentOp.getStore() ?? null;
             const op = frame ? { id: frame.id, name: frame.name } : null;
-            const t0 = now();
+            const t0 = monotonicNow();
             let rows = 0;
             let error: unknown;
             try {
@@ -184,7 +182,7 @@ export function traceSqlClient(
               error = error_;
               throw error_;
             } finally {
-              const durationMs = now() - t0;
+              const durationMs = monotonicNow() - t0;
               if (frame) {
                 frame.queries++;
                 frame.sqlMs += durationMs;
@@ -228,14 +226,14 @@ export function traceMethods(target: object, sink: TraceSink): void {
         queries: 0,
         sqlMs: 0,
       };
-      const t0 = now();
+      const t0 = monotonicNow();
       const finish = (error?: unknown) =>
         emit(sink, {
           type: "op",
           id: frame.id,
           name,
           args: args.filter((a): a is string => typeof a === "string"),
-          durationMs: now() - t0,
+          durationMs: monotonicNow() - t0,
           queries: frame.queries,
           sqlMs: frame.sqlMs,
           parentId: parent?.id ?? null,

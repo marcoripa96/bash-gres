@@ -21,8 +21,10 @@ import {
   createGrepCommand,
   trustedIo,
 } from "../lib/adapters/just-bash/index.js";
+import { dropWorkspace } from "../lib/core/drop-workspace.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
-import { queryWithSettings } from "../lib/core/tx-settings.js";
+import { STAT_READ_TAG } from "../lib/core/filesystem/internals/write-clock.js";
+import { awaitsCommit, queryWithSettings } from "../lib/core/tx-settings.js";
 import type {
   PgFileSystemOptions,
   SqlClient,
@@ -267,10 +269,98 @@ describe.each(TEST_ADAPTERS)("stat cache [%s]", (_name, factory) => {
         ],
       ];
       for (const [name, write, check, want] of steps) {
+        // Both kinds of cached answer: the listing and the lookup itself.
         await fs.readdir("/d");
+        await check();
         await write();
         expect({ name, got: await check() }).toEqual({ name, got: want });
       }
+    });
+
+    it("sees writeFileWithBase, merge, revert, versioned children and dropWorkspace", async () => {
+      const { fs } = await handle({ statCacheMs: 1000 });
+      const child = await fs.fork("child");
+      await child.writeFile("/d/m.txt", "m");
+      await child.rm("/d/b.txt");
+      await fs.mkdir("/v", { versioned: true });
+      const v = await fs.versioned("/v");
+      const steps: [
+        string,
+        () => Promise<unknown>,
+        () => Promise<unknown>,
+        unknown,
+      ][] = [
+        [
+          "writeFileWithBase",
+          () =>
+            fs.writeFileWithBase("/d/a.txt", "abcdef", {
+              base: { content: "aaa" },
+            }),
+          async () => (await fs.stat("/d/a.txt")).size,
+          6,
+        ],
+        ["merge", () => fs.merge("child"), () => fs.exists("/d/m.txt"), true],
+        [
+          "revert",
+          () => fs.revert("child", { paths: ["/d/b.txt"] }),
+          () => fs.exists("/d/b.txt"),
+          false,
+        ],
+        [
+          "versioned child",
+          () => v.writeFile("/x.txt", "x"),
+          () => v.exists("/x.txt"),
+          true,
+        ],
+        [
+          "dropWorkspace",
+          () => dropWorkspace(client, WS),
+          () => fs.exists("/d/a.txt"),
+          false,
+        ],
+      ];
+      for (const [name, write, check, want] of steps) {
+        await fs.readdir("/d");
+        await v.readdir("/");
+        await check();
+        await write();
+        expect({ name, got: await check() }).toEqual({ name, got: want });
+      }
+    });
+
+    it("sends every one-statement write with a plan settled after COMMIT", async () => {
+      // The write clock counts a write as ended when its statement settles;
+      // an adapter settles one sent without a write plan before COMMIT.
+      const unsettled: string[] = [];
+      const fs = new PgFileSystem({
+        db: {
+          query: (text, params) => client.query(text, params),
+          transaction: (fn) => client.transaction(fn),
+          queryWithSettings: (settings, text, params, plan) => {
+            if (!text.startsWith(STAT_READ_TAG) && !awaitsCommit(plan)) {
+              unsettled.push(text.trim().slice(0, 60));
+            }
+            return queryWithSettings(client, settings, text, params, plan);
+          },
+        },
+        workspaceId: WS,
+      });
+      await fs.exists("/");
+      await fs.writeFile("/d/c.txt", "c");
+      await fs.appendFile("/d/c.txt", "c");
+      await fs.writeFileWithBase("/d/c.txt", "ccc", {
+        base: { content: "cc" },
+      });
+      await fs.writeFileWithBase("/d/new.txt", "n", { base: null });
+      await fs.mkdir("/d/n");
+      await fs.cp("/d/c.txt", "/d/c2.txt");
+      await fs.mv("/d/c2.txt", "/d/c3.txt");
+      await fs.chmod("/d/c3.txt", 0o600);
+      await fs.utimes("/d/c3.txt", new Date(0), new Date(0));
+      await fs.symlink("/d/c3.txt", "/d/l3");
+      await fs.rm("/d/l3");
+      await fs.rm("/d/n", { recursive: true });
+      expect(unsettled).toEqual([]);
     });
 
     it("sees writes through other handles of the workspace", async () => {
@@ -335,11 +425,16 @@ describe.each(TEST_ADAPTERS)("stat cache [%s]", (_name, factory) => {
           "du -s /d",
           "ls /d/sub/*.ts",
           "find /d -type f | wc -l",
+          "cp /d/a.txt /d/c.txt",
+          "mv /d/c.txt /d/e.txt",
+          "cp -r /d/sub /e",
+          "cat /d/e.txt; ls /e | wc -l",
         ]) {
           counter.n = 0;
           const r = await bash.exec(cmd);
           out[cmd] = { n: counter.n, stdout: r.stdout };
         }
+        await bash.exec("rm -r /e /d/e.txt");
         return out;
       };
       const before = await counts({});
@@ -351,6 +446,14 @@ describe.each(TEST_ADAPTERS)("stat cache [%s]", (_name, factory) => {
       expect(after["du -s /d"]!.n).toBeLessThanOrEqual(4);
       expect(before["ls /d/sub/*.ts"]!.n).toBeGreaterThan(15);
       expect(after["ls /d/sub/*.ts"]!.n).toBeLessThanOrEqual(1);
+      // cp and mv stat each path twice: the second answer comes from the
+      // first. cp -r lists, then stats each entry.
+      expect(before["cp /d/a.txt /d/c.txt"]!.n).toBeGreaterThan(6);
+      expect(after["cp /d/a.txt /d/c.txt"]!.n).toBeLessThanOrEqual(3);
+      expect(before["mv /d/c.txt /d/e.txt"]!.n).toBeGreaterThan(6);
+      expect(after["mv /d/c.txt /d/e.txt"]!.n).toBeLessThanOrEqual(5);
+      expect(before["cp -r /d/sub /e"]!.n).toBeGreaterThan(15);
+      expect(after["cp -r /d/sub /e"]!.n).toBeLessThanOrEqual(8);
     });
   });
 });

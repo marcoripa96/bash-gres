@@ -1,3 +1,4 @@
+import { monotonicNow } from "../../monotonic-now.js";
 import { guardsWrite } from "../../tx-settings.js";
 import type {
   QueryResult,
@@ -32,16 +33,12 @@ interface Clock {
   inFlight: number;
   /** `ticks` when the last write ended. */
   lastEnd: number;
-  /** `performance.now()` when the last write ended. */
+  /** `monotonicNow()` when the last write ended. */
   endedAt: number;
 }
 
-/**
- * `performance.now`, taken when the module loads: just-bash blocks
- * `globalThis.performance.now` while a script runs, and the stat cache
- * reads the time from inside its commands.
- */
-export const monotonicNow: () => number = performance.now.bind(performance);
+/** Records past which a finished write sweeps out the expired ones. */
+const CLOCK_SWEEP_SIZE = 64;
 
 let ticks = 0;
 const clocks = new Map<string, Clock>();
@@ -75,7 +72,7 @@ function writeEnded(workspaceId: string): void {
   clock.inFlight -= 1;
   clock.lastEnd = writeTick();
   clock.endedAt = monotonicNow();
-  if (clocks.size > 64) {
+  if (clocks.size > CLOCK_SWEEP_SIZE) {
     const cutoff = clock.endedAt - STAT_CACHE_MAX_MS;
     for (const [ws, c] of clocks) {
       if (c.inFlight === 0 && c.endedAt < cutoff) {
@@ -85,7 +82,12 @@ function writeEnded(workspaceId: string): void {
   }
 }
 
-async function tracked<T>(
+/**
+ * Run `run` as a write to `workspaceId`: stat caches of the workspace stop
+ * trusting their listings from now until it settles. For writes that do
+ * not go through a `PgFileSystem` client (`dropWorkspace`).
+ */
+export async function tracked<T>(
   workspaceId: string,
   run: () => Promise<T>
 ): Promise<T> {

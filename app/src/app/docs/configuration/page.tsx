@@ -169,10 +169,11 @@ export default function ConfigurationPage() {
                   Milliseconds (at most 1000) that a directory listing answers{" "}
                   <code className="font-mono">exists</code>,{" "}
                   <code className="font-mono">stat</code> and{" "}
-                  <code className="font-mono">lstat</code> of its children
-                  without a query. A write through any handle of the workspace
-                  in the process drops it at once; a write from another process
-                  is seen once it expires. 0 turns it off
+                  <code className="font-mono">lstat</code> of its children, and
+                  those calls reuse their own answers, without a query. A write
+                  through any handle of the workspace in the process drops them
+                  at once; a write from another process is seen once they
+                  expire. 0 turns it off
                 </td>
               </tr>
               <tr className="border-border/30 border-b">

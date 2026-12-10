@@ -1,4 +1,5 @@
 import { isExcluded } from "../../exclude.js";
+import { monotonicNow } from "../../monotonic-now.js";
 import { mountVisible } from "../../mounts.js";
 import {
   fileName,
@@ -30,24 +31,38 @@ import type {
 import { versionIdSql } from "../internals/version-sql.js";
 import {
   STAT_READ_TAG,
-  monotonicNow,
   unwrittenSince,
   writeTick,
 } from "../internals/write-clock.js";
 import { FsVersionBase } from "./version.js";
 
-/** Most children the stat cache holds over all its listings. */
-const STAT_CACHE_MAX_CHILDREN = 10_000;
+/** Most rows the stat cache holds, listings' children and lookups together. */
+const STAT_CACHE_MAX_ROWS = 10_000;
 
-/** One directory listing in the stat cache (`FsVisibilityBase.listings`). */
-interface CachedListing {
-  /** `writeTick()` before the listing's statement was sent. */
+/** When a stat cache entry's statement was sent, and on which version. */
+interface CacheStamp {
+  /** `writeTick()` before the statement was sent. */
   tick: number;
   /** `monotonicNow()` at the same moment. */
   at: number;
+  /** The handle's version when the answer came back. */
   versionId: number | null;
+}
+
+/** One directory listing in the stat cache (`FsVisibilityBase.listings`). */
+interface CachedListing extends CacheStamp {
   /** Visible children by name. */
   children: Map<string, DirChildRow>;
+}
+
+/** One `lookupEntry` answer in the stat cache (`FsVisibilityBase.points`). */
+interface CachedLookup extends CacheStamp {
+  row: DirChildRow | null;
+}
+
+/** Taken before a statement is sent: what its answer is valid from. */
+function cacheStamp(): CacheStamp {
+  return { tick: writeTick(), at: monotonicNow(), versionId: null };
 }
 
 export class FsVisibilityBase extends FsVersionBase {
@@ -88,85 +103,133 @@ export class FsVisibilityBase extends FsVersionBase {
    * Inside `transaction()` lookups run directly against the open transaction.
    */
   protected lookupEntry(posixPath: string): Promise<DirChildRow | null> {
-    if (this.statCacheMs > 0 && this.txClient === null) {
-      const cached = this.cachedChild(posixPath);
-      if (cached !== undefined) {
-        return Promise.resolve(cached);
-      }
+    if (!this.statCacheActive) {
+      return this.lookups.load(posixPath);
     }
-    return this.lookups.load(posixPath);
+    const cached = this.cachedLookup(posixPath);
+    if (cached !== undefined) {
+      return Promise.resolve(cached);
+    }
+    const stamp = cacheStamp();
+    return this.lookups.load(posixPath).then((row) => {
+      this.cacheLookup(posixPath, row, stamp);
+      return row;
+    });
   }
 
   /**
-   * The stat cache (`statCacheMs`): each listing's children, by the internal
-   * path of the directory listed. A listing holds every visible child, so a
-   * name it lacks does not exist. Entries are valid while younger than
-   * `statCacheMs`, on the version the handle had when listed, with no write
-   * to the workspace in flight or ended since the listing was sent
-   * (`unwrittenSince`).
+   * The stat cache (`statCacheMs`). `listings`: each listing's children, by
+   * the internal path of the directory listed; a listing holds every
+   * visible child, so a name it lacks does not exist. `points`: each
+   * `lookupEntry` answer by path, so a path stat'ed twice (`cp`, `mv`,
+   * `test` then a write) costs one query. An entry is valid while younger
+   * than `statCacheMs`, on the version the handle had when it was read,
+   * with no write to the workspace in flight or ended since its statement
+   * was sent (`unwrittenSince`).
    */
   private readonly listings = new Map<string, CachedListing>();
-  private listedChildren = 0;
+  private readonly points = new Map<string, CachedLookup>();
+  private cachedRows = 0;
 
-  /** The cached row for `posixPath` (null: absent), undefined on a miss. */
-  private cachedChild(posixPath: string): DirChildRow | null | undefined {
-    if (posixPath === "/") {
-      return undefined;
-    }
-    const dir = parentPath(posixPath);
-    const listing = this.listings.get(dir);
-    if (!listing) {
-      return undefined;
-    }
-    if (!this.listingValid(listing, monotonicNow())) {
-      this.listings.delete(dir);
-      this.listedChildren -= listing.children.size;
-      return undefined;
-    }
-    return listing.children.get(fileName(posixPath)) ?? null;
+  /** Whether the stat cache serves and keeps answers on this handle. */
+  private get statCacheActive(): boolean {
+    return this.statCacheMs > 0 && this.txClient === null;
   }
 
-  private listingValid(listing: CachedListing, now: number): boolean {
+  private stampValid(stamp: CacheStamp, now: number): boolean {
     return (
-      now - listing.at <= this.statCacheMs &&
-      listing.versionId === this.cachedVersionId &&
-      unwrittenSince(this.workspaceId, listing.tick)
+      stamp.versionId !== null &&
+      now - stamp.at <= this.statCacheMs &&
+      stamp.versionId === this.cachedVersionId &&
+      unwrittenSince(this.workspaceId, stamp.tick)
     );
   }
 
   /**
-   * Keep `rows`, the children of `dirPosix` from a listing whose statement
-   * was sent at `tick` / `at`, unless a write may have changed them since.
+   * The cached row for `posixPath` (null: absent), undefined on a miss.
+   * When both a lookup and its directory's listing are cached, the later
+   * one answers.
+   */
+  private cachedLookup(posixPath: string): DirChildRow | null | undefined {
+    const now = monotonicNow();
+    let point = this.points.get(posixPath);
+    if (point && !this.stampValid(point, now)) {
+      this.points.delete(posixPath);
+      this.cachedRows -= 1;
+      point = undefined;
+    }
+    const dir = parentPath(posixPath);
+    let listing = posixPath === "/" ? undefined : this.listings.get(dir);
+    if (listing && !this.stampValid(listing, now)) {
+      this.listings.delete(dir);
+      this.cachedRows -= listing.children.size;
+      listing = undefined;
+    }
+    if (listing && (!point || listing.tick > point.tick)) {
+      return listing.children.get(fileName(posixPath)) ?? null;
+    }
+    return point?.row;
+  }
+
+  /** Room for `rows` more cached rows: clears the cache when full. */
+  private makeRoom(rows: number): boolean {
+    if (this.cachedRows + rows > STAT_CACHE_MAX_ROWS) {
+      this.listings.clear();
+      this.points.clear();
+      this.cachedRows = 0;
+    }
+    return rows <= STAT_CACHE_MAX_ROWS;
+  }
+
+  /** Keep a `lookupEntry` answer, unless a write may have changed it since. */
+  private cacheLookup(
+    posixPath: string,
+    row: DirChildRow | null,
+    stamp: CacheStamp
+  ): void {
+    const point: CachedLookup = {
+      ...stamp,
+      versionId: this.cachedVersionId,
+      row,
+    };
+    if (!this.stampValid(point, monotonicNow())) {
+      return;
+    }
+    if (this.points.delete(posixPath)) {
+      this.cachedRows -= 1;
+    }
+    if (this.makeRoom(1)) {
+      this.points.set(posixPath, point);
+      this.cachedRows += 1;
+    }
+  }
+
+  /**
+   * Keep `rows`, the children of `dirPosix` from a listing sent at
+   * `stamp`, unless a write may have changed them since.
    */
   private cacheListing(
     dirPosix: string,
     rows: DirChildRow[],
-    tick: number,
-    at: number
+    stamp: CacheStamp
   ): void {
     const listing: CachedListing = {
-      tick,
-      at,
+      ...stamp,
       versionId: this.cachedVersionId,
       children: new Map(rows.map((r) => [ltreeFileName(r.path), r])),
     };
-    const now = monotonicNow();
-    if (listing.versionId === null || !this.listingValid(listing, now)) {
+    if (!this.stampValid(listing, monotonicNow())) {
       return;
     }
     const old = this.listings.get(dirPosix);
     if (old) {
-      this.listedChildren -= old.children.size;
+      this.listings.delete(dirPosix);
+      this.cachedRows -= old.children.size;
     }
-    if (this.listedChildren + rows.length > STAT_CACHE_MAX_CHILDREN) {
-      this.listings.clear();
-      this.listedChildren = 0;
-      if (rows.length > STAT_CACHE_MAX_CHILDREN) {
-        return;
-      }
+    if (this.makeRoom(rows.length)) {
+      this.listings.set(dirPosix, listing);
+      this.cachedRows += rows.length;
     }
-    this.listings.set(dirPosix, listing);
-    this.listedChildren += rows.length;
   }
 
   protected async resolveEntry(
@@ -437,8 +500,7 @@ export class FsVisibilityBase extends FsVersionBase {
     }
     // Taken before the statement is sent: a write that ends after this
     // keeps the listing out of the stat cache.
-    const tick = writeTick();
-    const at = monotonicNow();
+    const stamp = cacheStamp();
     const versionId = await this.versionIdParam(tx);
     const lt = pathToLtree(dirPosix, this.workspaceId);
     const baseParams: SqlParam[] = [this.workspaceId, versionId, lt, TOMBSTONE];
@@ -518,12 +580,8 @@ export class FsVisibilityBase extends FsVersionBase {
       throw new FsError("ENOTDIR", "not a directory, scandir", userPath);
     }
     const rows = r.rows.slice(1);
-    if (
-      scope === "children" &&
-      this.statCacheMs > 0 &&
-      this.txClient === null
-    ) {
-      this.cacheListing(dirPosix, rows, tick, at);
+    if (scope === "children" && this.statCacheActive) {
+      this.cacheListing(dirPosix, rows, stamp);
     }
     return rows;
   }
