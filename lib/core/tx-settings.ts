@@ -120,7 +120,7 @@ export interface SettingsStatement {
 /** The quota lock (QUOTA_LOCK_SETTING) as a select-list item, or "". */
 function quotaItem(settings: TxSettings, value: (i: number) => string): string {
   const i = settings.findIndex(([name]) => name === QUOTA_LOCK_SETTING);
-  return i < 0
+  return i === -1
     ? ""
     : `, pg_advisory_xact_lock(hashtext(${value(i)}), ${QUOTA_LOCK_KEY}) IS NULL`;
 }
@@ -131,7 +131,7 @@ function guardTryItem(
   value: (i: number) => string
 ): string {
   const i = settings.findIndex(([name]) => name === BLOB_GUARD_TRY_SETTING);
-  return i < 0
+  return i === -1
     ? ""
     : `, set_config('${BLOB_GUARD_HELD_SETTING}', pg_try_advisory_xact_lock(hashtext(${value(i)}), ${BLOB_GUARD_LOCK_KEY})::text, true)`;
 }
@@ -141,7 +141,9 @@ function probeItem(settings: TxSettings, value: (i: number) => string): string {
   const i = settings.findIndex(
     ([name]) => name === PROBE_FUNCTION_CHECK_SETTING
   );
-  return i < 0 ? "" : `, to_regprocedure(${value(i)}) IS NOT NULL AS probe_fn`;
+  return i === -1
+    ? ""
+    : `, to_regprocedure(${value(i)}) IS NOT NULL AS probe_fn`;
 }
 
 function guardFrom(settings: TxSettings, value: (i: number) => string): string {

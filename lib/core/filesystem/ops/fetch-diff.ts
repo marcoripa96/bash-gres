@@ -30,7 +30,8 @@ function parseIds(v: (number | string)[] | string | undefined): number[] {
   if (v === undefined) {
     return [];
   }
-  const list = typeof v === "string" ? v.replace(/[{}]/gu, "").split(",") : v;
+  const list =
+    typeof v === "string" ? v.replaceAll(/[{}]/gu, "").split(",") : v;
   return list.filter((x) => x !== "").map(Number);
 }
 

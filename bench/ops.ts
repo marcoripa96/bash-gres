@@ -83,7 +83,7 @@ function startProxy(url: string): { url: string; stop: () => void } {
     return { url, stop: () => {} };
   }
   const u = new URL(url);
-  const port = 15400 + Math.floor(Math.random() * 500);
+  const port = 15_400 + Math.floor(Math.random() * 500);
   const proc = Bun.spawn(
     [
       "bun",

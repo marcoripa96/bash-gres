@@ -199,7 +199,7 @@ async function main(): Promise<void> {
     const fs = new PgFileSystem({
       db: catching,
       workspaceId: ws,
-      ...(opts ?? {}),
+      ...opts,
     });
     await fs.writeFile("/warm", "w");
     caught = null;

@@ -231,8 +231,8 @@ const shape = (plan: string) =>
     )
     .map((l) =>
       l
-        .replace(/\s*\(actual[^)]*\)/gu, "")
-        .replace(/\s*\(never executed\)/gu, "")
+        .replaceAll(/\s*\(actual[^)]*\)/gu, "")
+        .replaceAll(/\s*\(never executed\)/gu, "")
     )
     .join("\n");
 

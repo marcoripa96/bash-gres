@@ -111,7 +111,7 @@ export const collectOrphanBlobs = op(
       if (hashes.length === 0) {
         return result;
       }
-      after = hashes[hashes.length - 1]!;
+      after = hashes.at(-1)!;
 
       const deleted = await deleteLocked(ctx, hashes, minAgeMs, lockTimeoutMs);
       if (deleted === null) {
