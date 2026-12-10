@@ -60,6 +60,26 @@ describe.each(TEST_ADAPTERS)("blob text or binary [%s]", (_name, factory) => {
     return [...hits].sort();
   }
 
+  it("a string written with a byte encoding stores those bytes", async () => {
+    // just-bash's redirects write a command's byte output as a latin1
+    // string with "binary": `cat x.bin > y` must copy the bytes.
+    const bytes = new Uint8Array([0, 1, 255, 254, 195, 10]);
+    const latin1 = String.fromCodePoint(...bytes);
+    await fs.writeFile("/w.bin", latin1, "binary");
+    expect(await fs.readFileBuffer("/w.bin")).toEqual(bytes);
+    await fs.appendFile("/w.bin", latin1, { encoding: "latin1" });
+    expect(await fs.readFileBuffer("/w.bin")).toEqual(
+      new Uint8Array([...bytes, ...bytes])
+    );
+    await fs.writeFile("/w.b64", "aGk=", "base64");
+    expect(await fs.readFile("/w.b64")).toBe("hi");
+    // Text encodings keep the string as text.
+    await fs.writeFile("/w.txt", "é", { encoding: "utf-8" });
+    expect(await fs.readFileBuffer("/w.txt")).toEqual(
+      new Uint8Array([0xc3, 0xa9])
+    );
+  });
+
   it("bytes that are text are stored as text, whatever wrote them", async () => {
     await fs.writeFile("/bytes.txt", enc.encode("same text\n"));
     await fs.writeFile("/string.txt", "same text\n");

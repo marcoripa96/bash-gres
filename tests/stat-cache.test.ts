@@ -623,6 +623,25 @@ describe.each(TEST_ADAPTERS)("stat cache [%s]", (_name, factory) => {
       expect(await fs.readFile("/d/a.txt")).toBe("new");
     });
 
+    it("frees a batch on release, and every cache once it has expired", async () => {
+      const { fs, counter } = await handle({ statCacheMs: 50 });
+      const release = await fs.prefetchFiles(["/d/a.txt", "/d/b.txt"]);
+      release();
+      counter.n = 0;
+      expect(await fs.readFile("/d/a.txt")).toBe("aaa");
+      expect(counter.n).toBe(1);
+
+      await fs.readdir("/d");
+      await fs.prefetchFiles(["/d/a.txt", "/d/b.txt"]);
+      await new Promise((resolve) => {
+        setTimeout(resolve, 80);
+      });
+      counter.n = 0;
+      expect(await fs.exists("/d/b.txt")).toBe(true);
+      expect(await fs.readFile("/d/b.txt")).toBe("bb");
+      expect(counter.n).toBe(2);
+    });
+
     it("leaves files over maxReadSize, and handles without the cache, to their reads", async () => {
       const small = await handle({ statCacheMs: 1000, maxReadSize: 2 });
       await small.fs.prefetchFiles(["/d/a.txt", "/d/b.txt"]);
@@ -659,6 +678,10 @@ describe.each(TEST_ADAPTERS)("stat cache [%s]", (_name, factory) => {
         "ls /d | xargs -I{} echo {}",
         "find /d -type f | xargs cat",
         "md5sum /d/a.txt /d/b.txt",
+        // Binary output stays bytes through the nested shell.
+        "cat /d/bin /d/a.txt | od -c",
+        "head -c 3 /d/bin /d/bin | od -An -tx1",
+        "cat /d/bin > /d/copy; od -c /d/copy; cat /d/bin >> /d/copy; od -c /d/copy",
       ];
       const run = async (wrap: boolean) => {
         const { fs, counter } = await handle({
@@ -680,8 +703,12 @@ describe.each(TEST_ADAPTERS)("stat cache [%s]", (_name, factory) => {
             n: counter.n,
           };
         }
+        await bash.exec("rm -f /d/copy");
         return out;
       };
+      await (
+        await handle()
+      ).fs.writeFile("/d/bin", new Uint8Array([0, 1, 255, 254, 195, 10]));
       const before = await run(false);
       const after = await run(true);
       for (const cmd of commands) {

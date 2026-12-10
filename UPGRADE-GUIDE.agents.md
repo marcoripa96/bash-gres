@@ -53,10 +53,21 @@ version and the target, oldest first.
   for every directory in it. Same results.
 - New `PgFileSystem.prefetchFiles(paths)`: fetches many files in one
   statement for the reads that follow (with `statCacheMs`; a no-op
-  without). Never fails for a path. `createReadCommands({ fs })` from
+  without), up to 1000 paths and 1 MiB (a file over 512 KiB is left to its
+  read). Never fails for a path. It returns `release`: call it when the
+  reads are done to free the content. `createReadCommands({ fs })` from
   `bash-gres/just-bash` wraps just-bash's `cat head tail wc sort diff cut nl
   md5sum sha256sum` with it, so `cat *.ts` and `xargs cat` cost one read
   query: add `...createReadCommands({ fs })` to `customCommands`.
+- Fix: `writeFile` / `appendFile` now honor a byte encoding (`"binary"`,
+  `"latin1"`, `"base64"`, `"hex"`) given with a string. just-bash's
+  redirects write a command's byte output as a `"binary"` string, which was
+  stored re-encoded as UTF-8: `cat x.bin > y` corrupted bytes over 0x7F.
+  Files written so are now byte-exact; files written earlier stay as they
+  are.
+- Fix: `createGrepCommand`'s fallback to the built-in grep kept its output
+  bytes only when they were valid UTF-8; binary output now passes through
+  unchanged.
 - `stat` of a symlink now looks each hop up the way `stat` looks up its
   path, so the hops of concurrent `stat` calls share a query. Same results.
 

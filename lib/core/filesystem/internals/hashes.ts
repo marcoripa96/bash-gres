@@ -1,7 +1,30 @@
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 
 export function sha256(bytes: Uint8Array): Uint8Array {
   return new Uint8Array(createHash("sha256").update(bytes).digest());
+}
+
+/** Encodings a string written with them names bytes, not text. */
+const BYTE_ENCODINGS = new Set(["binary", "latin1", "base64", "hex"]);
+
+/**
+ * What `writeFile` / `appendFile` were given, as the content to store: a
+ * string with a byte encoding (`"binary"`: just-bash's redirects write a
+ * command's byte output so, one char per byte) becomes those bytes; any
+ * other string is text, stored as UTF-8.
+ */
+export function writtenContent(
+  content: string | Uint8Array,
+  options?: { encoding?: string | null } | string | null
+): string | Uint8Array {
+  if (typeof content !== "string") {
+    return content;
+  }
+  const encoding = typeof options === "string" ? options : options?.encoding;
+  return encoding && BYTE_ENCODINGS.has(encoding)
+    ? new Uint8Array(Buffer.from(content, encoding as BufferEncoding))
+    : content;
 }
 
 /** File content encoded and hashed once, ready to store as an `fs_blobs` row. */

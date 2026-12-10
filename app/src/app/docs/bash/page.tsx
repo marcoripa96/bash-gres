@@ -112,9 +112,9 @@ await bash.exec("grep -rn -C1 'TODO' src docs")`}
           </code>
           : each first fetches all its files in one statement (
           <code className="text-foreground/80 font-mono">fs.prefetchFiles</code>
-          , up to 1000 paths and 8 MiB), then runs the built-in, whose reads
-          that answers. Output, options and errors are the built-in&apos;s. It
-          needs{" "}
+          , up to 1000 paths and 1 MiB, freed when the command ends), then runs
+          the built-in, whose reads that answers. Output, options and errors are
+          the built-in&apos;s. It needs{" "}
           <code className="text-foreground/80 font-mono">statCacheMs</code> on
           the handle.
         </p>

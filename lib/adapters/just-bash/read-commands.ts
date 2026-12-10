@@ -57,12 +57,15 @@ function pathArgs(args: string[]): string[] {
   return out;
 }
 
-/** Prefetch `args`' paths: one call per `PgFileSystem` that serves some. */
+/**
+ * Prefetch `args`' paths: one call per `PgFileSystem` that serves some.
+ * Returns what frees them.
+ */
 async function prefetch(
   sessionFs: IFileSystem,
   args: string[],
   ctx: CommandContext
-): Promise<void> {
+): Promise<() => void> {
   const byFs = new Map<PgFileSystem, string[]>();
   for (const arg of pathArgs(args)) {
     const route = routePath(sessionFs, ctx.fs.resolvePath(ctx.cwd, arg));
@@ -72,12 +75,17 @@ async function prefetch(
       byFs.set(route.pg, paths);
     }
   }
-  await Promise.all(
-    [...byFs].map(([pg, paths]) =>
+  const releases = await Promise.all(
+    [...byFs]
       // One path reads in one round trip either way.
-      paths.length > 1 ? pg.prefetchFiles(paths) : undefined
-    )
+      .filter(([, paths]) => paths.length > 1)
+      .map(([pg, paths]) => pg.prefetchFiles(paths))
   );
+  return () => {
+    for (const release of releases) {
+      release();
+    }
+  };
 }
 
 /**
@@ -91,8 +99,12 @@ export function createReadCommands(
   return (options.names ?? READ_COMMAND_NAMES).map((name) => ({
     name,
     async execute(args, ctx) {
-      await prefetch(options.fs ?? ctx.fs, args, ctx);
-      return runBuiltin(name, args, ctx);
+      const release = await prefetch(options.fs ?? ctx.fs, args, ctx);
+      try {
+        return await runBuiltin(name, args, ctx);
+      } finally {
+        release();
+      }
     },
   }));
 }

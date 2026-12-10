@@ -94,7 +94,7 @@ queries to 3, `ls -R` from 22 to 3, `find . -name '*.ts'` from 14 to 3,
 `cat a b c`, `wc -l *.ts` and `xargs cat` read their files one at a time.
 These commands (`cat head tail wc sort diff cut nl md5sum sha256sum`) hand
 their arguments to `fs.prefetchFiles(paths)` first, one statement for all
-of them (up to 1000 paths and 8 MiB), then run just-bash's built-in, whose
+of them (up to 1000 paths and 1 MiB; a file over 512 KiB is read on its own), freed when the command ends, then run just-bash's built-in, whose
 reads that answers under the `statCacheMs` rule. Output, options and errors
 are the built-in's. `cat src/*.ts` (8 files) went from 15 queries to 2,
 `find src -name '*.ts' | xargs cat` (24 files) from 41 to 4.

@@ -39,7 +39,7 @@ import {
 import { FsVersionBase } from "./version.js";
 
 /** Most rows the stat cache holds, listings' children and lookups together. */
-const STAT_CACHE_MAX_ROWS = 10_000;
+const STAT_CACHE_MAX_ROWS = 4000;
 
 /**
  * Entry rows (all versions the handle reads, tombstones included) a
@@ -53,11 +53,16 @@ const BIG_TREES_MAX = 1000;
 /** Paths one `prefetchReads` call fetches at most; the rest are skipped. */
 const PREFETCH_MAX_PATHS = 1000;
 
-/** Content bytes one `prefetchReads` statement carries at most. */
-const PREFETCH_MAX_BYTES = 8 * 1024 * 1024;
+/**
+ * Content one `prefetchReads` statement carries: files ship in path order
+ * while the ones before them sum under this, and a file over it never
+ * ships, so a batch holds under twice this (1 MiB). It lives only while
+ * its command runs: the bound is what many sessions add at once.
+ */
+const PREFETCH_MAX_BYTES = 512 * 1024;
 
 /** Content bytes the read cache holds; past it, it starts over. */
-const READ_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const READ_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 
 /** When a stat cache entry's statement was sent, and on which version. */
 interface CacheStamp {
@@ -84,6 +89,11 @@ interface CachedLookup extends CacheStamp {
 interface CachedRead extends CacheStamp {
   /** The file with its content, a directory, or null: nothing there. */
   row: FileReadRow | null;
+}
+
+/** Content bytes a read cache entry holds. */
+function readSize(entry: CachedRead): number {
+  return entry.row ? Number(entry.row.size_bytes) : 0;
 }
 
 /** Taken before a statement is sent: what its answer is valid from. */
@@ -132,6 +142,7 @@ export class FsVisibilityBase extends FsVersionBase {
     if (!this.statCacheActive) {
       return this.lookups.load(posixPath);
     }
+    this.expireAll();
     const cached = this.cachedLookup(posixPath);
     if (cached !== undefined) {
       return Promise.resolve(cached);
@@ -156,6 +167,32 @@ export class FsVisibilityBase extends FsVersionBase {
   private readonly listings = new Map<string, CachedListing>();
   private readonly points = new Map<string, CachedLookup>();
   private cachedRows = 0;
+  /**
+   * `at` of the newest entry in any of the caches: past it by more than
+   * `statCacheMs`, every entry is invalid and `expireAll` drops them all,
+   * so an idle handle does not keep expired rows until each is looked at.
+   */
+  private newestAt = Number.NEGATIVE_INFINITY;
+
+  /** Drop every cache when all of it has expired. */
+  private expireAll(): void {
+    if (monotonicNow() - this.newestAt <= this.statCacheMs) {
+      return;
+    }
+    if (this.cachedRows > 0 || this.reads.size > 0 || this.bigTrees.size > 0) {
+      this.listings.clear();
+      this.points.clear();
+      this.cachedRows = 0;
+      this.reads.clear();
+      this.readBytes = 0;
+      this.bigTrees.clear();
+    }
+  }
+
+  /** Note an entry stamped at `at`. */
+  private filled(at: number): void {
+    this.newestAt = Math.max(this.newestAt, at);
+  }
   /** Subtrees past `WALK_PREFETCH_ROWS`, by internal path, while valid. */
   private readonly bigTrees = new Map<string, CacheStamp>();
   /**
@@ -167,7 +204,9 @@ export class FsVisibilityBase extends FsVersionBase {
   /**
    * The read cache: rows `prefetchReads` fetched, by internal path, for
    * readFile / readFileBuffer to answer from under the stat cache's rule.
-   * Only what a prefetch asked for lands here: reads never fill it.
+   * Only what a prefetch asked for lands here: reads never fill it, and
+   * the prefetch's `release` (the read command calls it when the built-in
+   * ends) takes its rows out, so nothing stays after the command.
    */
   private readonly reads = new Map<string, CachedRead>();
   private readBytes = 0;
@@ -180,10 +219,10 @@ export class FsVisibilityBase extends FsVersionBase {
     if (!this.statCacheActive) {
       return undefined;
     }
+    this.expireAll();
     const hit = this.reads.get(internal);
     if (hit && !this.stampValid(hit, monotonicNow())) {
-      this.reads.delete(internal);
-      this.readBytes -= hit.row ? Number(hit.row.size_bytes) : 0;
+      this.dropRead(internal, hit);
       return undefined;
     }
     return hit?.row;
@@ -193,19 +232,27 @@ export class FsVisibilityBase extends FsVersionBase {
    * Fetch the files at `internals` in one statement into the read cache,
    * for reads that follow (a command given many files reads them one at a
    * time). Up to PREFETCH_MAX_PATHS paths and PREFETCH_MAX_BYTES of
-   * content in path order; files past that, over `maxReadSize`, symlinks
-   * and paths hidden from reads are left to the reads themselves. A no-op
-   * without the stat cache.
+   * content in path order (under 8 MiB a batch; a file over 4 MiB never
+   * ships); files past that, over `maxReadSize`, symlinks and paths hidden
+   * from reads are left to the reads themselves. A no-op without the stat
+   * cache. Returns `release`, which drops this batch's rows.
    */
-  protected async prefetchReads(internals: string[]): Promise<void> {
+  protected async prefetchReads(internals: string[]): Promise<() => void> {
+    const kept = new Map<string, CachedRead>();
+    const release = () => {
+      for (const [path, entry] of kept) {
+        this.dropRead(path, entry);
+      }
+      kept.clear();
+    };
     if (!this.statCacheActive) {
-      return;
+      return release;
     }
     const paths = [
       ...new Set(internals.filter((p) => !this.isHiddenFromReads(p))),
     ].slice(0, PREFETCH_MAX_PATHS);
     if (paths.length === 0) {
-      return;
+      return release;
     }
     const stamp = cacheStamp();
     const rows = await this.withReadOnlyWorkspace(async (tx) =>
@@ -215,14 +262,17 @@ export class FsVisibilityBase extends FsVersionBase {
         await this.versionIdParam(tx),
         paths,
         {
-          maxShipSize: this.maxReadSize,
+          maxShipSize: Math.min(
+            this.maxReadSize ?? PREFETCH_MAX_BYTES,
+            PREFETCH_MAX_BYTES
+          ),
           maxBytes: PREFETCH_MAX_BYTES,
         }
       )
     );
     const at = { ...stamp, versionId: this.cachedVersionId };
     if (!this.stampValid(at, monotonicNow())) {
-      return;
+      return release;
     }
     for (const path of paths) {
       const found = rows.get(path);
@@ -234,21 +284,31 @@ export class FsVisibilityBase extends FsVersionBase {
       ) {
         continue;
       }
-      const bytes = row ? Number(row.size_bytes) : 0;
       const old = this.reads.get(path);
       if (old) {
-        this.reads.delete(path);
-        this.readBytes -= old.row ? Number(old.row.size_bytes) : 0;
+        this.dropRead(path, old);
       }
+      const entry: CachedRead = { ...at, row };
       if (
-        this.readBytes + bytes > READ_CACHE_MAX_BYTES ||
+        this.readBytes + readSize(entry) > READ_CACHE_MAX_BYTES ||
         this.reads.size >= STAT_CACHE_MAX_ROWS
       ) {
         this.reads.clear();
         this.readBytes = 0;
       }
-      this.reads.set(path, { ...at, row });
-      this.readBytes += bytes;
+      this.reads.set(path, entry);
+      this.filled(entry.at);
+      this.readBytes += readSize(entry);
+      kept.set(path, entry);
+    }
+    return release;
+  }
+
+  /** Forget `entry`, if it is still the one cached for `path`. */
+  private dropRead(path: string, entry: CachedRead): void {
+    if (this.reads.get(path) === entry) {
+      this.reads.delete(path);
+      this.readBytes -= readSize(entry);
     }
   }
 
@@ -271,6 +331,7 @@ export class FsVisibilityBase extends FsVersionBase {
     if (!this.statCacheActive) {
       return undefined;
     }
+    this.expireAll();
     const listing = this.validListing(dirPosix);
     return listing ? [...listing.children.values()] : undefined;
   }
@@ -308,6 +369,7 @@ export class FsVisibilityBase extends FsVersionBase {
       this.bigTrees.clear();
     }
     this.bigTrees.set(root, mark);
+    this.filled(mark.at);
   }
 
   /**
@@ -407,6 +469,7 @@ export class FsVisibilityBase extends FsVersionBase {
     }
     if (this.makeRoom(1)) {
       this.points.set(posixPath, point);
+      this.filled(point.at);
       this.cachedRows += 1;
     }
   }
@@ -435,6 +498,7 @@ export class FsVisibilityBase extends FsVersionBase {
     }
     if (this.makeRoom(rows.length)) {
       this.listings.set(dirPosix, listing);
+      this.filled(listing.at);
       this.cachedRows += rows.length;
     }
   }

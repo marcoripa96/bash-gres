@@ -17,7 +17,11 @@ import {
   globLiteralPrefix,
   analyzeGlobPattern,
 } from "./filesystem/internals/glob.js";
-import { bytesKey, prepareBlob } from "./filesystem/internals/hashes.js";
+import {
+  bytesKey,
+  prepareBlob,
+  writtenContent,
+} from "./filesystem/internals/hashes.js";
 import {
   checkReadRow,
   fetchReadRows,
@@ -536,10 +540,13 @@ export class PgFileSystem extends FsFusedWritesBase {
    * files reads them one at a time; `createReadCommands` (bash-gres/
    * just-bash) calls this with their operands first. Never fails for a
    * path: one that does not exist, is a directory, a symlink, over
-   * `maxReadSize` or past the bounds (1000 paths, 8 MiB of content) is
+   * `maxReadSize` or past the bounds (1000 paths, 1 MiB, no file over 512 KiB) is
    * left to its read. A no-op without `statCacheMs` or in `transaction()`.
+   * Returns `release`: call it once the reads are done, to free the
+   * content now rather than when a later prefetch or the cache bound
+   * replaces it.
    */
-  async prefetchFiles(paths: readonly string[]): Promise<void> {
+  async prefetchFiles(paths: readonly string[]): Promise<() => void> {
     const internals: string[] = [];
     for (const path of paths) {
       if (isDevNull(path)) {
@@ -553,7 +560,7 @@ export class PgFileSystem extends FsFusedWritesBase {
         }
       }
     }
-    await this.prefetchReads(internals);
+    return this.prefetchReads(internals);
   }
 
   /** Coalesces concurrent `readFile` fetches; see `Coalescer`. */
@@ -1508,12 +1515,13 @@ export class PgFileSystem extends FsFusedWritesBase {
 
   async writeFile(
     path: string,
-    content: string | Uint8Array,
-    _options?: { encoding?: string } | string
+    given: string | Uint8Array,
+    options?: { encoding?: string } | string
   ): Promise<void> {
     if (isDevNull(path)) {
       return;
     }
+    const content = writtenContent(given, options);
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "open", path);
 
@@ -1534,12 +1542,13 @@ export class PgFileSystem extends FsFusedWritesBase {
 
   async appendFile(
     path: string,
-    content: string | Uint8Array,
-    _options?: { encoding?: string } | string
+    given: string | Uint8Array,
+    options?: { encoding?: string } | string
   ): Promise<void> {
     if (isDevNull(path)) {
       return;
     }
+    const content = writtenContent(given, options);
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "open", path);
     if (await this.tryFusedAppend(internal, content)) {
