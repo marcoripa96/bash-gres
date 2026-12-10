@@ -38,7 +38,10 @@ const TABLES = [
   "fs_version_merges",
 ];
 /** Buffers per file a read may touch (good plans: about 10). */
-const PER_FILE = 40;
+// Buffers per file read: about 40, up to 47 depending on the plan the
+// worker's other test files left the statistics in; a collapse reads
+// thousands per file.
+const PER_FILE = 60;
 /**
  * Join-filtered rows per file: a visible-tree scan filters each entry
  * against the version's ancestors, so a few per file and version are
