@@ -392,10 +392,19 @@ const real = await fs.realpath("/link")`}
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2">File size in bytes</td>
               </tr>
-              <tr>
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">mtime</td>
                 <td className="py-2 pr-4 font-mono">Date</td>
                 <td className="py-2">Last modified time</td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4 font-mono">identity</td>
+                <td className="py-2 pr-4 font-mono">string?</td>
+                <td className="py-2">
+                  Equal for two paths only when they name the same file
+                  (workspace, version and path; a hard link is its own file).
+                  just-bash&apos;s cp and mv compare it before overwriting
+                </td>
               </tr>
             </tbody>
           </table>

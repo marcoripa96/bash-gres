@@ -456,8 +456,21 @@ export async function runBuiltinGrep(
     cwd: ctx.cwd,
     env: Object.fromEntries(ctx.env),
   });
-  const r = await nested.exec("grep", { args, stdin: ctx.stdin, cwd: ctx.cwd });
-  return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode };
+  // just-bash 3 carries stdin as a ByteString, a latin1 byte view: String()
+  // reveals it unchanged (and is the string itself on 2.x, which ignores
+  // stdinKind), and "bytes" keeps exec from encoding it again.
+  const r = await nested.exec("grep", {
+    args,
+    stdin: String(ctx.stdin),
+    stdinKind: "bytes",
+    cwd: ctx.cwd,
+  });
+  return {
+    stdout: r.stdout,
+    stderr: r.stderr,
+    exitCode: r.exitCode,
+    ...(r.stdoutKind === undefined ? {} : { stdoutKind: r.stdoutKind }),
+  };
 }
 
 function joinDisplay(display: string, rel: string): string {

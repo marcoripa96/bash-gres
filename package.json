@@ -68,7 +68,7 @@
     "@types/pg": "^8.23.1",
     "drizzle-kit": "^1.0.0-rc.6",
     "drizzle-orm": "^1.0.0-rc.6",
-    "just-bash": "^2.14.0",
+    "just-bash": "^3.6.4",
     "oxfmt": "0.76.0",
     "oxlint": "1.91.0",
     "pg": "^8.23.1",

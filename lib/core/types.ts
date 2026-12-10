@@ -246,6 +246,15 @@ export interface FsStat {
   mode: number;
   size: number;
   mtime: Date;
+  /**
+   * Which file this is: equal for two paths only when they name the same
+   * file (just-bash's `cp` and `mv` compare it before overwriting). An
+   * entry is its workspace, the handle's version and its path: a hard
+   * link shares the blob, not the file, as a later write to one path
+   * leaves the other unchanged. Absent when the handle has not resolved
+   * its version.
+   */
+  identity?: string;
 }
 
 export interface DirentEntry {

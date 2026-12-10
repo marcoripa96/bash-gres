@@ -163,6 +163,7 @@ const DEV_NULL_STAT: Readonly<FsStat> = {
   mode: 0o2_0666,
   size: 0,
   mtime: new Date(0),
+  identity: "bash-gres:/dev/null",
 };
 
 export class PgFileSystem extends FsFusedWritesBase {
@@ -1479,6 +1480,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     return {
       ...statFromEntry(node),
       isSymbolicLink: false,
+      ...this.entryIdentity(node),
     };
   }
 
@@ -1491,10 +1493,31 @@ export class PgFileSystem extends FsFusedWritesBase {
     if (!node) {
       throw new FsError("ENOENT", "no such file or directory, lstat", path);
     }
-    return statFromEntry(node);
+    return { ...statFromEntry(node), ...this.entryIdentity(node) };
+  }
+
+  /**
+   * `FsStat.identity` of an entry: the handle's version, not the row's
+   * (an entry inherited from an ancestor is a different file in each
+   * version that sees it).
+   */
+  private entryIdentity(node: EntryRow): { identity?: string } {
+    if (this.cachedVersionId === null) {
+      return {};
+    }
+    return {
+      identity: `bash-gres:${JSON.stringify([
+        this.workspaceId,
+        this.cachedVersionId,
+        node.path,
+      ])}`,
+    };
   }
 
   async realpath(path: string): Promise<string> {
+    if (isDevNull(path)) {
+      return "/dev/null";
+    }
     const internal = this.guardRead(path);
     return this.withReadOnlyWorkspace(async (tx) => {
       const resolved = await this.internalRealpath(tx, internal);

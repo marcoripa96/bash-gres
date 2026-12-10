@@ -83,6 +83,41 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
     expect(b.exitCode).not.toBe(0);
   });
 
+  it("cp and mv over an existing file, and refuse a file onto itself", async () => {
+    // just-bash 3 overwrites only when stat's identity proves the two
+    // paths are different files.
+    await pgFs.writeFile("/a.txt", "alpha");
+    await pgFs.writeFile("/b.txt", "beta");
+    await pgFs.link("/a.txt", "/hard.txt");
+    expect(
+      await bash.exec("cp /a.txt /b.txt; cp /a.txt /hard.txt")
+    ).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(await pgFs.readFile("/b.txt")).toBe("alpha");
+    await pgFs.writeFile("/c.txt", "gamma");
+    expect(await bash.exec("mv /c.txt /b.txt")).toMatchObject({
+      exitCode: 0,
+      stderr: "",
+    });
+    expect(await pgFs.readFile("/b.txt")).toBe("gamma");
+    const same = await bash.exec("cp /a.txt /a.txt");
+    expect(same.exitCode).toBe(1);
+    expect(same.stderr).toContain("are the same file");
+  });
+
+  it("stat identity: one per file and version", async () => {
+    await pgFs.writeFile("/f.txt", "x");
+    await pgFs.symlink("/f.txt", "/l.txt");
+    const id = (await pgFs.stat("/f.txt")).identity;
+    expect(id).toBeString();
+    expect((await pgFs.stat("/l.txt")).identity).toBe(id);
+    expect((await pgFs.lstat("/l.txt")).identity).not.toBe(id);
+    const other = new PgFileSystem({ db: client, workspaceId: wsId });
+    expect((await other.stat("/f.txt")).identity).toBe(id);
+    // The fork reads the same row, but a write there leaves this one.
+    const fork = await pgFs.fork("identity-fork");
+    expect((await fork.stat("/f.txt")).identity).not.toBe(id);
+  });
+
   it("rm", async () => {
     await bash.exec("echo x > /tmp/del.txt");
     await bash.exec("rm /tmp/del.txt");
