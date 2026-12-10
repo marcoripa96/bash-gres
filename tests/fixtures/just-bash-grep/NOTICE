@@ -1,0 +1,14 @@
+The *.json files here are just-bash's grep comparison fixtures, unchanged,
+from https://github.com/vercel-labs/just-bash at commit
+90521ae048d957909000eae53d30220b3c876c01 (release just-bash@3.6.4),
+packages/just-bash/src/comparison-tests/fixtures/:
+
+  grep.comparison.fixtures.json                     -> grep.json
+  grep-files-without-match.comparison.fixtures.json -> grep-files-without-match.json
+  grep-patterns-from-file.comparison.fixtures.json  -> grep-patterns-from-file.json
+  grep-stdin-operand.comparison.fixtures.json       -> grep-stdin-operand.json
+
+Each entry is a command, its files, and the stdout, stderr and exit status
+real bash and GNU grep printed for it. just-bash is licensed under the
+Apache License, Version 2.0; a copy is in LICENSE beside this file.
+tests/grep-just-bash-fixtures.test.ts replays them.

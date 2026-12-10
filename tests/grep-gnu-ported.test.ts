@@ -241,6 +241,10 @@ add("status", {}, "grep -E -s -e 'abc' MMMMMMMM.MMM");
 add("status", { in: "abcd\n" }, "grep -E -q -s 'abc' MMMMMMMM.MMM in");
 add("status", { in: "abcd\n" }, "grep -E -q 'abc' MMMMMMMM.MMM in");
 add("status", { in: "abcd\n" }, "grep -E -s 'abc' in MMMMMMMM.MMM");
+// Not in GNU's script: -q stops at the first match, so a missing file
+// after it is never opened and reports nothing.
+add("status", { in: "abcd\n" }, "grep -E -q 'abc' in MMMMMMMM.MMM");
+add("status", { in: "abcd\n" }, "grep -L -q 'abc' in MMMMMMMM.MMM");
 
 // -- options
 add("options", { in: "abababccccccd\n" }, "grep -E -e 'c{3}' in");

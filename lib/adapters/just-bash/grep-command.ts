@@ -578,14 +578,6 @@ async function runServed(
   const targets = await resolveTargets(parsed, routes);
   let stderr = "";
   let error = false;
-  for (const t of targets) {
-    if ("error" in t) {
-      error = true;
-      if (!parsed.noMessages) {
-        stderr += `${t.error}\n`;
-      }
-    }
-  }
   // --include / --exclude / --exclude-dir apply to file and directory
   // arguments too (matched on any "/"-suffix), but not to the implicit ".".
   const valid = targets.filter(
@@ -671,7 +663,19 @@ async function runServed(
   // waits for the next printed line.
   let pendingSeparator = false;
 
-  for (const t of valid) {
+  // Arguments in order, as GNU reads them: -q stops at the first selected
+  // line, so an error for a later argument is never reported.
+  for (const t of targets) {
+    if ("error" in t) {
+      error = true;
+      if (!parsed.noMessages) {
+        stderr += `${t.error}\n`;
+      }
+      continue;
+    }
+    if (!valid.includes(t)) {
+      continue;
+    }
     const result = results.get(t.pg)!;
     const name = (path: string): string => {
       const rel = t.isDir
