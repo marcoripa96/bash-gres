@@ -23,11 +23,11 @@ import type { FilesystemOpsContext } from "./context.js";
  * classifies every path as `merge()` documents (`same`, `apply`, `keep`,
  * `conflict`); settles conflicts by the resolver's answers it is given
  * (`Settlement`) or by the strategy; adds the implicit parent directories
- * an applied file or symlink needs; checks the node limit; records the
- * merge parent; then bumps the version row and writes the entries (and the
- * blobs of resolved contents) in path order, every INSERT reading
- * `version_locked`. A refused call (a status other than `ok`) writes
- * nothing.
+ * an applied file or symlink needs; checks the node limit; then bumps the
+ * version row (when there is an entry or a merge parent to write), records
+ * the merge parent and writes the entries (and the blobs of resolved
+ * contents) in path order, every INSERT reading `version_locked`. A
+ * refused call (a status other than `ok`) writes nothing.
  *
  * With `hold` (a resolver is set) and a conflict the resolver can settle
  * that has no settlement yet, the status is `hold` and nothing is written:
@@ -403,22 +403,28 @@ function applySql(plan: ApplyPlan, filter: string, countSql: string): string {
        go AS MATERIALIZED (
          SELECT (SELECT s FROM fin) = 'ok' AND NOT $15::boolean AS w
        ),
-       merge_parent AS (
-         INSERT INTO fs_version_merges (workspace_id, version_id, source_id)
-         SELECT $1, (SELECT id FROM ours_v), t.id
+       mp AS MATERIALIZED (
+         SELECT t.id
          FROM theirs_v t
          WHERE (SELECT w FROM go) AND t.frozen AND $11::boolean
            AND (SELECT id FROM ${merge ? "lca" : "ours_v WHERE false"})
                IS DISTINCT FROM (SELECT id FROM ours_v)
-         ON CONFLICT DO NOTHING
        ),
        version_bump AS (
          UPDATE fs_versions SET last_write_at = now()
          WHERE workspace_id = $1 AND id = (SELECT id FROM ours_v)
-           AND (SELECT w FROM go) AND EXISTS (SELECT 1 FROM allw)
+           AND (SELECT w FROM go)
+           AND (EXISTS (SELECT 1 FROM allw) OR EXISTS (SELECT 1 FROM mp))
          RETURNING 1
        ),
        ${VERSION_LOCKED_CTE},
+       merge_parent AS (
+         INSERT INTO fs_version_merges (workspace_id, version_id, source_id)
+         SELECT $1, (SELECT id FROM ours_v), mp.id
+         FROM mp CROSS JOIN version_locked
+         WHERE version_locked.bumped > 0
+         ON CONFLICT DO NOTHING
+       ),
        blobs AS (
          INSERT INTO fs_blobs (workspace_id, hash, content, binary_data, size_bytes)
          SELECT $1, decode(x.h, 'hex'), x.c, decode(x.b, 'hex'), x.s
