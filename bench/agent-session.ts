@@ -252,7 +252,7 @@ async function main() {
     console.log(lines.join("\n"));
     const out = process.env["BENCH_OUTPUT"];
     if (out) {
-      appendFileSync(out, lines.join("\n") + "\n");
+      appendFileSync(out, `${lines.join("\n")}\n`);
     }
   } finally {
     await conn.close();

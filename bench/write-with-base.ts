@@ -110,7 +110,7 @@ async function main() {
       "writeFileWithBase, base matches (by content)",
       counter,
       async (i) => {
-        const next = text(i) + "a";
+        const next = `${text(i)}a`;
         await fs.writeFileWithBase("/doc.md", next, {
           base: { content: current },
         });
@@ -122,7 +122,7 @@ async function main() {
       "writeFileWithBase, base matches (by hash)",
       counter,
       async (i) => {
-        const next = text(i) + "b";
+        const next = `${text(i)}b`;
         await fs.writeFileWithBase("/doc.md", next, {
           base: { hash: contentHash(current) },
         });
@@ -133,7 +133,7 @@ async function main() {
       "writeFileWithBase, mismatch + resolver",
       counter,
       async (i) => {
-        const next = text(i) + "c";
+        const next = `${text(i)}c`;
         await fs.writeFileWithBase("/doc.md", next, {
           base: { content: "stale" },
           resolve: () => ({ content: next }),
@@ -145,7 +145,7 @@ async function main() {
       "writeFileWithBase inside fs.transaction()",
       counter,
       async (i) => {
-        const next = text(i) + "d";
+        const next = `${text(i)}d`;
         await fs.transaction((tx) =>
           tx.writeFileWithBase("/doc.md", next, { base: { content: current } })
         );

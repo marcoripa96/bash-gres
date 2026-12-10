@@ -179,7 +179,7 @@ function pathUniverse(c: MountCase): string[] {
     for (const base of bases) {
       const segs = base.split("/").filter(Boolean);
       for (let d = 0; d <= segs.length; d++) {
-        out.add("/" + segs.slice(0, d).join("/"));
+        out.add(`/${segs.slice(0, d).join("/")}`);
       }
       const b = base === "/" ? "" : base;
       out.add(`${b}/child`);

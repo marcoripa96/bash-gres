@@ -270,7 +270,7 @@ function formatTable(
   const lines: string[] = [];
 
   lines.push("", "### Total elapsed");
-  lines.push("", "| Scenario | " + adapters.join(" | ") + " |");
+  lines.push("", `| Scenario | ${adapters.join(" | ")} |`);
   lines.push(`| --- | ${adapters.map(() => "---").join(" | ")} |`);
   for (const scenario of scenarios) {
     const row: string[] = [scenario];
@@ -295,7 +295,7 @@ function formatTable(
   });
   if (latencyScenarios.length > 0) {
     lines.push("", "### Per-call latency (median / p95)");
-    lines.push("", "| Scenario | " + adapters.join(" | ") + " |");
+    lines.push("", `| Scenario | ${adapters.join(" | ")} |`);
     lines.push(`| --- | ${adapters.map(() => "---").join(" | ")} |`);
     for (const scenario of latencyScenarios) {
       const row: string[] = [scenario];

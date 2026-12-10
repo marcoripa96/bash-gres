@@ -139,7 +139,7 @@ export function createSemgrepCommand(
     async execute(args: string[], ctx: CommandContext): Promise<ExecResult> {
       const parsed = parseArgs(args);
       if ("error" in parsed) {
-        return fail(2, parsed.error + "\n");
+        return fail(2, `${parsed.error}\n`);
       }
 
       const path = parsed.path

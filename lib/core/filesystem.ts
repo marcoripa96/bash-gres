@@ -1950,7 +1950,7 @@ export class PgFileSystem extends FsFusedWritesBase {
       return normalizePath(path);
     }
     if (base === "/") {
-      return normalizePath("/" + path);
+      return normalizePath(`/${path}`);
     }
     return normalizePath(`${base}/${path}`);
   }
