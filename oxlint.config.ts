@@ -25,6 +25,22 @@ export default defineConfig({
     // At driver and row boundaries where the value is known present.
     "typescript/no-non-null-assertion": "off",
   },
+  overrides: [
+    {
+      // Structural interfaces that driver objects (pg Pool, postgres.js
+      // Sql, Drizzle db) and users' SqlClient implementations must match.
+      // Method signatures are bivariant in their parameters; property
+      // signatures would check them contravariantly and could reject a
+      // driver or client that typechecks today.
+      files: [
+        "lib/adapters/drizzle/**",
+        "lib/adapters/node-postgres/**",
+        "lib/adapters/postgres/**",
+        "lib/core/types.ts",
+      ],
+      rules: { "typescript/method-signature-style": "off" },
+    },
+  ],
   ignorePatterns: [
     ...core.ignorePatterns,
     "dist/**",

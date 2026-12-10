@@ -23,7 +23,7 @@ interface BunSqlModule {
   SQL: new (
     url: string,
     options: { max: number }
-  ) => { close(): Promise<void> };
+  ) => { close: () => Promise<void> };
 }
 interface BunDrizzleModule {
   drizzle: (config: { client: unknown }) => DrizzleDb;

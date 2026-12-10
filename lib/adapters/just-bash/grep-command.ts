@@ -377,7 +377,7 @@ interface Route {
 }
 
 interface MountListing {
-  getMounts(): readonly { mountPoint: string; filesystem: IFileSystem }[];
+  getMounts: () => readonly { mountPoint: string; filesystem: IFileSystem }[];
 }
 
 function hasMounts(fs: IFileSystem): fs is IFileSystem & MountListing {

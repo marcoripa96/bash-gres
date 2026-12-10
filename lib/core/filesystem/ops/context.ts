@@ -17,17 +17,17 @@ export interface FastWriteTarget {
 }
 
 export interface FilesystemOpsHost<TFs> {
-  [filesystemOpsContext](): FilesystemOpsContext<TFs>;
+  [filesystemOpsContext]: () => FilesystemOpsContext<TFs>;
 }
 
 export interface FilesystemTransactionOps {
-  detach(): Promise<void>;
-  freeze(): Promise<void>;
-  renameVersion(
+  detach: () => Promise<void>;
+  freeze: () => Promise<void>;
+  renameVersion: (
     newLabel: string,
     opts?: { swap?: boolean }
-  ): Promise<RenameVersionResult>;
-  deleteVersion(version: string): Promise<void>;
+  ) => Promise<RenameVersionResult>;
+  deleteVersion: (version: string) => Promise<void>;
 }
 
 export interface FilesystemOpsContext<TFs> {
@@ -45,156 +45,156 @@ export interface FilesystemOpsContext<TFs> {
   readonly blobsNeedUpkeep: boolean;
   readonly maxSymlinkDepth: number;
 
-  guardRead(userPath: string): string;
+  guardRead: (userPath: string) => string;
   /** True when excludes or mounts make the internal path invisible to reads. */
-  isHiddenFromReads(internalPath: string): boolean;
+  isHiddenFromReads: (internalPath: string) => boolean;
   /** Internal path a symlink at `linkPath` points to; throws past the root. */
-  resolveLinkTargetPath(linkPath: string, target: string): string;
+  resolveLinkTargetPath: (linkPath: string, target: string) => string;
   /** writeFile's guards (mounts, rootDir, excludes); returns the internal path. */
-  guardWrite(userPath: string): string;
+  guardWrite: (userPath: string) => string;
   /** writeFile's size and depth limits. */
-  validateWrite(internalPath: string, content: string | Uint8Array): void;
+  validateWrite: (internalPath: string, content: string | Uint8Array) => void;
   /**
    * The client and version for a one-statement write, or `null` when this
    * handle must take the transactional path: read-only, version id not yet
    * known, a workspace byte quota, or chunking. On an fs.transaction()
    * facade the client is the facade's transaction.
    */
-  fastWriteTarget(): FastWriteTarget | null;
+  fastWriteTarget: () => FastWriteTarget | null;
   /**
    * `writeFiles`' write as one statement (see `tryFusedWriteFiles`): the
    * internal paths it created, or `null` for the transactional path.
    */
-  tryFusedWriteFiles(
+  tryFusedWriteFiles: (
     paths: string[],
     targets: Map<string, PreparedBlob>,
     ancestors: string[]
-  ): Promise<{ created: string[]; directories: string[] } | null>;
-  toInternalPath(userPath: string): string;
-  toUserPath(internalPath: string): string;
-  buildExcludeClause(
+  ) => Promise<{ created: string[]; directories: string[] } | null>;
+  toInternalPath: (userPath: string) => string;
+  toUserPath: (internalPath: string) => string;
+  buildExcludeClause: (
     pathExpr: string,
     nextParamIdx: number
-  ): { sql: string; params: SqlParam[] };
-  buildMountClause(
+  ) => { sql: string; params: SqlParam[] };
+  buildMountClause: (
     pathExpr: string,
     nextParamIdx: number
-  ): { sql: string; params: SqlParam[] };
+  ) => { sql: string; params: SqlParam[] };
 
-  withWorkspace<T>(fn: (tx: SqlClient) => Promise<T>): Promise<T>;
+  withWorkspace: <T>(fn: (tx: SqlClient) => Promise<T>) => Promise<T>;
   /**
    * A version op as statements sent with their settings, one round trip
    * each (see `FsFusedWritesBase.versionOpClient`); 25006 maps to EPERM.
    */
-  withVersionOp<T>(
+  withVersionOp: <T>(
     opts: VersionOpOptions,
     fn: (client: SqlClient) => Promise<T>
-  ): Promise<T>;
+  ) => Promise<T>;
   /** A workspace transaction without the shared blob guard (collector only). */
-  withWorkspaceUnguarded<T>(fn: (tx: SqlClient) => Promise<T>): Promise<T>;
+  withWorkspaceUnguarded: <T>(fn: (tx: SqlClient) => Promise<T>) => Promise<T>;
   /** `true` on an fs.transaction() facade. */
   readonly inTransaction: boolean;
-  withReadOnlyWorkspace<T>(fn: (tx: SqlClient) => Promise<T>): Promise<T>;
-  transaction<T>(
+  withReadOnlyWorkspace: <T>(fn: (tx: SqlClient) => Promise<T>) => Promise<T>;
+  transaction: <T>(
     fn: (tx: TFs & FilesystemTransactionOps) => Promise<T>
-  ): Promise<T>;
+  ) => Promise<T>;
 
-  getVersionRootId(tx: SqlClient): Promise<number>;
+  getVersionRootId: (tx: SqlClient) => Promise<number>;
   /**
    * The error for an op whose version row is gone (workspace dropped or
    * version root removed after the handle resolved it); resets the cache.
    */
-  forgetVersionError(): Error;
-  getCurrentVersionId(tx: SqlClient): Promise<number>;
+  forgetVersionError: () => Error;
+  getCurrentVersionId: (tx: SqlClient) => Promise<number>;
   /** See `FsVersionBase.versionIdParam`: null on a client that resolves the version itself. */
-  versionIdParam(tx: SqlClient): Promise<VersionIdParam>;
+  versionIdParam: (tx: SqlClient) => Promise<VersionIdParam>;
   /** See `FsVersionBase.versionRootIdParam`. */
-  versionRootIdParam(tx: SqlClient): Promise<VersionIdParam>;
-  requireVersionIdByLabel(tx: SqlClient, label: string): Promise<number>;
-  lockVersions(tx: SqlClient, versionIds: number[]): Promise<void>;
-  findLCA(tx: SqlClient, idA: number, idB: number): Promise<number | null>;
-  globalVisibleCount(tx: SqlClient, versionId: number): Promise<number>;
+  versionRootIdParam: (tx: SqlClient) => Promise<VersionIdParam>;
+  requireVersionIdByLabel: (tx: SqlClient, label: string) => Promise<number>;
+  lockVersions: (tx: SqlClient, versionIds: number[]) => Promise<void>;
+  findLCA: (tx: SqlClient, idA: number, idB: number) => Promise<number | null>;
+  globalVisibleCount: (tx: SqlClient, versionId: number) => Promise<number>;
   /**
    * `globalVisibleCount` as a scalar subquery on the version `versionSql`
    * names; appends its parameters to `params` (`$1` is the workspace).
    */
-  visibleCountSql(versionSql: string, params: SqlParam[]): string;
-  fetchVisibleEntryMap(
+  visibleCountSql: (versionSql: string, params: SqlParam[]) => string;
+  fetchVisibleEntryMap: (
     tx: SqlClient,
     versionId: number,
     scopeLtree: string
-  ): Promise<Map<string, InternalEntryShape>>;
-  writeEntryShape(
+  ) => Promise<Map<string, InternalEntryShape>>;
+  writeEntryShape: (
     tx: SqlClient,
     versionId: number,
     posixPath: string,
     shape: InternalEntryShape | null
-  ): Promise<void>;
-  writeEntryShapes(
+  ) => Promise<void>;
+  writeEntryShapes: (
     tx: SqlClient,
     versionId: number,
     writes: { internalPath: string; shape: InternalEntryShape | null }[]
-  ): Promise<void>;
-  storeBlob(
+  ) => Promise<void>;
+  storeBlob: (
     tx: SqlClient,
     internalPath: string,
     blob: PreparedBlob
-  ): Promise<void>;
+  ) => Promise<void>;
   /** `storeBlob` for many: one quota check, multi-row inserts. */
-  storeBlobs(
+  storeBlobs: (
     tx: SqlClient,
     items: { userPath: string; blob: PreparedBlob }[]
-  ): Promise<void>;
+  ) => Promise<void>;
   /** Visible entry per path (`null`: missing, tombstoned or hidden), one query. */
-  resolveEntries(
+  resolveEntries: (
     tx: SqlClient,
     internalPaths: string[]
-  ): Promise<Map<string, EntryRow | null>>;
+  ) => Promise<Map<string, EntryRow | null>>;
   /**
    * Node-count check for `added` new visible entries; throws past
    * `maxFiles`. Returns the undo for its cache bump, for a write that fails.
    */
-  reserveNodes(
+  reserveNodes: (
     tx: SqlClient,
     versionId: number,
     added: number
-  ): Promise<() => void>;
+  ) => Promise<() => void>;
   /**
    * Take the workspace byte quota lock (no-op without a quota). Call it
    * before locking the version row in an op that stores blobs afterwards.
    */
-  lockWorkspaceQuota(tx: SqlClient): Promise<void>;
+  lockWorkspaceQuota: (tx: SqlClient) => Promise<void>;
   /**
    * Overwrite or shadow the file at `internalPath` with `blob`, keeping
    * `mode`, in one statement (plus quota and chunk upkeep when enabled).
    */
-  overwriteFile(
+  overwriteFile: (
     tx: SqlClient,
     versionId: number,
     internalPath: string,
     blob: PreparedBlob,
     mode: number
-  ): Promise<void>;
+  ) => Promise<void>;
   /** writeFile's transactional path: parents, node count, quota, chunks. */
-  writeNewFile(
+  writeNewFile: (
     tx: SqlClient,
     versionId: number,
     internalPath: string,
     content: string | Uint8Array
-  ): Promise<void>;
+  ) => Promise<void>;
 
-  createVersionedFilesystem(
+  createVersionedFilesystem: (
     internalPath: string,
     version: string,
     versionRootId: number,
     versionId?: number
-  ): TFs;
+  ) => TFs;
   /** A handle on `newVersion`; `ids` caches its version and root ids. */
-  createForkedFilesystem(
+  createForkedFilesystem: (
     newVersion: string,
     ids?: { versionId: number; versionRootId: number }
-  ): TFs;
-  setVersionLabelAfterRename(label: string): void;
+  ) => TFs;
+  setVersionLabelAfterRename: (label: string) => void;
 }
 
 export function op<
