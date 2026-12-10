@@ -35,8 +35,8 @@ const GRID: number[][] = Array.from({ length: ROWS }, () =>
 );
 
 {
-  let col = 0,
-    row = 0;
+  let col = 0;
+  let row = 0;
   for (const ch of ASCII) {
     if (ch === "\n") {
       CELLS.push({ char: ch, col: -1, row: -1 });

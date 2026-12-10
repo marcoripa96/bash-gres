@@ -176,13 +176,13 @@ export function awaitsCommit(settings: TxSettings): boolean {
   );
 }
 
-type ResolveStatement = {
+interface ResolveStatement {
   workspace: string;
   root: string;
   by: "label" | "id";
   key: string;
   lock: boolean;
-};
+}
 
 type VersionStatement =
   | { kind: "lock"; workspace: string; versionId: string }
