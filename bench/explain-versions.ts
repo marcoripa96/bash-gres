@@ -262,9 +262,9 @@ async function main(): Promise<void> {
     const op = await prepare(tip);
     caught = null;
     armed = true;
-    await op().catch((e: unknown) => {
-      if (e !== CAUGHT) {
-        throw e;
+    await op().catch((error: unknown) => {
+      if (error !== CAUGHT) {
+        throw error;
       }
     });
     armed = false;
@@ -300,9 +300,9 @@ async function main(): Promise<void> {
         }
         throw new Error("rollback");
       })
-      .catch((e: Error) => {
-        if (e.message !== "rollback") {
-          throw e;
+      .catch((error: Error) => {
+        if (error.message !== "rollback") {
+          throw error;
         }
       });
     const exec =

@@ -234,9 +234,9 @@ async function main(): Promise<void> {
         }
         throw new Error("rollback");
       })
-      .catch((e: Error) => {
-        if (e.message !== "rollback") {
-          throw e;
+      .catch((error: Error) => {
+        if (error.message !== "rollback") {
+          throw error;
         }
       });
     const exec =

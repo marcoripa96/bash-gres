@@ -379,9 +379,9 @@ const OPS: Op[] = [
         () => {
           throw new Error("no error");
         },
-        (e: { code?: string }) => {
-          if (e.code !== "ENOENT") {
-            throw e;
+        (error: { code?: string }) => {
+          if (error.code !== "ENOENT") {
+            throw error;
           }
         }
       ),
@@ -393,9 +393,9 @@ const OPS: Op[] = [
         () => {
           throw new Error("no error");
         },
-        (e: { code?: string }) => {
-          if (e.code !== "EEXIST") {
-            throw e;
+        (error: { code?: string }) => {
+          if (error.code !== "EEXIST") {
+            throw error;
           }
         }
       ),
@@ -548,13 +548,13 @@ async function main(): Promise<void> {
             );
             times.push(performance.now() - t0);
           }
-        } catch (e) {
+        } catch (error) {
           row.set(
             name,
-            `ERR ${(e as { code?: string }).code ?? (e as Error).message.slice(0, 30)}`
+            `ERR ${(error as { code?: string }).code ?? (error as Error).message.slice(0, 30)}`
           );
           process.stderr.write(
-            `${name} / ${op.name}: ${(e as Error).message}\n`
+            `${name} / ${op.name}: ${(error as Error).message}\n`
           );
           continue;
         }

@@ -414,7 +414,7 @@ describe.each(TEST_ADAPTERS)(
           });
           const expected = await viaTransaction(cold, c.op).then(
             () => ({ resolved: true }),
-            (e: unknown) => shape(e)
+            (error: unknown) => shape(error)
           );
           expect(coldCounter.transactions).toBeGreaterThan(0);
           expect(expected).toHaveProperty("type");
@@ -424,7 +424,7 @@ describe.each(TEST_ADAPTERS)(
           warmCounter.transactions = 0;
           const actual = await c.op(warm).then(
             () => ({ resolved: true }),
-            (e: unknown) => shape(e)
+            (error: unknown) => shape(error)
           );
           expect(actual).toEqual(expected);
           expect(warmCounter).toEqual({

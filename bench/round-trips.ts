@@ -82,8 +82,8 @@ async function measure(
     let err = "";
     try {
       await op(fs);
-    } catch (e) {
-      err = ` ERR ${(e as { code?: string }).code ?? (e as Error).message.slice(0, 40)}`;
+    } catch (error) {
+      err = ` ERR ${(error as { code?: string }).code ?? (error as Error).message.slice(0, 40)}`;
     }
     out.push(`${c.n}${c.tx ? ` (${c.tx}tx)` : ""}${err}`);
     // undo nothing: second run on a fresh workspace would be cleaner, but ops below are idempotent-ish

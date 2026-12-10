@@ -196,9 +196,9 @@ async function explain(c: Captured): Promise<{ ms: number; plan: string }> {
       };
       throw new Error("rollback");
     })
-    .catch((e: Error) => {
-      if (e.message !== "rollback") {
-        throw e;
+    .catch((error: Error) => {
+      if (error.message !== "rollback") {
+        throw error;
       }
     });
   return out;
