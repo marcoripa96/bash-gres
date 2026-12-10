@@ -297,8 +297,8 @@ describe("production failure modes", () => {
       // pool only listens on idle clients, so without this the event surfaces
       // as an unhandled exception. Attach a noop listener per physical
       // connection.
-      pool.on("connect", (client) => {
-        client.on("error", () => {});
+      pool.on("connect", (conn) => {
+        conn.on("error", () => {});
       });
       pool.on("error", () => {});
       pgClient = createNodePgClient(pool);

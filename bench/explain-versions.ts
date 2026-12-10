@@ -252,7 +252,9 @@ async function main(): Promise<void> {
     "| op | exec ms | est. cost | fs_entries scans | max loops |\n|---|---|---|---|---|"
   );
   let n = 0;
-  for (const [name, prepare] of OPS.filter(([n]) => !ONLY || ONLY.test(n))) {
+  for (const [name, prepare] of OPS.filter(
+    ([opName]) => !ONLY || ONLY.test(opName)
+  )) {
     const tip = new PgFileSystem({
       db: catching,
       workspaceId: ws,

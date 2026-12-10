@@ -308,17 +308,17 @@ async function benchPromoteDropPrevious(schema: "old" | "new") {
   await resetWs(ws, schema);
 
   const N = 1000;
-  const main = new PgFileSystem({
+  const mainFs = new PgFileSystem({
     db: client,
     workspaceId: ws,
     version: "main",
     maxFiles: N + 200,
   });
-  await main.init();
+  await mainFs.init();
   for (let i = 0; i < N; i++) {
-    await main.writeFile(`/file-${i}.txt`, `content-${i}`);
+    await mainFs.writeFile(`/file-${i}.txt`, `content-${i}`);
   }
-  const exp = await main.fork("exp");
+  const exp = await mainFs.fork("exp");
   for (let i = 0; i < 100; i++) {
     await exp.writeFile(`/file-${i}.txt`, `edited-${i}`);
   }

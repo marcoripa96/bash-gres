@@ -237,15 +237,15 @@ function isPostgresJs(raw: unknown): raw is PostgresJsLike {
  * failed COMMIT is reported; its reply comes in the same round trip.
  */
 async function bunQueryWithSettings(
-  sql: BunSqlLike,
+  bunSql: BunSqlLike,
   settings: TxSettings,
   text: string,
   values: unknown[]
 ): Promise<{ value: unknown; settingsRow: Record<string, unknown> | null }> {
-  const r = await sql.reserve();
+  const r = await bunSql.reserve();
   const run = (q: BunQuery): Promise<unknown> => Promise.resolve(q.execute());
   const head =
-    sql.options?.prepare === false
+    bunSql.options?.prepare === false
       ? [run(r.unsafe(`BEGIN; ${settingsLiteralSql(settings)}`))]
       : [
           run(r`BEGIN`),
@@ -255,7 +255,7 @@ async function bunQueryWithSettings(
         ];
   const query = run(r.unsafe(text, values));
   const commit = run(
-    sql.options?.prepare === false ? r.unsafe("COMMIT") : r`COMMIT`
+    bunSql.options?.prepare === false ? r.unsafe("COMMIT") : r`COMMIT`
   );
   void commit.then(
     () => r.release(),
@@ -276,7 +276,7 @@ async function bunQueryWithSettings(
   // Unprepared, BEGIN and the settings came back as one multi-statement
   // result: one row array per statement.
   const rows: unknown =
-    sql.options?.prepare === false && Array.isArray(lastHead)
+    bunSql.options?.prepare === false && Array.isArray(lastHead)
       ? lastHead.at(-1)
       : lastHead;
   return { value, settingsRow: firstRow(rows) };
@@ -327,15 +327,15 @@ export function createDrizzleClient(db: DrizzleDb): SqlClient {
           return { ...normalizeResult<T>(value), settingsRow };
         }
         if (driver === "postgres-js") {
-          const sql = raw as PostgresJsLike & {
+          const postgresJs = raw as PostgresJsLike & {
             options?: { prepare?: boolean };
           };
           const { result, settingsRow } = await postgresJsQueryWithSettings(
-            sql,
+            postgresJs,
             settings,
             text,
             values as SqlParam[],
-            sql.options?.prepare !== false && values.length <= 32
+            postgresJs.options?.prepare !== false && values.length <= 32
           );
           return {
             rows: [...result] as T[],

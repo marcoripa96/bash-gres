@@ -233,47 +233,46 @@ describe("plans for a workspace the statistics do not know", () => {
     [
       "readFiles",
       50,
-      (fs) => fs.readFiles(Array.from({ length: 50 }, (_, k) => pathOf(k * 3))),
+      (h) => h.readFiles(Array.from({ length: 50 }, (_, k) => pathOf(k * 3))),
     ],
-    ["getUsage", FILES, (fs) => fs.getUsage({ includeAcrossVersions: true })],
+    ["getUsage", FILES, (h) => h.getUsage({ includeAcrossVersions: true })],
     // Each link of the chain is one lookup in the same statement.
-    ["readFile", 1, (fs) => fs.readFile(pathOf(3))],
+    ["readFile", 1, (h) => h.readFile(pathOf(3))],
     [
       "readFileLines",
       1,
-      (fs) => fs.readFileLines(pathOf(5), { offset: 2, limit: 3 }),
+      (h) => h.readFileLines(pathOf(5), { offset: 2, limit: 3 }),
     ],
     [
       "readFileRange",
       1,
-      (fs) => fs.readFileRange(pathOf(7), { offset: 10, limit: 20 }),
+      (h) => h.readFileRange(pathOf(7), { offset: 10, limit: 20 }),
     ],
-    ["readFile through 3 links", 4, (fs) => fs.readFile("/links/l2")],
-    ["realpath through 3 links", 4, (fs) => fs.realpath("/links/l2")],
-    ["diff", FILES, (fs) => fs.diff("fork")],
-    ["grepCount", FILES, (fs) => fs.grepCount("TODO revisit", { path: "/" })],
-    ["grepFiles", FILES, (fs) => fs.grepFiles("TODO revisit", { path: "/" })],
+    ["readFile through 3 links", 4, (h) => h.readFile("/links/l2")],
+    ["realpath through 3 links", 4, (h) => h.realpath("/links/l2")],
+    ["diff", FILES, (h) => h.diff("fork")],
+    ["grepCount", FILES, (h) => h.grepCount("TODO revisit", { path: "/" })],
+    ["grepFiles", FILES, (h) => h.grepFiles("TODO revisit", { path: "/" })],
     [
       "grepFiles (small directory)",
       // The probe reads every matching blob of the workspace.
       FILES,
-      (fs) => fs.grepFiles("TODO revisit", { path: "/tiny" }),
+      (h) => h.grepFiles("TODO revisit", { path: "/tiny" }),
     ],
     [
       "grepFiles -L",
       FILES,
-      (fs) => fs.grepFiles("TODO revisit", { path: "/", withMatch: false }),
+      (h) => h.grepFiles("TODO revisit", { path: "/", withMatch: false }),
     ],
     [
       "grep lines",
       FILES,
-      (fs) =>
-        fs.grep("Line [0-9]+ of file 1[0-9]{3}", { path: "/", limit: 100 }),
+      (h) => h.grep("Line [0-9]+ of file 1[0-9]{3}", { path: "/", limit: 100 }),
     ],
     [
       "listHistory paths",
       FILES,
-      (fs) => fs.listHistory({ limit: 20, includeChanges: "paths" }),
+      (h) => h.listHistory({ limit: 20, includeChanges: "paths" }),
     ],
     [
       "listHistory paths (fork)",
@@ -293,13 +292,13 @@ describe("plans for a workspace the statistics do not know", () => {
     [
       "diff with content",
       FILES,
-      (fs) => fs.diff("fork", { includeContent: true }),
+      (h) => h.diff("fork", { includeContent: true }),
     ],
     // A dry-run merge is the merge statement with its writes gated off.
     [
       "merge dryRun",
       FILES,
-      (fs) => fs.merge("fork", { dryRun: true, includeContent: true }),
+      (h) => h.merge("fork", { dryRun: true, includeContent: true }),
     ],
     [
       "merge dryRun (big version)",

@@ -261,8 +261,8 @@ describe.each(TEST_ADAPTERS)("read round trips [%s]", (_name, factory) => {
       });
       expect(await exact.readFile("/c/l2")).toBe("hello\nTODO one\n");
       expect(await exact.realpath("/c/l2")).toBe("/d/a.txt");
-      const loop = await roundTrips(client, (fs) =>
-        fs.readFile("/c/loop-a").catch((error: { code: string }) => error.code)
+      const loop = await roundTrips(client, (h) =>
+        h.readFile("/c/loop-a").catch((error: { code: string }) => error.code)
       );
       expect(loop).toEqual({ cold: 2, warm: 2, result: "ELOOP" });
     });

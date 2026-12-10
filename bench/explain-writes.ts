@@ -257,7 +257,7 @@ async function main(): Promise<void> {
       counts.set(s, (counts.get(s) ?? 0) + 1);
     }
     console.log(
-      `| ${name} | ${exec} | ${[...counts].map(([s, n]) => `${s}${n > 1 ? ` x${n}` : ""}`).join(", ")} |`
+      `| ${name} | ${exec} | ${[...counts].map(([s, count]) => `${s}${count > 1 ? ` x${count}` : ""}`).join(", ")} |`
     );
     if (process.env["BENCH_PLANS"]) {
       console.log(plan.join("\n"));
