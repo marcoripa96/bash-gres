@@ -145,6 +145,21 @@ describe.each(TEST_ADAPTERS)(
       expect(await fs.exists("/d2")).toBe(false);
     });
 
+    it("a read on another connection right after a write sees it", async () => {
+      // The write resolves after its COMMIT (the pooled reads below run on
+      // whichever connection is free).
+      for (let i = 0; i < 40; i++) {
+        await fs.symlink("/f.txt", `/rl${i}`);
+        await fs.mkdir(`/rd${i}`);
+        const [link, dir] = await Promise.all([
+          fs.lstat(`/rl${i}`),
+          fs.exists(`/rd${i}`),
+        ]);
+        expect(link.isSymbolicLink).toBe(true);
+        expect(dir).toBe(true);
+      }
+    });
+
     it("writeFile recreates a parent another handle removed", async () => {
       const counter = { statements: 0, transactions: 0 };
       const h = new PgFileSystem({

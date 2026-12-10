@@ -2,6 +2,7 @@ import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js
 import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
+  VERSION_LOCK_SETTING,
   settingsLiteralSql,
   settingsStatements,
 } from "../../core/tx-settings.js";
@@ -194,8 +195,16 @@ interface PgResult {
  * Pipelining client (pg >= 8.23, `pipeline: true`): BEGIN, settings (and
  * the version-row lock, VERSION_LOCK_SETTING), query and COMMIT leave in
  * one write. Otherwise: `BEGIN; settings[; lock]` as one simple-protocol
- * message, the query, then COMMIT behind the result.
+ * message, the query, then COMMIT behind the result. A write (the
+ * version-row lock is among the settings) resolves after its COMMIT, so a
+ * read on another connection sees it and a failed COMMIT is reported; with
+ * the pipeline its reply comes in the same round trip.
  */
+/** Settings of a one-statement write: they lock the version row. */
+function isWrite(settings: TxSettings): boolean {
+  return settings.some(([name]) => name === VERSION_LOCK_SETTING);
+}
+
 export async function nodePgQueryWithSettings(
   pool: NodePgPool,
   settings: TxSettings,
@@ -211,22 +220,31 @@ export async function nodePgQueryWithSettings(
       ...settingsStatements(settings).map((s) => c.query(s.text, s.params)),
     ];
     const query = c.query(text, params as unknown[]);
-    void c.query("COMMIT").then(release, drop);
+    const commit = c.query("COMMIT");
+    void commit.then(release, drop);
     const settled = await Promise.allSettled([...head, query]);
     for (const one of settled) {
       if (one.status === "rejected") throw one.reason;
     }
+    if (isWrite(settings)) {
+      await commit;
+    }
     return (settled.at(-1) as PromiseFulfilledResult<PgResult>).value;
   }
+  let result: PgResult;
   try {
     await c.query(`BEGIN; ${settingsLiteralSql(settings)}`);
-    const result = await c.query(text, params as unknown[]);
-    void c.query("COMMIT").then(release, drop);
-    return result;
+    result = await c.query(text, params as unknown[]);
   } catch (error: unknown) {
     void c.query("ROLLBACK").then(release, drop);
     throw error;
   }
+  const commit = c.query("COMMIT");
+  void commit.then(release, drop);
+  if (isWrite(settings)) {
+    await commit;
+  }
+  return result;
 }
 
 // -- setup (node-postgres-native) ---------------------------------------------

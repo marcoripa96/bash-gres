@@ -6,6 +6,7 @@ import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
 import { pgArrayLiteral } from "../../core/pg-array.js";
 import { setup as coreSetup } from "../../core/setup.js";
 import {
+  VERSION_LOCK_SETTING,
   settingsLiteralSql,
   settingsStatements,
 } from "../../core/tx-settings.js";
@@ -230,7 +231,9 @@ function isPostgresJs(raw: unknown): raw is PostgresJsLike {
  * queries, which Bun pipelines with the statements between them (settings,
  * the version-row lock when VERSION_LOCK_SETTING asks for it, query): one
  * round trip. `unsafe("BEGIN")` is a simple-protocol message, which Bun
- * does not pipeline.
+ * does not pipeline. A write (the version-row lock is among the settings)
+ * resolves after its COMMIT, so a read on another connection sees it and a
+ * failed COMMIT is reported; its reply comes in the same round trip.
  */
 async function bunQueryWithSettings(
   sql: BunSqlLike,
@@ -260,6 +263,9 @@ async function bunQueryWithSettings(
   const settled = await Promise.allSettled([...head, query]);
   for (const one of settled) {
     if (one.status === "rejected") throw one.reason;
+  }
+  if (settings.some(([name]) => name === VERSION_LOCK_SETTING)) {
+    await commit;
   }
   return (settled.at(-1) as PromiseFulfilledResult<unknown>).value;
 }
