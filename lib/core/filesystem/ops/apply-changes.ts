@@ -453,17 +453,24 @@ function applySql(plan: ApplyPlan, filter: string, countSql: string): string {
               NULL::text AS t_content, NULL::bytea AS t_binary,
               NULL::text AS b_content, NULL::bytea AS b_binary
        UNION ALL
+       -- Conflicts only: the blob lookups are estimated on cs's rows, not
+       -- on every path (an estimate of every path times three lookups
+       -- crosses jit_above_cost on a large tree, and JIT costs ~150 ms).
        SELECT 'path', NULL, c.path::text, c.cls, c.resolvable,
-              cs.sig, cs.settle_k,
+              c.sig, c.settle_k,
               ${shapeOut("o")}, ${shapeOut("t")}, ${shapeOut("b")},
               ox.content, ox.binary_data, tx.content, tx.binary_data,
               bx.content, bx.binary_data
-       FROM c
-       FULL JOIN (SELECT path, sig, settle_k FROM cs) cs ON cs.path = c.path
+       FROM cs c
        ${blobJoin("o")}
        ${blobJoin("t")}
        ${blobJoin("b")}
-       WHERE c.path IS NOT NULL OR cs.path IS NULL
+       UNION ALL
+       -- After the conflicts: their typed shapes fix the column types.
+       SELECT 'path', NULL, c.path::text, c.cls, NULL, NULL, NULL,
+              ${nullShape("o")}, ${nullShape("t")}, ${nullShape("b")},
+              NULL, NULL, NULL, NULL, NULL, NULL
+       FROM c WHERE c.cls <> 'conflict'
        UNION ALL
        SELECT 'expand', NULL, path::text, NULL, NULL, NULL, NULL,
               ${nullShape("o")}, ${nullShape("t")}, ${nullShape("b")},
