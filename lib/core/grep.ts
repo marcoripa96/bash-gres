@@ -31,20 +31,34 @@ export const GREP_PROBE_LIMIT = 5000;
  */
 export const GREP_SCOPE_LOOKUP_LIMIT = 5000;
 
+/** Selected lines (`GrepLineRow`). */
+export interface GrepLinesMode {
+  kind: "lines";
+  /** `-B` / `-A`: context lines before and after each selected line. */
+  before: number;
+  after: number;
+  /** `-o`: each output line's matching parts, with their positions. */
+  onlyMatching: boolean;
+  /** `-b`: byte offsets of lines (and of matching parts). */
+  byteOffsets: boolean;
+}
+
+/** Selected lines per file (`GrepCountRow`). */
+export interface GrepCountMode {
+  kind: "count";
+}
+
+/** The files with a selected line, or without one (`withMatch: false`). */
+export interface GrepFilesMode {
+  kind: "files";
+  withMatch: boolean;
+}
+
 /** What a grep statement returns. */
-export type GrepMode =
-  | {
-      kind: "lines";
-      /** `-B` / `-A`: context lines before and after each selected line. */
-      before: number;
-      after: number;
-      /** `-o`: each output line's matching parts, with their positions. */
-      onlyMatching: boolean;
-      /** `-b`: byte offsets of lines (and of matching parts). */
-      byteOffsets: boolean;
-    }
-  | { kind: "count" }
-  | { kind: "files"; withMatch: boolean };
+export type GrepMode = GrepLinesMode | GrepCountMode | GrepFilesMode;
+
+/** A grep statement's rows, whatever its mode. */
+export type GrepRows = GrepLineRow[] | GrepCountRow[] | string[];
 
 export interface GrepQueryOpts {
   /** Internal paths: directories (searched recursively) or files. */
@@ -257,13 +271,41 @@ function visibleFilesSql(
  * where an empty line is selected (`emptySelected`, a constant), or as a
  * context line; counts subtract it instead.
  */
+export function grepQuery(
+  client: SqlClient,
+  workspaceId: string,
+  versionId: VersionIdParam,
+  pattern: CompiledGrepPattern,
+  opts: GrepQueryOpts & { mode: GrepLinesMode }
+): Promise<GrepLineRow[]>;
+export function grepQuery(
+  client: SqlClient,
+  workspaceId: string,
+  versionId: VersionIdParam,
+  pattern: CompiledGrepPattern,
+  opts: GrepQueryOpts & { mode: GrepCountMode }
+): Promise<GrepCountRow[]>;
+export function grepQuery(
+  client: SqlClient,
+  workspaceId: string,
+  versionId: VersionIdParam,
+  pattern: CompiledGrepPattern,
+  opts: GrepQueryOpts & { mode: GrepFilesMode }
+): Promise<string[]>;
+export function grepQuery(
+  client: SqlClient,
+  workspaceId: string,
+  versionId: VersionIdParam,
+  pattern: CompiledGrepPattern,
+  opts: GrepQueryOpts
+): Promise<GrepRows>;
 export async function grepQuery(
   client: SqlClient,
   workspaceId: string,
   versionId: VersionIdParam,
   pattern: CompiledGrepPattern,
   opts: GrepQueryOpts
-): Promise<GrepLineRow[] | GrepCountRow[] | string[]> {
+): Promise<GrepRows> {
   const params = new Params();
   // $1 workspace, $2 version (named through versionIdSql(2)).
   params.add(workspaceId);

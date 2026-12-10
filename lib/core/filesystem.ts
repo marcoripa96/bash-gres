@@ -48,7 +48,15 @@ import {
   GREP_PARALLEL_SETTINGS,
   GREP_PROBE_FUNCTION,
 } from "./grep.js";
-import type { GrepLineRow, GrepMode } from "./grep.js";
+import type {
+  GrepCountMode,
+  GrepCountRow,
+  GrepFilesMode,
+  GrepLineRow,
+  GrepLinesMode,
+  GrepMode,
+  GrepRows,
+} from "./grep.js";
 import {
   pathToLtree,
   ltreeToPath,
@@ -2173,7 +2181,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     pattern: string | readonly string[],
     opts?: GrepLinesOptions
   ): Promise<GrepMatch[]> {
-    const rows = (await this.runGrep(
+    const rows = await this.runGrep(
       pattern,
       opts,
       {
@@ -2184,10 +2192,10 @@ export class PgFileSystem extends FsFusedWritesBase {
         byteOffsets: opts?.byteOffsets ?? false,
       },
       clampGrepCount(opts?.limit, GREP_DEFAULT_LIMIT)
-    )) as GrepLineRow[];
+    );
     return rows.map((r) => {
       const match: GrepMatch = {
-        path: r.path,
+        path: this.toUserPath(r.path),
         line: r.line,
         text: r.text,
         context: r.context,
@@ -2211,12 +2219,8 @@ export class PgFileSystem extends FsFusedWritesBase {
     pattern: string | readonly string[],
     opts?: GrepOptions
   ): Promise<GrepCount[]> {
-    return (await this.runGrep(
-      pattern,
-      opts,
-      { kind: "count" },
-      0
-    )) as GrepCount[];
+    const rows = await this.runGrep(pattern, opts, { kind: "count" }, 0);
+    return rows.map((r) => ({ ...r, path: this.toUserPath(r.path) }));
   }
 
   /**
@@ -2227,20 +2231,40 @@ export class PgFileSystem extends FsFusedWritesBase {
     pattern: string | readonly string[],
     opts?: GrepFilesOptions
   ): Promise<string[]> {
-    return (await this.runGrep(
+    const paths = await this.runGrep(
       pattern,
       opts,
       { kind: "files", withMatch: opts?.withMatch ?? true },
       0
-    )) as string[];
+    );
+    return paths.map((p) => this.toUserPath(p));
   }
 
+  /** One grep statement in `mode`; paths in the rows are internal. */
+  private runGrep(
+    pattern: string | readonly string[],
+    opts: GrepOptions | undefined,
+    mode: GrepLinesMode,
+    limit: number
+  ): Promise<GrepLineRow[]>;
+  private runGrep(
+    pattern: string | readonly string[],
+    opts: GrepOptions | undefined,
+    mode: GrepCountMode,
+    limit: number
+  ): Promise<GrepCountRow[]>;
+  private runGrep(
+    pattern: string | readonly string[],
+    opts: GrepOptions | undefined,
+    mode: GrepFilesMode,
+    limit: number
+  ): Promise<string[]>;
   private async runGrep(
     pattern: string | readonly string[],
     opts: GrepOptions | undefined,
     mode: GrepMode,
     limit: number
-  ): Promise<GrepLineRow[] | GrepCount[] | string[]> {
+  ): Promise<GrepRows> {
     const compiled = compileGrepPattern(pattern, {
       syntax: opts?.syntax ?? "extended",
       wordMatch: opts?.wordMatch,
@@ -2265,9 +2289,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     const internal = userPaths.map((p) => this.toInternalPath(p));
     const cacheKey = rawClientKey(this.rawDb);
     const inTransaction = this.txClient !== null;
-    const run = async (
-      tx: SqlClient
-    ): Promise<GrepLineRow[] | GrepCount[] | string[]> => {
+    const run = async (tx: SqlClient): Promise<GrepRows> => {
       const versionId = await this.versionIdParam(tx);
       let probeFunction = cacheKey
         ? grepProbeFunctionCache.get(cacheKey)
@@ -2337,17 +2359,6 @@ export class PgFileSystem extends FsFusedWritesBase {
         throw error;
       }
     };
-    const toUser = (
-      rows: GrepLineRow[] | GrepCount[] | string[]
-    ): GrepLineRow[] | GrepCount[] | string[] => {
-      if (mode.kind === "files") {
-        return (rows as string[]).map((p) => this.toUserPath(p));
-      }
-      return (rows as (GrepLineRow | GrepCount)[]).map((r) => ({
-        ...r,
-        path: this.toUserPath(r.path),
-      })) as GrepLineRow[] | GrepCount[];
-    };
     const probeCheck: TxSettings =
       cacheKey && grepProbeFunctionCache.get(cacheKey) === undefined
         ? [[PROBE_FUNCTION_CHECK_SETTING, GREP_PROBE_SIGNATURE]]
@@ -2355,13 +2366,11 @@ export class PgFileSystem extends FsFusedWritesBase {
     // Lines: one serial statement in path order, which a LIMIT ends early.
     // Counts and file lists read every file in scope: in a transaction of
     // their own, so the planner may spread the matching over workers.
-    return toUser(
-      await this.withParallelRead(
-        run,
-        mode.kind === "lines"
-          ? probeCheck
-          : [...GREP_PARALLEL_SETTINGS, ...probeCheck]
-      )
+    return this.withParallelRead(
+      run,
+      mode.kind === "lines"
+        ? probeCheck
+        : [...GREP_PARALLEL_SETTINGS, ...probeCheck]
     );
   }
 
