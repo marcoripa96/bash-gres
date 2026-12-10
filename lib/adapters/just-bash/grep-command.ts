@@ -39,7 +39,8 @@ import type {
 import type { PgFileSystem } from "../../core/filesystem.js";
 import { GrepPatternError } from "../../core/grep-pattern.js";
 import type { GrepMatch, GrepOptions } from "../../core/types.js";
-import { isInside, routePath, runBuiltin } from "./route-path.js";
+import { runBuiltin } from "./builtin.js";
+import { isInside, routePath } from "./route-path.js";
 
 /** Lines printed at most; past it the output is cut, with a note on stderr. */
 export const GREP_COMMAND_MAX_LINES = 100_000;

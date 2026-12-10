@@ -88,6 +88,10 @@ await fs.writeFile("/docs/guide.md", "# Getting Started")
 // Write many files in one transaction (see Writing Many Files)
 await fs.writeFiles([{ path: "/a.md", content: "a" }, { path: "/b.md", content: "b" }])
 
+// A string with a byte encoding ("binary", "latin1", "base64", "hex")
+// stores those bytes, as in Node's fs; any other string is text (UTF-8)
+await fs.writeFile("/img.bin", "AAH//g==", "base64")
+
 // Append to a file (creates if missing)
 await fs.appendFile("/docs/guide.md", "\\nMore content...")
 

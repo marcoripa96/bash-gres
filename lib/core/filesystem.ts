@@ -17,11 +17,7 @@ import {
   globLiteralPrefix,
   analyzeGlobPattern,
 } from "./filesystem/internals/glob.js";
-import {
-  bytesKey,
-  prepareBlob,
-  writtenContent,
-} from "./filesystem/internals/hashes.js";
+import { bytesKey, prepareBlob } from "./filesystem/internals/hashes.js";
 import {
   checkReadRow,
   fetchReadRows,
@@ -41,6 +37,7 @@ import type { ChainHops } from "./filesystem/internals/symlink-chain.js";
 import { versionIdSql } from "./filesystem/internals/version-sql.js";
 import type { VersionIdParam } from "./filesystem/internals/version-sql.js";
 import { STAT_READ_TAG } from "./filesystem/internals/write-clock.js";
+import { writtenContent } from "./filesystem/internals/written-content.js";
 import { filesystemOpsContext } from "./filesystem/ops/context.js";
 import type { FilesystemOpsContext } from "./filesystem/ops/context.js";
 import {
@@ -1515,13 +1512,13 @@ export class PgFileSystem extends FsFusedWritesBase {
 
   async writeFile(
     path: string,
-    given: string | Uint8Array,
+    data: string | Uint8Array,
     options?: { encoding?: string } | string
   ): Promise<void> {
     if (isDevNull(path)) {
       return;
     }
-    const content = writtenContent(given, options);
+    const content = writtenContent(data, options);
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "open", path);
 
@@ -1542,13 +1539,13 @@ export class PgFileSystem extends FsFusedWritesBase {
 
   async appendFile(
     path: string,
-    given: string | Uint8Array,
+    data: string | Uint8Array,
     options?: { encoding?: string } | string
   ): Promise<void> {
     if (isDevNull(path)) {
       return;
     }
-    const content = writtenContent(given, options);
+    const content = writtenContent(data, options);
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "open", path);
     if (await this.tryFusedAppend(internal, content)) {
@@ -1794,40 +1791,31 @@ export class PgFileSystem extends FsFusedWritesBase {
     });
   }
 
-  async readdir(path: string): Promise<string[]> {
+  /** The visible children of `path`, for readdir*: from the stat cache when it has them. */
+  private readChildren(path: string): Promise<DirChildRow[]> {
     const internal = this.guardRead(path);
     const cached = this.cachedChildren(internal);
     if (cached) {
-      return cached.map((c) => ltreeFileName(c.path));
+      return Promise.resolve(cached);
     }
-    return this.withReadOnlyWorkspace(async (tx) => {
-      const children = await this.listDirectory(tx, internal, path);
-      return children.map((c) => ltreeFileName(c.path));
-    });
+    return this.withReadOnlyWorkspace((tx) =>
+      this.listDirectory(tx, internal, path)
+    );
+  }
+
+  async readdir(path: string): Promise<string[]> {
+    const children = await this.readChildren(path);
+    return children.map((c) => ltreeFileName(c.path));
   }
 
   async readdirWithFileTypes(path: string): Promise<DirentEntry[]> {
-    const internal = this.guardRead(path);
-    const cached = this.cachedChildren(internal);
-    if (cached) {
-      return cached.map((c) => mapDirChildToDirent(c));
-    }
-    return this.withReadOnlyWorkspace(async (tx) => {
-      const children = await this.listDirectory(tx, internal, path);
-      return children.map((c) => mapDirChildToDirent(c));
-    });
+    const children = await this.readChildren(path);
+    return children.map((c) => mapDirChildToDirent(c));
   }
 
   async readdirWithStats(path: string): Promise<DirentStatEntry[]> {
-    const internal = this.guardRead(path);
-    const cached = this.cachedChildren(internal);
-    if (cached) {
-      return cached.map((c) => mapDirChildToStatEntry(c));
-    }
-    return this.withReadOnlyWorkspace(async (tx) => {
-      const children = await this.listDirectory(tx, internal, path);
-      return children.map((c) => mapDirChildToStatEntry(c));
-    });
+    const children = await this.readChildren(path);
+    return children.map((c) => mapDirChildToStatEntry(c));
   }
 
   async walk(path: string): Promise<WalkEntry[]> {

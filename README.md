@@ -84,7 +84,10 @@ const fs = new PgFileSystem({
   when it holds up to 2000 entry rows, so the rest of the walk needs no
   query. Any write to the workspace through a `PgFileSystem` in the same
   process drops the cache at once; a write from another process or raw SQL
-  is seen after at most `statCacheMs`.
+  is seen after at most `statCacheMs`. Memory is bounded per handle: at
+  most 4000 cached entries, dropped as a whole on the handle's next call
+  once they have expired (an idle handle keeps them until then), and file
+  content from `createReadCommands` only while its command runs.
 
 On a 40-file tree of 6 directories, on a new handle, `du -sh .` went from 70
 queries to 3, `ls -R` from 22 to 3, `find . -name '*.ts'` from 14 to 3,

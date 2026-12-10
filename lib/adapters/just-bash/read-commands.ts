@@ -16,7 +16,8 @@
 import type { Command, CommandContext, IFileSystem } from "just-bash";
 
 import type { PgFileSystem } from "../../core/filesystem.js";
-import { routePath, runBuiltin } from "./route-path.js";
+import { runBuiltin } from "./builtin.js";
+import { routePath } from "./route-path.js";
 
 /** The built-ins `createReadCommands` wraps unless told otherwise. */
 export const READ_COMMAND_NAMES = [

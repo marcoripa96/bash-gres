@@ -189,9 +189,19 @@ export class FsVisibilityBase extends FsVersionBase {
     }
   }
 
-  /** Note an entry stamped at `at`. */
-  private filled(at: number): void {
+  /** Record that an entry stamped at `at` was cached (`expireAll`). */
+  private noteNewest(at: number): void {
     this.newestAt = Math.max(this.newestAt, at);
+  }
+
+  /**
+   * `stamp` with the handle's version now, if an answer sent at `stamp` may
+   * be kept: null when a write may have changed it since, or the version
+   * moved, or it is already past `statCacheMs`.
+   */
+  private keepable(stamp: CacheStamp): CacheStamp | null {
+    const kept = { ...stamp, versionId: this.cachedVersionId };
+    return this.stampValid(kept, monotonicNow()) ? kept : null;
   }
   /** Subtrees past `WALK_PREFETCH_ROWS`, by internal path, while valid. */
   private readonly bigTrees = new Map<string, CacheStamp>();
@@ -232,7 +242,7 @@ export class FsVisibilityBase extends FsVersionBase {
    * Fetch the files at `internals` in one statement into the read cache,
    * for reads that follow (a command given many files reads them one at a
    * time). Up to PREFETCH_MAX_PATHS paths and PREFETCH_MAX_BYTES of
-   * content in path order (under 8 MiB a batch; a file over 4 MiB never
+   * content in path order (under 1 MiB a batch; a file over 512 KiB never
    * ships); files past that, over `maxReadSize`, symlinks and paths hidden
    * from reads are left to the reads themselves. A no-op without the stat
    * cache. Returns `release`, which drops this batch's rows.
@@ -270,8 +280,8 @@ export class FsVisibilityBase extends FsVersionBase {
         }
       )
     );
-    const at = { ...stamp, versionId: this.cachedVersionId };
-    if (!this.stampValid(at, monotonicNow())) {
+    const at = this.keepable(stamp);
+    if (!at) {
       return release;
     }
     for (const path of paths) {
@@ -297,7 +307,7 @@ export class FsVisibilityBase extends FsVersionBase {
         this.readBytes = 0;
       }
       this.reads.set(path, entry);
-      this.filled(entry.at);
+      this.noteNewest(entry.at);
       this.readBytes += readSize(entry);
       kept.set(path, entry);
     }
@@ -361,15 +371,15 @@ export class FsVisibilityBase extends FsVersionBase {
   }
 
   private markBigTree(root: string, stamp: CacheStamp): void {
-    const mark = { ...stamp, versionId: this.cachedVersionId };
-    if (!this.stampValid(mark, monotonicNow())) {
+    const mark = this.keepable(stamp);
+    if (!mark) {
       return;
     }
     if (this.bigTrees.size >= BIG_TREES_MAX) {
       this.bigTrees.clear();
     }
     this.bigTrees.set(root, mark);
-    this.filled(mark.at);
+    this.noteNewest(mark.at);
   }
 
   /**
@@ -456,20 +466,17 @@ export class FsVisibilityBase extends FsVersionBase {
     row: DirChildRow | null,
     stamp: CacheStamp
   ): void {
-    const point: CachedLookup = {
-      ...stamp,
-      versionId: this.cachedVersionId,
-      row,
-    };
-    if (!this.stampValid(point, monotonicNow())) {
+    const kept = this.keepable(stamp);
+    if (!kept) {
       return;
     }
+    const point: CachedLookup = { ...kept, row };
     if (this.points.delete(posixPath)) {
       this.cachedRows -= 1;
     }
     if (this.makeRoom(1)) {
       this.points.set(posixPath, point);
-      this.filled(point.at);
+      this.noteNewest(point.at);
       this.cachedRows += 1;
     }
   }
@@ -483,14 +490,14 @@ export class FsVisibilityBase extends FsVersionBase {
     rows: DirChildRow[],
     stamp: CacheStamp
   ): void {
-    const listing: CachedListing = {
-      ...stamp,
-      versionId: this.cachedVersionId,
-      children: new Map(rows.map((r) => [ltreeFileName(r.path), r])),
-    };
-    if (!this.stampValid(listing, monotonicNow())) {
+    const kept = this.keepable(stamp);
+    if (!kept) {
       return;
     }
+    const listing: CachedListing = {
+      ...kept,
+      children: new Map(rows.map((r) => [ltreeFileName(r.path), r])),
+    };
     const old = this.listings.get(dirPosix);
     if (old) {
       this.listings.delete(dirPosix);
@@ -498,7 +505,7 @@ export class FsVisibilityBase extends FsVersionBase {
     }
     if (this.makeRoom(rows.length)) {
       this.listings.set(dirPosix, listing);
-      this.filled(listing.at);
+      this.noteNewest(listing.at);
       this.cachedRows += rows.length;
     }
   }
