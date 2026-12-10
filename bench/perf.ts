@@ -7,7 +7,7 @@
  *
  * Run:
  *   docker compose up -d
- *   BENCH_LABEL=cow-redesign npm run bench
+ *   BENCH_LABEL=cow-redesign bun run bench
  *
  * Output: markdown table to stdout. If BENCH_OUTPUT is set, appends the same
  * table (with a branch heading) to that file so cross-branch runs accumulate.

@@ -39,7 +39,10 @@ const fs = new PgFileSystem({ db: sql, workspaceId: "workspace-1" })`,
     code: `import pg from "pg"
 import { setup, PgFileSystem } from "bash-gres/node-postgres"
 
-const pool = new pg.Pool({ connectionString: "postgres://localhost:5432/myapp" })
+const pool = new pg.Pool({
+  connectionString: "postgres://localhost:5432/myapp",
+  pipeline: true, // pg 8.23+: one round trip per call
+})
 
 // Creates table, indexes, extensions, RLS (idempotent)
 await setup(pool)

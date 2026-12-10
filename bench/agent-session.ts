@@ -4,8 +4,8 @@
  * tracer (statements sent, fs ops issued, peak op concurrency, wall time).
  *
  *   docker compose up -d
- *   npm run bench:agent -- --seed            # once: load this repo's files
- *   npm run bench:agent -- --ro --rtt 0.5    # read-only, ~2.5 ms round-trips
+ *   bun run bench:agent --seed            # once: load this repo's files
+ *   bun run bench:agent --ro --rtt 0.5    # read-only, ~2.5 ms round-trips
  *
  * Flags:
  *   --seed        (re)load lib/, tests/, bench/, examples/ and top-level docs

@@ -3,7 +3,7 @@
  * writeFileWithBase with a matching base (the fast path), a mismatching base
  * settled by a resolver (the slow path), and inside fs.transaction().
  *
- *   npx tsc -p tsconfig.bench.json && node dist-bench/bench/write-with-base.js
+ *   bun bench/write-with-base.ts
  *
  * ITER (default 500) overwrites per case; the median and p95 are reported.
  */

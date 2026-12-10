@@ -7,7 +7,7 @@
  *
  * Usage:
  *   docker compose up -d
- *   npm run bench:adapters
+ *   bun run bench:adapters
  *
  * Optional env:
  *   TEST_DATABASE_URL  override connection string (default: localhost:5433)

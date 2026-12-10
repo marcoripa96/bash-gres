@@ -43,7 +43,7 @@ function createDrizzleTestClient(): TestClient {
 
 /**
  * Drizzle over Bun's SQL client (`drizzle-orm/bun-sql`), as deployed on
- * Bun: only when the suite runs under Bun (`npm run test:bun`). Prepared
+ * Bun: only when the suite runs under Bun (`bun run test`). Prepared
  * statements stay on, Bun's default. Loaded dynamically: Node cannot
  * resolve the `bun` module those imports need.
  */

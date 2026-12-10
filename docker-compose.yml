@@ -16,9 +16,11 @@ services:
       timeout: 5s
       retries: 10
 
-  # The test database (`npm test`): data in memory, durability off, so a
-  # commit costs no disk sync. Each vitest worker gets a copy of a template
-  # database here (tests/test-db.ts). Throwaway: a restart starts empty.
+  # The test database (`bun run test`): data in memory, durability off, so
+  # a commit costs no disk sync. Each `bun test` worker gets a copy of a
+  # template database here (tests/test-db.ts). Throwaway: a restart starts
+  # empty. Memory is capped: the data (tmpfs, charged to the container) and
+  # shared buffers stay under mem_limit, and minimal WAL keeps the data small.
   postgres-fast:
     build:
       context: .
@@ -40,8 +42,15 @@ services:
       - max_connections=1000
       - -c
       - shared_buffers=512MB
+      - -c
+      - wal_level=minimal
+      - -c
+      - max_wal_senders=0
+      - -c
+      - max_wal_size=256MB
     tmpfs:
-      - /var/lib/postgresql:size=4g
+      - /var/lib/postgresql:size=2g
+    mem_limit: 3g
     ports:
       - "127.0.0.1:5435:5432"
     healthcheck:

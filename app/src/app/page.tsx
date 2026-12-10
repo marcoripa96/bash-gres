@@ -85,7 +85,10 @@ const fs = new PgFileSystem({ db: sql, workspaceId: "workspace-1" })`,
     code: `import pg from "pg"
 import { setup, PgFileSystem } from "bash-gres/node-postgres"
 
-const pool = new pg.Pool({ connectionString: "postgres://localhost:5432/myapp" })
+const pool = new pg.Pool({
+  connectionString: "postgres://localhost:5432/myapp",
+  pipeline: true, // pg 8.23+: one round trip per call
+})
 
 await setup(pool) // idempotent, safe on every startup
 
@@ -114,8 +117,9 @@ const fs = new PgFileSystem({ db, workspaceId: "workspace-1" })`,
 
 const BASH_CODE = `import { Bash } from "just-bash"
 import { PgFileSystem } from "bash-gres"
+import { trustedIo } from "bash-gres/just-bash"
 
-const fs = new PgFileSystem({ db: client, workspaceId: "workspace-1" })
+const fs = new PgFileSystem({ db: client, workspaceId: "workspace-1", runIo: trustedIo })
 const bash = new Bash({ fs })
 
 // A full bash environment, backed by PostgreSQL

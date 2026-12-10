@@ -70,7 +70,7 @@ export async function startLatencyProxy(
   oneWayMs: string,
   listenPort: number
 ): Promise<{ url: URL; proc: ChildProcess }> {
-  const proc = fork(new URL("latency-proxy.js", import.meta.url), [
+  const proc = fork(new URL("latency-proxy.ts", import.meta.url), [
     String(listenPort),
     target.hostname,
     target.port || "5432",

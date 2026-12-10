@@ -31,10 +31,22 @@ export default function BashPage() {
         <CodeBlock
           code={`import { Bash } from "just-bash"
 import { PgFileSystem } from "bash-gres/postgres"
+import { trustedIo } from "bash-gres/just-bash"
 
-const fs = new PgFileSystem({ db: sql, workspaceId: "workspace-1" })
+const fs = new PgFileSystem({ db: sql, workspaceId: "workspace-1", runIo: trustedIo })
 const bash = new Bash({ fs })`}
         />
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          <code className="text-foreground/80 font-mono">runIo: trustedIo</code>{" "}
+          is needed whenever the filesystem runs inside a{" "}
+          <code className="text-foreground/80 font-mono">Bash</code>: while a
+          script runs, just-bash&apos;s defense in depth blocks timers and{" "}
+          <code className="text-foreground/80 font-mono">process.env</code>,
+          which database drivers use.{" "}
+          <code className="text-foreground/80 font-mono">trustedIo</code> runs
+          each database call as trusted host code. Outside just-bash, leave it
+          out.
+        </p>
       </section>
 
       <section className="space-y-4">
@@ -45,6 +57,40 @@ await bash.exec('echo "hello world" > /project/src/index.ts')
 
 const result = await bash.exec("cat /project/src/index.ts")
 // { exitCode: 0, stdout: "hello world\\n", stderr: "" }`}
+        />
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-xl font-semibold tracking-tight">grep</h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          <code className="text-foreground/80 font-mono">
+            createGrepCommand
+          </code>{" "}
+          replaces the session&apos;s{" "}
+          <code className="text-foreground/80 font-mono">grep</code> with one
+          that runs in PostgreSQL, one statement per call, with GNU grep&apos;s
+          output and exit status:{" "}
+          <code className="text-foreground/80 font-mono">-r</code>, files and
+          globs,{" "}
+          <code className="text-foreground/80 font-mono">
+            -c -l -L -o -v -n -b -h -H -m -q -s -w -x -i -A -B -C -e -E -F -G
+          </code>
+          , <code className="text-foreground/80 font-mono">--include</code>,{" "}
+          <code className="text-foreground/80 font-mono">--exclude</code>,{" "}
+          <code className="text-foreground/80 font-mono">--exclude-dir</code>.
+          Anything else (stdin,{" "}
+          <code className="text-foreground/80 font-mono">-P</code>,{" "}
+          <code className="text-foreground/80 font-mono">-f</code>, paths
+          outside a PgFileSystem) goes to just-bash&apos;s built-in grep. Pass
+          the session&apos;s filesystem: commands see it through a wrapper that
+          hides what it is.
+        </p>
+        <CodeBlock
+          code={`import { createGrepCommand } from "bash-gres/just-bash"
+
+const bash = new Bash({ fs, customCommands: [createGrepCommand({ fs })] })
+
+await bash.exec("grep -rn -C1 'TODO' src docs")`}
         />
       </section>
 

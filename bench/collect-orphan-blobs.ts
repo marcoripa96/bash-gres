@@ -4,7 +4,7 @@
  * hours old) in batches of BATCH. Reports each batch DELETE's duration and
  * the writer's latency before and during the collection.
  *
- *   ORPHANS=20000 BATCH=1000 npx vite-node bench/collect-orphan-blobs.ts
+ *   ORPHANS=20000 BATCH=1000 bun bench/collect-orphan-blobs.ts
  */
 import { hrtime } from "node:process";
 

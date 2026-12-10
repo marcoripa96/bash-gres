@@ -10,8 +10,8 @@
  *   docker compose up -d
  *   docker compose exec postgres createdb -U postgres bashgres_sweep
  *   export TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5434/bashgres_sweep
- *   npm run bench:read-api -- --seed           # once
- *   npm run bench:read-api -- --rtt 0.5
+ *   bun run bench:read-api --seed           # once
+ *   bun run bench:read-api --rtt 0.5
  *
  * Flags: --seed (load this repo's files with chunking + a deterministic
  * fake embedder, fork "crawl", embed), --rtt <ms>, --reps <n> (default 7),

@@ -75,7 +75,7 @@ const ADAPTERS: [string, Factory][] = [
       return { client: createNodePgClient(pool), teardown: () => pool.end() };
     },
   ],
-  // Drizzle over Bun SQL, when the suite runs under Bun (npm run test:bun).
+  // Drizzle over Bun SQL, when the suite runs under Bun (bun run test).
   ...((globalThis as { Bun?: unknown }).Bun === undefined
     ? []
     : [

@@ -5,7 +5,7 @@
  * Run:
  *   docker compose up -d
  *   BENCH_LABEL=before TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5434/bashgres_test \
- *     npx tsc -p tsconfig.bench.json && node dist-bench/bench/diff-count.js
+ *     bun bench/diff-count.ts
  *
  * Then make changes, rerun with BENCH_LABEL=after, and compare bench/diff-count-results.md.
  */

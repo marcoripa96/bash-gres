@@ -3,7 +3,7 @@
  * direction, to measure round-trip counts the way a remote database feels.
  * On loopback a round-trip costs ~0.08 ms, which hides them.
  *
- *   node dist-bench/bench/latency-proxy.js <listenPort> <targetHost> <targetPort> <oneWayMs>
+ *   bun bench/latency-proxy.ts <listenPort> <targetHost> <targetPort> <oneWayMs>
  *
  * Timer granularity rounds small delays up: 0.5 ms one-way measures ~2.5 ms
  * per round-trip on Linux. agent-session.ts forks this in its own process so

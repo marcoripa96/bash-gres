@@ -7,6 +7,8 @@ export default defineConfig({
     Bun: "readonly",
   },
   rules: {
+    // Object keys follow meaning (SQL params, option groups), not the
+    // alphabet; sorting would scatter related fields.
     "sort-keys": "off",
     // As datatalk: function declarations (the preset wants `const` arrows).
     // Declarations are hoisted: turning ~530 of them into `const` would
@@ -21,6 +23,8 @@ export default defineConfig({
     // SQL statements run one after another on purpose (one connection,
     // lock order, a transaction's statements).
     "no-await-in-loop": "off",
+    // Counters and `${n++}` parameter numbering read clearer as ++ than
+    // as += 1, and nothing relies on automatic semicolon insertion.
     "no-plusplus": "off",
     // At driver and row boundaries where the value is known present.
     "typescript/no-non-null-assertion": "off",
@@ -185,5 +189,7 @@ export default defineConfig({
     // Not part of the library (local working folders).
     "content/**",
     ".kanby/**",
+    // Local agent settings and worktrees (each worktree is a full checkout).
+    ".claude/**",
   ],
 });

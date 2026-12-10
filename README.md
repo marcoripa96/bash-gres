@@ -64,6 +64,7 @@ runs each database call as trusted host code
 import pg from "pg"
 import { Bash } from "just-bash"
 import { setup, PgFileSystem } from "bash-gres/node-postgres"
+import { trustedIo } from "bash-gres/just-bash"
 
 const pool = new pg.Pool({
   connectionString: "postgres://localhost:5432/myapp",

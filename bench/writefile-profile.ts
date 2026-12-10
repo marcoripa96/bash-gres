@@ -2,7 +2,7 @@
  * Profile a single writeFile to expose where time goes per call:
  * round-trip count, per-query timing, breakdown of what's running.
  *
- *   node dist-bench/bench/writefile-profile.js
+ *   bun bench/writefile-profile.ts
  */
 import { hrtime } from "node:process";
 
