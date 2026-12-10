@@ -9,12 +9,13 @@ import {
 } from "../internals/constants.js";
 import { diffContentMode } from "../internals/entry-shapes.js";
 import { op } from "./context.js";
-import { fetchDiff } from "./fetch-diff.js";
+import { fetchDiffByLabel } from "./diff.js";
 
 /**
  * Streaming diff with keyset pagination by encoded ltree path. Each batch is
- * fetched in its own short transaction; the stream is not snapshot-isolated
- * across the whole iteration. Use `diff()` for an in-memory snapshot.
+ * one statement of its own (the label looked up in it, as `diff()` does); the
+ * stream is not snapshot-isolated across the whole iteration. Use `diff()`
+ * for an in-memory snapshot.
  */
 export const diffStream = op(async function* diffStream(
   ctx,
@@ -27,30 +28,24 @@ export const diffStream = op(async function* diffStream(
   const scopeUser = opts?.path ? normalizePath(opts.path) : "/";
   ctx.guardRead(scopeUser);
   const internalScope = ctx.toInternalPath(scopeUser);
+  const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
   const requested = opts?.batchSize ?? DIFF_DEFAULT_BATCH_SIZE;
   const batchSize = Math.max(1, Math.min(requested, DIFF_MAX_BATCH_SIZE));
 
   const contentMode = diffContentMode(opts);
-  const batch = (from: string | null) =>
-    ctx.withReadOnlyWorkspace(async (tx) => {
-      // The label lookup first: on a new handle it resolves (and caches) this
-      // handle's version in the same statement.
-      const theirId = await ctx.requireVersionIdByLabel(tx, other);
-      const ourId = await ctx.getCurrentVersionId(tx);
-      const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
-      return fetchDiff(
-        ctx,
-        tx,
-        ourId,
-        theirId,
-        scopeLtree,
-        { cursor: from, limit: batchSize },
-        contentMode
-      );
-    });
   let cursor: string | null = null;
   while (true) {
-    const { entries, lastLtree } = await batch(cursor);
+    const {
+      entries,
+      lastLtree,
+    }: { entries: VersionDiffEntry[]; lastLtree: string | null } =
+      await fetchDiffByLabel(
+        ctx,
+        other,
+        scopeLtree,
+        { cursor, limit: batchSize },
+        contentMode
+      );
     for (const entry of entries) {
       yield entry;
     }

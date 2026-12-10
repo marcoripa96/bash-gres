@@ -238,14 +238,14 @@ export const fetchDiff = op(
       SELECT d.*, t.id IS NULL AS their_missing
       FROM their_v t
       LEFT JOIN LATERAL (${select}) d ON t.id IS NOT NULL
-      ORDER BY d.path`;
+      ORDER BY d.path::ltree`;
     } else if (byRootCheck) {
       sql = `${ctes}
       SELECT d.*, t.found AS found_ids
       FROM ids_v t
       LEFT JOIN LATERAL (${select}) d
         ON $2::bigint = ANY (t.found) AND $3::bigint = ANY (t.found)
-      ORDER BY d.path`;
+      ORDER BY d.path::ltree`;
     } else {
       sql = `${ctes}${select}`;
     }
