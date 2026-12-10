@@ -18,12 +18,12 @@ function slowCommitPool(pipeline: boolean): {
     pipeline,
     query: (text: string) => {
       if (text === "COMMIT") {
-        return new Promise<{ rows: []; rowCount: null }>((resolve) =>
+        return new Promise<{ rows: []; rowCount: null }>((resolve) => {
           setTimeout(() => {
             log.push("commit");
             resolve({ rows: [], rowCount: null });
-          }, 30)
-        );
+          }, 30);
+        });
       }
       return Promise.resolve({ rows: [{ ok: 1 }], rowCount: 1 });
     },
@@ -57,7 +57,9 @@ describe("node-postgres queryWithSettings and COMMIT", () => {
       const { pool, log } = slowCommitPool(pipeline);
       await nodePgQueryWithSettings(pool, READ, "SELECT 1", []);
       log.push("resolved");
-      await new Promise((r) => setTimeout(r, 50));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
       expect(log).toEqual(["resolved", "commit"]);
     });
   }

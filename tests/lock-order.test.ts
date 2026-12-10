@@ -75,9 +75,13 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
     });
     await prepare?.(writer);
     let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     let resolverCalled!: () => void;
-    const called = new Promise<void>((r) => (resolverCalled = r));
+    const called = new Promise<void>((resolve) => {
+      resolverCalled = resolve;
+    });
     const order: string[] = [];
     const merging = chat
       .merge("main", {
@@ -90,7 +94,9 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
       .then(() => order.push("merge"));
     await called;
     const writing = write(writer).then(() => order.push("write"));
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 150);
+    });
     expect(order).toEqual([]);
     release();
     await Promise.all([merging, writing]);
@@ -221,9 +227,13 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
     // A write caches the version id and node count: fused paths open.
     await other.writeFile("/warm", "");
     let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     let wrote!: () => void;
-    const written = new Promise<void>((r) => (wrote = r));
+    const written = new Promise<void>((resolve) => {
+      wrote = resolve;
+    });
     const order: string[] = [];
     const holder = fs
       .transaction(async (tx) => {
@@ -237,7 +247,9 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
     const appending = other
       .appendFile("/log", "other\n")
       .then(() => order.push("append"));
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 150);
+    });
     expect(order).toEqual([]);
     release();
     await Promise.all([holder, appending]);

@@ -28,12 +28,17 @@ import { TEST_ADAPTERS, createTestSql, resetWorkspace } from "./helpers.js";
 
 const WS = "write-with-base-test";
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 /** A promise and its resolver, to hold a transaction open. */
 function gate(): { wait: Promise<void>; open: () => void } {
   let open!: () => void;
-  const wait = new Promise<void>((r) => (open = r));
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
   return { wait, open };
 }
 

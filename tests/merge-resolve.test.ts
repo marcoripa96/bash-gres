@@ -210,9 +210,13 @@ describe.each(TEST_ADAPTERS)(
     it("holds concurrent writes to the destination until the merge commits", async () => {
       const { chat } = await diverged();
       let release!: () => void;
-      const gate = new Promise<void>((r) => (release = r));
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
       let resolverCalled!: () => void;
-      const called = new Promise<void>((r) => (resolverCalled = r));
+      const called = new Promise<void>((resolve) => {
+        resolverCalled = resolve;
+      });
       const order: string[] = [];
       const merging = chat
         .merge("main", {
@@ -232,7 +236,9 @@ describe.each(TEST_ADAPTERS)(
       const writing = writer
         .writeFile("/other.txt", "w")
         .then(() => order.push("write"));
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 150);
+      });
       expect(order).toEqual([]);
       release();
       await Promise.all([merging, writing]);

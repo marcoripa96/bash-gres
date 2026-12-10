@@ -48,6 +48,14 @@ export default defineConfig({
     // caller; at module level they would sit away from the code they serve,
     // and moving a SQL builder means re-indenting its statement text.
     "unicorn/consistent-function-scoping": "off",
+    // The constructor is the way to a deferred (the Coalescer's waiters,
+    // test gates) and to a timer as a promise without a Node import.
+    "promise/avoid-new": "off",
+    // Flags every rejection handler named `error`. The ones here are
+    // deliberate: trace and the Coalescer settle on the same promise
+    // without an extra tick, run-io rethrows with a hint, scripts end with
+    // `main().catch(...)`.
+    "promise/prefer-await-to-callbacks": "off",
     // The long functions are the grep option parser and runner, the POSIX
     // regex translator, Myers' bisection, the markdown chunker, the fused
     // write builders: one pass each, kept whole so the order of their cases
@@ -107,6 +115,17 @@ export default defineConfig({
       // `.catch(() => {})` ignores an expected failure.
       files: ["tests/**", "bench/**", "scripts/**"],
       rules: { "no-empty-function": "off" },
+    },
+    {
+      // `settleOne` passes both handlers to one `then`: a `catch` after it
+      // would also catch a throw from the resolve loop, and nothing awaits
+      // the result (waiters are settled from the handlers).
+      files: ["lib/core/filesystem/internals/coalescer.ts"],
+      rules: {
+        "promise/always-return": "off",
+        "promise/catch-or-return": "off",
+        "promise/prefer-catch": "off",
+      },
     },
   ],
   ignorePatterns: [

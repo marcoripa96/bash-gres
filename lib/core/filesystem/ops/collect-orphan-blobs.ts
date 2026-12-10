@@ -13,7 +13,10 @@ const DEFAULT_LOCK_TIMEOUT_MS = 5000;
 const BACKOFF_START_MS = 10;
 const BACKOFF_MAX_MS = 250;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 /**
  * Blob `b` (of workspace `$1`) is unreferenced and older than the minimum

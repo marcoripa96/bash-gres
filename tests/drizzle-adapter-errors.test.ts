@@ -9,10 +9,9 @@ import { SqlError } from "../lib/core/types.js";
 /** A drizzle db whose every query fails with `error`, wrapped as drizzle ≥0.44 does. */
 function failingDb(error: Error): DrizzleDb {
   const db: DrizzleDb = {
-    execute: () =>
-      Promise.reject(
-        new DrizzleQueryError("insert into fs_entries", [], error)
-      ),
+    execute: async () => {
+      throw new DrizzleQueryError("insert into fs_entries", [], error);
+    },
     transaction: (fn) => fn(db),
   };
   return db;

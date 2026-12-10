@@ -43,7 +43,9 @@ function counting(inner: SqlClient, counter: Counter): SqlClient {
 
 function gate(): { wait: Promise<void>; open: () => void } {
   let open!: () => void;
-  const wait = new Promise<void>((r) => (open = r));
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
   return { wait, open };
 }
 
@@ -61,7 +63,9 @@ async function waitForLockWaiters(client: SqlClient, n: number): Promise<void> {
     if (Date.now() > deadline) {
       throw new Error(`no ${n} lock waiters after 10 s`);
     }
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
   }
 }
 

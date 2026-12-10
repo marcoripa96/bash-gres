@@ -227,9 +227,17 @@ export function warmPostgresJs(raw: unknown): Promise<void> {
   const run = async (): Promise<void> => {
     try {
       await sql.begin((tx) =>
-        tx.savepoint(() => Promise.reject(WARM_UP_ROLLBACK)).catch(rolledBack)
+        tx
+          .savepoint(async () => {
+            throw WARM_UP_ROLLBACK;
+          })
+          .catch(rolledBack)
       );
-      await sql.begin(() => Promise.reject(WARM_UP_ROLLBACK)).catch(rolledBack);
+      await sql
+        .begin(async () => {
+          throw WARM_UP_ROLLBACK;
+        })
+        .catch(rolledBack);
     } catch {
       warmUp = null;
     }
