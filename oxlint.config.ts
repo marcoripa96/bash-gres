@@ -34,6 +34,11 @@ export default defineConfig({
     // awaiting. Dropping `async` turns a synchronous throw into an exception
     // at the call instead of a rejection.
     "require-await": "off",
+    // The long functions are the grep option parser and runner, the POSIX
+    // regex translator, Myers' bisection, the markdown chunker, the fused
+    // write builders: one pass each, kept whole so the order of their cases
+    // stays visible. Splitting them is a rewrite, not a lint fix.
+    complexity: "off",
     // IFileSystem methods (resolvePath, getAllPaths) and a hook subclasses
     // override (settingsVersionLookup) stay instance methods.
     "class-methods-use-this": [
