@@ -100,9 +100,10 @@ import { checkResolution } from "./resolution.js";
  * Round trips: one statement (`runApply`), sent with its settings, when
  * no conflict needs the resolver, whatever the size of the change. With a
  * resolver and such a conflict: that statement wrote nothing; a
- * transaction locks the destination row, runs it again, asks the resolver
- * and runs it with the answers (BEGIN, settings, lock, two statements,
- * COMMIT).
+ * transaction locks the destination row, asks the resolver about the
+ * conflicts it returned and runs it with the answers (BEGIN, settings,
+ * lock, the statement, COMMIT), again only for conflicts whose sides
+ * changed in between.
  *
  * Implicit parent directories: when an applied non-null file or symlink
  * lands under a path whose ancestors are not visible in the destination,
@@ -285,7 +286,11 @@ export const merge = op(
            FOR UPDATE`,
           [ctx.workspaceId, await ctx.getCurrentVersionId(tx)]
         );
-        return finish(await settle(tx, await runApply(ctx, tx, plan, [], [])));
+        // The resolver answers the held conflicts with the row locked; the
+        // statement then reads afresh and takes an answer only where the
+        // conflict's sides are still the ones the resolver saw (else it
+        // holds again, and settle asks about the new sides).
+        return finish(await settle(tx, first));
       });
     }
     return ctx.withVersionOp(dryRun ? {} : lock, async (client) =>

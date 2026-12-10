@@ -279,8 +279,9 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
           expect(await dst.readFile("/c/0.md")).toBe("resolved\n");
           counts.push({ ...counter });
         }
-        // Optimistic statement, then one transaction: lock, compute, write.
-        expect(counts[0]).toEqual({ statements: 5, transactions: 1 });
+        // The statement, then one transaction: settings, lock, the
+        // statement with the resolver's answers.
+        expect(counts[0]).toEqual({ statements: 4, transactions: 1 });
         expect(counts[1]).toEqual(counts[0]!);
       });
     }
@@ -518,6 +519,44 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
       expect(Number(r.rows[0]!.n)).toBe(1);
       // The recorded parent is the merge base next time: nothing to apply.
       expect((await dst.merge("src")).applied).toEqual([]);
+    });
+
+    it("asks again about a conflict whose sides changed before the lock", async () => {
+      const m = await main();
+      const src = await m.fork("src");
+      await src.writeFile("/x.md", "theirs\n");
+      const other = await m.fork("dst");
+      await other.writeFile("/x.md", "ours 1\n");
+      let changed = false;
+      // After the statement that held the conflict, before the transaction
+      // that settles it: another writer changes the destination's side.
+      const hooking: SqlClient = {
+        query: (text, params) => client.query(text, params),
+        transaction: (fn) => client.transaction(fn),
+        queryWithSettings: async (settings, text, params) => {
+          const r = await queryWithSettings(client, settings, text, params);
+          if (!changed && text.includes("ours_v")) {
+            changed = true;
+            await other.writeFile("/x.md", "ours 2\n");
+          }
+          return r;
+        },
+      };
+      const dst = new PgFileSystem({
+        db: hooking,
+        workspaceId: WS,
+        version: "dst",
+      });
+      const seen: (string | null | undefined)[] = [];
+      const res = await dst.merge("src", {
+        resolve: (c) => {
+          seen.push(c.ours?.content);
+          return { content: `merged ${c.ours?.content}` };
+        },
+      });
+      expect(seen).toEqual(["ours 1\n", "ours 2\n"]);
+      expect(res.resolved).toEqual(["/x.md"]);
+      expect(await other.readFile("/x.md")).toBe("merged ours 2\n");
     });
 
     it("refuses a merge into a dropped version and forgets its ids", async () => {
