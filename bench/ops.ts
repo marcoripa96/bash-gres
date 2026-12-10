@@ -180,6 +180,12 @@ interface Op {
   prepare?: (fs: PgFileSystem, i: number) => Promise<unknown>;
 }
 
+/** The adapter client and trace hook being measured, for ops that build a handle. */
+const current: {
+  client: SqlClient | null;
+  trace: ((e: TraceEvent) => void) | undefined;
+} = { client: null, trace: undefined };
+
 let versionSeq = 0;
 /** A version label no earlier call used. */
 const newLabel = (prefix: string): string =>
@@ -441,6 +447,88 @@ const OPS: Op[] = [
     run: (fs) => fs.listHistory({ limit: 20, includeChanges: true }),
   },
   { name: "diff vs fork", run: (fs) => fs.diff("bench-fork") },
+  { name: "diffCount vs fork", run: (fs) => fs.diffCount("bench-fork") },
+  {
+    name: "diffStream vs fork (batches of 25)",
+    run: async (fs) => {
+      for await (const _ of fs.diffStream("bench-fork", { batchSize: 25 })) {
+        // drain
+      }
+    },
+  },
+  { name: "getLastModified", run: (fs) => fs.getLastModified() },
+  {
+    name: "readFileLines",
+    run: (fs, i) => fs.readFileLines(pathOf(i), { offset: 2, limit: 5 }),
+  },
+  {
+    name: "writeFileWithBase (written)",
+    prepare: async (fs, i) => {
+      await fs.writeFile(`/copies/wb${i}.md`, "base\n");
+    },
+    run: (fs, i) =>
+      fs.writeFileWithBase(`/copies/wb${i}.md`, `next ${i}\n`, {
+        base: { content: "base\n" },
+      }),
+  },
+  {
+    name: "writeFileWithBase (null base, new)",
+    run: (fs, i) =>
+      fs.writeFileWithBase(`/copies/nb${i}-${Math.random()}.md`, "n\n", {
+        base: null,
+      }),
+  },
+  {
+    name: "versioned() + readFile",
+    prepare: async (fs) => {
+      if (!(await fs.exists("/vr"))) {
+        await fs.mkdir("/vr", { versioned: true });
+        await (await fs.versioned("/vr")).writeFile("/f.md", "f\n");
+      }
+    },
+    run: async (fs) => (await fs.versioned("/vr")).readFile("/f.md"),
+  },
+  {
+    name: "mkdir versioned",
+    run: (fs, i) => fs.mkdir(`/vroots/v${i}-${Math.random()}`.replace(".", ""), {
+      versioned: true,
+      recursive: true,
+    }),
+  },
+  {
+    name: "rm deleteVersionRoot",
+    prepare: async (fs, i) => {
+      const path = `/vrm/v${i}-${Math.random()}`.replace(".", "");
+      await fs.mkdir(path, { versioned: true, recursive: true });
+      await (await fs.versioned(path)).writeFile("/f.md", `f ${i}\n`);
+      return path;
+    },
+    run: (fs, _i, path: string) =>
+      fs.rm(path, { recursive: true, deleteVersionRoot: true }),
+  },
+  {
+    name: "collectOrphanBlobs (1 orphan)",
+    prepare: async (fs, i) => {
+      await fs.writeFile("/copies/orphan.md", `orphan ${i} ${Math.random()}`);
+      await fs.rm("/copies/orphan.md");
+    },
+    run: (fs) => fs.collectOrphanBlobs({ minAgeMs: 0 }),
+  },
+  {
+    name: "init (new label)",
+    run: (fs) =>
+      new PgFileSystem({
+        db: current.client!,
+        workspaceId: fs.workspaceId,
+        version: newLabel("init"),
+        trace: current.trace,
+      }).init(),
+  },
+  {
+    name: "dispose (fork)",
+    prepare: (fs, i) => forkWithChanges(fs, 1, i),
+    run: (_fs, _i, fork: PgFileSystem) => fork.dispose(),
+  },
   ...VERSION_OPS,
 ].filter(
   (op) =>
@@ -525,6 +613,8 @@ async function main(): Promise<void> {
           statements++;
         }
       };
+      current.client = adapter.client;
+      current.trace = trace;
       for (const op of OPS) {
         // A fresh handle per op: no warm cache carried from another op,
         // but the first call (version lookup) is not timed.
