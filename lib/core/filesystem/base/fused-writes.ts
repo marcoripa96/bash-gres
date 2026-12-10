@@ -1,19 +1,25 @@
-import { parentPath, pathToLtree } from "../../path-encoding.js";
+import { ltreeToPath, parentPath, pathToLtree } from "../../path-encoding.js";
 import type {
   CpOptions,
   MkdirOptions,
   SqlClient,
   SqlParam,
 } from "../../types.js";
-import { SqlError } from "../../types.js";
-import { VERSION_LOCKED_CTE } from "../internals/bump-version.js";
+import { FsError, FsQuotaError, SqlError } from "../../types.js";
+import {
+  VERSION_LOCKED_CTE,
+  versionExistsColumn,
+} from "../internals/bump-version.js";
 import { TOMBSTONE } from "../internals/constants.js";
-import { readOnlyError } from "./state.js";
-import { FsWriteOpsBase } from "./write-ops.js";
+import { bytesKey, sha256 } from "../internals/hashes.js";
+import type { PreparedBlob } from "../internals/hashes.js";
+import { frozenVersionError, readOnlyError } from "./state.js";
+import { FsWriteOpsBase, boundedBatches } from "./write-ops.js";
 
 /**
- * One-statement forms of the mutations `Bash` commands call all the time
- * (`mkdir [-p]`, `rm [-r] [-f]`, `mv`, `cp`, `>>`).
+ * One-statement forms of the mutations: `writeFile` (missing parents
+ * included), `writeFiles`, `mkdir [-p]`, `rm [-r] [-f]`, `mv`, `cp [-r]`,
+ * `appendFile`, `symlink`, `link`, `chmod`, `utimes`.
  *
  * Each `tryFused*` method runs the whole operation as one statement when it
  * succeeds: a validation CTE computes a `status` from the visible rows, the
@@ -23,16 +29,24 @@ import { FsWriteOpsBase } from "./write-ops.js";
  * every INSERT reads `version_locked` (VERSION_LOCKED_CTE), so the version
  * row is locked before any entry or blob row.
  *
- * Any other status writes nothing and the method returns `false`: the caller
- * then runs the transactional path, which raises the exact error it always
- * did. Errors cost one extra statement; the common, successful call costs
- * one. Also `false`, without a statement, when the handle cannot take this
- * path (version not resolved yet, read-only, quota or chunking that need the
- * transactional order, a path hidden by excludes or mounts).
+ * A refused call writes nothing. When its status names the error the
+ * transactional path raises (same code, message and path, checked in the
+ * same order), the method throws that error itself: errors cost one
+ * statement too. A status that does not settle the error (a limit that
+ * needs the exact node count, a symlink to follow, a refusal on a version
+ * row that is gone) returns `false` and the caller runs the transactional
+ * path, which decides. Also `false`, without a statement, when the handle
+ * cannot take this path (version not resolved yet, read-only, a path hidden
+ * by excludes or mounts, a batch past one statement's bounds).
+ *
+ * An error the transactional path raises only after a first write (a
+ * `mkdir -p` step ahead of the failing check) is EPERM there on a frozen
+ * version: the statement reports `frozen` and the method throws EPERM then.
  *
  * The statement goes through `lockedWriteClient()`: the shared blob guard
- * (cp and mv copy blob hashes they read) and then the version row lock are
- * taken by statements sent ahead of it in the same round trip, so both are
+ * (cp and mv copy blob hashes they read), the quota lock when the write
+ * stores blobs under `maxWorkspaceBytes`, and then the version row lock are
+ * taken by statements sent ahead of it in the same round trip, so all are
  * held before its snapshot. Every write to the version bumps that row, so
  * the snapshot already shows every write that committed, and none can
  * commit while the statement runs: it never decides from a stale row, and
@@ -44,15 +58,52 @@ import { FsWriteOpsBase } from "./write-ops.js";
 interface FusedRow {
   status: string;
   bumped: number | string;
+  version_exists: boolean;
+}
+
+const FILE_MODE = 0o644;
+const DIR_MODE = 0o755;
+const SYMLINK_MODE = 0o777;
+
+/** Proper ancestors of `path` and `path` itself, shallowest first, no `/`. */
+function componentsOf(path: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  for (const segment of path.split("/").filter(Boolean)) {
+    current = `${current}/${segment}`;
+    out.push(current);
+  }
+  return out;
+}
+
+/** The cp(1) node limit error (`internalCp`). */
+function cpTooManyError(maxCpNodes: number): Error {
+  return new Error(`cp: too many nodes (exceeds limit of ${maxCpNodes})`);
+}
+
+/** Text of a missing parent (`mkdir -p` step) result row's path, decoded. */
+function rowPath(ltree: string | null, fallback: string): string {
+  return ltree ? ltreeToPath(ltree) : fallback;
+}
+
+/** What `tryFusedWriteFiles` wrote: internal paths. */
+export interface FusedWriteFilesResult {
+  created: string[];
+  directories: string[];
 }
 
 export class FsFusedWritesBase extends FsWriteOpsBase {
-  private fusedTarget(): { client: SqlClient; versionId: number } | null {
+  private fusedTarget(
+    quota = false
+  ): { client: SqlClient; versionId: number } | null {
     if (!this.permissions.write || this.cachedVersionId === null) {
       return null;
     }
+    if (quota && this.txClient) {
+      return null;
+    }
     return {
-      client: this.lockedWriteClient(this.cachedVersionId),
+      client: this.lockedWriteClient(this.cachedVersionId, quota),
       versionId: this.cachedVersionId,
     };
   }
@@ -80,25 +131,63 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
   /**
    * Nearest-ancestor rows for the paths in `pathsSql` (an ltree[] expression),
    * tombstones included: `resolveEntries`' shape (MATERIALIZED path lookup
-   * as the build side of the closure join).
+   * as the build side of the closure join). CTE names get `prefix`; `gate`,
+   * when given, is a condition on earlier CTEs under which the lookup runs
+   * at all (a one-time filter: false skips the scan).
    */
-  private static lookupCtes(pathsSql: string): string {
-    return `e AS MATERIALIZED (
+  private static lookupCtes(
+    pathsSql: string,
+    prefix = "",
+    gate = "TRUE"
+  ): string {
+    return `${prefix}e AS MATERIALIZED (
          SELECT path, version_id, node_type, blob_hash, symlink_target,
                 mode, size_bytes
          FROM fs_entries
-         WHERE workspace_id = $1 AND path = ANY(${pathsSql})
+         WHERE workspace_id = $1 AND path = ANY(${pathsSql}) AND ${gate}
        ),
-       lookups AS MATERIALIZED (
+       ${prefix}lookups AS MATERIALIZED (
          SELECT DISTINCT ON (e.path) e.*
-         FROM e
+         FROM ${prefix}e e
          JOIN version_ancestors a
            ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
          WHERE a.descendant_id = $2
          ORDER BY e.path, a.depth ASC
        ),
-       live AS MATERIALIZED (
-         SELECT * FROM lookups WHERE node_type <> '${TOMBSTONE}'
+       ${prefix}live AS MATERIALIZED (
+         SELECT * FROM ${prefix}lookups WHERE node_type <> '${TOMBSTONE}'
+       )`;
+  }
+
+  /**
+   * `mkdir -p` over the components in `componentsSql` (ltree[], shallowest
+   * first), as `internalMkdir` walks them: `comp` (each component and its
+   * visible type, NULL when missing or a tombstone), `bad` (the first
+   * component that is not a directory) and `missing_before` (a missing
+   * component ahead of `bad`, which the transactional walk writes before it
+   * fails). Needs `${prefix}live` over the same components.
+   */
+  private static mkdirPCtes(
+    componentsSql: string,
+    prefix: string,
+    gate = "TRUE"
+  ): string {
+    return `comp AS MATERIALIZED (
+         SELECT w.path, w.ord, l.node_type
+         FROM unnest(${componentsSql}) WITH ORDINALITY AS w(path, ord)
+         LEFT JOIN ${prefix}live l ON l.path = w.path
+         WHERE ${gate}
+       ),
+       bad AS MATERIALIZED (
+         SELECT path, ord FROM comp
+         WHERE node_type IS NOT NULL AND node_type <> 'directory'
+         ORDER BY ord LIMIT 1
+       ),
+       missing_before AS MATERIALIZED (
+         SELECT EXISTS (
+           SELECT 1 FROM comp c, bad b
+           WHERE c.node_type IS NULL AND c.ord < b.ord
+         ) AS v
        )`;
   }
 
@@ -169,6 +258,20 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
        )`;
   }
 
+  private static readonly BUMP_OK = FsFusedWritesBase.bump(
+    "EXISTS (SELECT 1 FROM validation WHERE status = 'ok')"
+  );
+
+  /** Result columns every fused statement ends with. */
+  private static readonly TAIL = `version_locked.bumped,
+         ${versionExistsColumn("$1", "$2")}`;
+
+  /** Whether the (locked) version row is frozen, read only on a refusal. */
+  private static readonly FROZEN = `CASE WHEN validation.status = 'ok' THEN false
+           ELSE COALESCE((SELECT frozen_at IS NOT NULL FROM fs_versions
+                          WHERE workspace_id = $1 AND id = $2), false)
+         END AS frozen`;
+
   /**
    * A fused statement that had something to write: it wrote, unless its
    * bump hit no row because the version row is gone (`forgetVersionError`).
@@ -184,6 +287,457 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     return row.status === "ok" && this.wrote(row);
   }
 
+  /**
+   * A refused call: throw `error`, the one the transactional path raises for
+   * this status, or return `false` (that path decides) when there is none,
+   * or when the version row is gone (that path reports it as it always did).
+   */
+  private refuse(row: FusedRow, error?: Error | null): false {
+    if (error && row.version_exists !== false) {
+      throw error;
+    }
+    return false;
+  }
+
+  /**
+   * The error of a check the transactional path makes after it has already
+   * written (a `mkdir -p` step): EPERM there on a frozen version.
+   */
+  private afterWrite(row: { frozen: boolean }, error: Error): Error {
+    return row.frozen ? frozenVersionError() : error;
+  }
+
+  // -- writeFile --------------------------------------------------------------
+
+  /**
+   * `writeFile` in one statement: the blob, the entry (mode 0644) and, when
+   * the parent is missing, every missing directory above it, as the
+   * transactional path's `mkdir -p` of the parent does. The ancestors are
+   * looked up only when the parent is not a visible directory. Under
+   * `maxWorkspaceBytes` the quota lock is taken ahead of the version row
+   * (`lockedWriteClient(.., true)`) and the quota check comes first, as in
+   * `internalWriteFile`. Throws every error that path throws for a status;
+   * `false` when the transactional path must run (chunking, a transaction
+   * facade, the node count near `maxFiles`).
+   */
+  protected async tryFusedWriteFile(
+    path: string,
+    content: string | Uint8Array,
+    userPath: string
+  ): Promise<boolean> {
+    if (this.txClient || this.chunking) {
+      return false;
+    }
+    const quota = this.maxWorkspaceBytes;
+    const target = this.fusedTarget(quota !== undefined);
+    if (!target || path === "/") {
+      return false;
+    }
+    this.validatePathDepth(path);
+    const isText = typeof content === "string";
+    const bytes = isText ? new TextEncoder().encode(content) : content;
+    const sizeBytes = bytes.byteLength;
+    if (sizeBytes > this.maxFileSize) {
+      throw new Error(
+        `File too large: ${sizeBytes} bytes exceeds maximum of ${this.maxFileSize} bytes`
+      );
+    }
+    const parent = parentPath(path);
+    const ancestors = parent === "/" ? [] : componentsOf(parent);
+    if (this.anyHidden([path, ...ancestors])) {
+      return false;
+    }
+    if (!this.tryOptimisticNodeCountIncrement()) {
+      return false;
+    }
+    const ws = this.workspaceId;
+    const hash = sha256(bytes);
+    const params: SqlParam[] = [
+      ws,
+      target.versionId,
+      pathToLtree(parent, ws),
+      pathToLtree(path, ws),
+      hash,
+      isText ? content : null,
+      isText ? null : content,
+      sizeBytes,
+      FILE_MODE,
+      ancestors.map((a) => pathToLtree(a, ws)),
+    ];
+    let quotaCtes = "";
+    let quotaCheck = "";
+    let quotaColumn = "NULL::bigint AS quota_current";
+    if (quota !== undefined) {
+      params.push(quota);
+      quotaCtes = `quota AS MATERIALIZED (
+           SELECT COALESCE(SUM(size_bytes), 0) AS current
+           FROM fs_blobs WHERE workspace_id = $1
+         ),
+         quota_new AS MATERIALIZED (
+           SELECT NOT EXISTS (
+             SELECT 1 FROM fs_blobs WHERE workspace_id = $1 AND hash = $5
+           ) AS v
+         ),`;
+      quotaCheck = `WHEN (SELECT v FROM quota_new)
+               AND (SELECT current FROM quota) + $8::bigint > $11::bigint
+             THEN 'quota'`;
+      quotaColumn = "(SELECT current FROM quota) AS quota_current";
+    }
+    let row: FusedRow & {
+      inserted: boolean | null;
+      bad_path: string | null;
+      quota_current: number | string | null;
+    };
+    try {
+      row = await this.runFused(
+        target.client,
+        `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree, $4::ltree]")},
+         pt AS MATERIALIZED (
+           SELECT (SELECT node_type FROM live WHERE path = $3::ltree) AS p,
+                  (SELECT node_type FROM live WHERE path = $4::ltree) AS t
+         ),
+         ${FsFusedWritesBase.lookupCtes(
+           "$10::ltree[]",
+           "a_",
+           "(SELECT p FROM pt) IS NULL"
+         )},
+         ${FsFusedWritesBase.mkdirPCtes(
+           "$10::ltree[]",
+           "a_",
+           "(SELECT p FROM pt) IS NULL"
+         )},
+         ${quotaCtes}
+         validation AS MATERIALIZED (
+           SELECT CASE
+             ${quotaCheck}
+             WHEN p = 'directory' THEN
+               CASE WHEN t = 'directory' THEN 'eisdir' ELSE 'ok' END
+             WHEN p IS NOT NULL THEN 'enotdir'
+             WHEN cardinality($10::ltree[]) = 0 THEN 'enoent'
+             WHEN EXISTS (SELECT 1 FROM bad) THEN 'mkdir_enotdir'
+             WHEN t = 'directory' THEN 'refused'
+             ELSE 'ok'
+           END AS status
+           FROM pt
+         ),
+         ${FsFusedWritesBase.BUMP_OK},
+         ${VERSION_LOCKED_CTE},
+         blob_upsert AS (
+           INSERT INTO fs_blobs (workspace_id, hash, content, binary_data, size_bytes)
+           SELECT $1, $5, $6, $7, $8
+           FROM version_locked WHERE bumped > 0
+           ON CONFLICT (workspace_id, hash) DO NOTHING
+           RETURNING 1
+         ),
+         dirs_written AS (
+           INSERT INTO fs_entries
+             (workspace_id, version_id, path, blob_hash, node_type,
+              symlink_target, mode, size_bytes, mtime)
+           SELECT $1, $2, c.path, NULL, 'directory', NULL, ${DIR_MODE}, 0, now()
+           FROM comp c CROSS JOIN version_locked
+           WHERE version_locked.bumped > 0 AND c.node_type IS NULL
+           ${FsFusedWritesBase.UPSERT_ENTRY}
+         ),
+         entry_upsert AS (
+           INSERT INTO fs_entries
+             (workspace_id, version_id, path, blob_hash, node_type,
+              symlink_target, mode, size_bytes, mtime)
+           SELECT $1, $2, $4::ltree, $5, 'file', NULL, $9, $8, now()
+           FROM version_locked WHERE bumped > 0
+           ${FsFusedWritesBase.UPSERT_ENTRY}
+           RETURNING (xmax = 0) AS inserted
+         )
+         SELECT validation.status,
+                (SELECT inserted FROM entry_upsert) AS inserted,
+                (SELECT path::text FROM bad) AS bad_path,
+                ${quotaColumn},
+                ${FsFusedWritesBase.TAIL}
+         FROM validation CROSS JOIN version_locked`,
+        params
+      );
+    } catch (error) {
+      this.decrementCachedNodeCount();
+      throw error;
+    }
+    if (row.status !== "ok" || row.inserted === false) {
+      this.decrementCachedNodeCount();
+    }
+    if (row.status === "ok") {
+      return this.wrote(row);
+    }
+    // The fast path always reported a refusal on a dropped version itself.
+    if (row.version_exists === false) {
+      throw this.forgetVersionError();
+    }
+    switch (row.status) {
+      case "quota": {
+        throw new FsQuotaError(
+          "workspace byte quota exceeded",
+          path,
+          quota!,
+          Number(row.quota_current),
+          sizeBytes
+        );
+      }
+      case "eisdir": {
+        throw new FsError(
+          "EISDIR",
+          "illegal operation on a directory, open",
+          userPath
+        );
+      }
+      case "enotdir": {
+        throw new FsError("ENOTDIR", "not a directory, open", userPath);
+      }
+      case "enoent": {
+        throw new FsError(
+          "ENOENT",
+          "no such file or directory, open",
+          userPath
+        );
+      }
+      case "mkdir_enotdir": {
+        throw new FsError(
+          "ENOTDIR",
+          "not a directory, mkdir",
+          rowPath(row.bad_path, parent)
+        );
+      }
+      default: {
+        return false;
+      }
+    }
+  }
+
+  // -- writeFiles -------------------------------------------------------------
+
+  /**
+   * `writeFiles` after its argument checks, in one statement: lookups of
+   * every target and ancestor, the per-path checks in the transactional
+   * order (ENOTDIR for a non-directory ancestor, then EISDIR, first path
+   * first), the node count against the cached headroom, the quota check,
+   * blobs, missing parent directories and entries. `paths` are internal and
+   * sorted; `ancestors` their missing-or-not ancestors. `null` when the
+   * batch takes the transactional path: chunking, more than one statement's
+   * worth of rows or bytes (`boundedBatches`), a hidden path, the node count
+   * near `maxFiles`.
+   */
+  protected async tryFusedWriteFiles(
+    paths: string[],
+    targets: Map<string, PreparedBlob>,
+    ancestors: string[]
+  ): Promise<FusedWriteFilesResult | null> {
+    const quota = this.maxWorkspaceBytes;
+    const budget = this.nodeBudget();
+    if (this.chunking || budget === null || paths.length > 4000) {
+      return null;
+    }
+    const target = this.fusedTarget(quota !== undefined);
+    if (!target || this.anyHidden([...ancestors, ...paths])) {
+      return null;
+    }
+    const seen = new Set<string>();
+    const firsts: boolean[] = paths.map((p) => {
+      const key = bytesKey(targets.get(p)!.hash);
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+    const blobs = paths.filter((_, i) => firsts[i]).map((p) => targets.get(p)!);
+    let batches = 0;
+    for (const _ of boundedBatches(blobs, 1000, (b) => b.sizeBytes)) {
+      batches++;
+    }
+    if (batches > 1) {
+      return null;
+    }
+
+    const ws = this.workspaceId;
+    const ancestorLts = ancestors.map((a) => pathToLtree(a, ws));
+    const params: SqlParam[] = [
+      ws,
+      target.versionId,
+      [...paths.map((p) => pathToLtree(p, ws)), ...ancestorLts],
+      ancestorLts,
+      budget,
+    ];
+    const values = paths.map((p, i) => {
+      const blob = targets.get(p)!;
+      const at = params.length + 1;
+      const first = firsts[i]!;
+      params.push(
+        pathToLtree(p, ws),
+        blob.hash,
+        first ? blob.text : null,
+        first ? blob.binary : null,
+        blob.sizeBytes
+      );
+      return `(${i + 1}, $${at}::ltree, $${at + 1}::bytea, $${at + 2}::text, $${at + 3}::bytea, $${at + 4}::bigint, ${first})`;
+    });
+    let quotaCtes = "";
+    let quotaCheck = "";
+    let quotaColumns =
+      "NULL::int AS quota_ord, NULL::bigint AS quota_before, NULL::bigint AS quota_size";
+    if (quota !== undefined) {
+      params.push(quota);
+      const q = `$${params.length}::bigint`;
+      quotaCtes = `quota AS MATERIALIZED (
+           SELECT COALESCE(SUM(size_bytes), 0) AS current
+           FROM fs_blobs WHERE workspace_id = $1
+         ),
+         quota_over AS MATERIALIZED (
+           SELECT x.ord, x.size_bytes,
+                  (SELECT current FROM quota) + x.run - x.size_bytes AS before
+           FROM (
+             SELECT i.ord, i.size_bytes,
+                    sum(i.size_bytes) OVER (ORDER BY i.ord) AS run
+             FROM input i
+             WHERE i.first AND NOT EXISTS (
+               SELECT 1 FROM fs_blobs b
+               WHERE b.workspace_id = $1 AND b.hash = i.hash
+             )
+           ) x
+           WHERE (SELECT current FROM quota) + x.run > ${q}
+           ORDER BY x.ord LIMIT 1
+         ),`;
+      quotaCheck = "WHEN EXISTS (SELECT 1 FROM quota_over) THEN 'quota'";
+      quotaColumns = `(SELECT ord FROM quota_over) AS quota_ord,
+                (SELECT before FROM quota_over) AS quota_before,
+                (SELECT size_bytes FROM quota_over) AS quota_size`;
+    }
+
+    const row = await this.runFused<
+      FusedRow & {
+        bad_ord: number | null;
+        created: number[] | null;
+        dirs: string[] | null;
+        quota_ord: number | null;
+        quota_before: number | string | null;
+        quota_size: number | string | null;
+      }
+    >(
+      target.client,
+      `WITH input(ord, path, hash, content, binary_data, size_bytes, first) AS (
+         VALUES ${values.join(", ")}
+       ),
+       ${FsFusedWritesBase.lookupCtes("$3::ltree[]")},
+       bad_anc AS MATERIALIZED (
+         SELECT path FROM live
+         WHERE node_type <> 'directory' AND path = ANY($4::ltree[])
+       ),
+       bad AS MATERIALIZED (
+         SELECT i.ord,
+                CASE WHEN EXISTS (SELECT 1 FROM bad_anc b WHERE b.path @> i.path)
+                     THEN 'enotdir' ELSE 'eisdir' END AS kind
+         FROM input i
+         WHERE EXISTS (SELECT 1 FROM bad_anc b WHERE b.path @> i.path)
+            OR EXISTS (
+              SELECT 1 FROM live l
+              WHERE l.path = i.path AND l.node_type = 'directory'
+            )
+         ORDER BY i.ord LIMIT 1
+       ),
+       missing_dirs AS MATERIALIZED (
+         SELECT a.path FROM unnest($4::ltree[]) AS a(path)
+         WHERE NOT EXISTS (SELECT 1 FROM live l WHERE l.path = a.path)
+       ),
+       created AS MATERIALIZED (
+         SELECT i.ord FROM input i
+         WHERE NOT EXISTS (SELECT 1 FROM live l WHERE l.path = i.path)
+       ),
+       ${quotaCtes}
+       validation AS MATERIALIZED (
+         SELECT CASE
+           WHEN EXISTS (SELECT 1 FROM bad) THEN (SELECT kind FROM bad)
+           WHEN (SELECT count(*) FROM created)
+                + (SELECT count(*) FROM missing_dirs) >= GREATEST($5::int, 1)
+             THEN 'count'
+           ${quotaCheck}
+           ELSE 'ok'
+         END AS status
+       ),
+       ${FsFusedWritesBase.BUMP_OK},
+       ${VERSION_LOCKED_CTE},
+       blob_upsert AS (
+         INSERT INTO fs_blobs (workspace_id, hash, content, binary_data, size_bytes)
+         SELECT $1, i.hash, i.content, i.binary_data, i.size_bytes
+         FROM input i CROSS JOIN version_locked
+         WHERE i.first AND version_locked.bumped > 0
+         ON CONFLICT (workspace_id, hash) DO NOTHING
+         RETURNING 1
+       ),
+       written AS (
+         INSERT INTO fs_entries
+           (workspace_id, version_id, path, blob_hash, node_type,
+            symlink_target, mode, size_bytes, mtime)
+         SELECT $1, $2, w.path, w.hash, w.node_type, NULL, w.mode, w.size_bytes,
+                now()
+         FROM (
+           SELECT m.path, NULL::bytea AS hash, 'directory' AS node_type,
+                  ${DIR_MODE} AS mode, 0::bigint AS size_bytes
+           FROM missing_dirs m
+           UNION ALL
+           SELECT i.path, i.hash, 'file', ${FILE_MODE}, i.size_bytes
+           FROM input i
+         ) w
+         CROSS JOIN version_locked
+         WHERE version_locked.bumped > 0
+         ORDER BY w.path
+         ${FsFusedWritesBase.UPSERT_ENTRY}
+       )
+       SELECT validation.status,
+              (SELECT ord FROM bad) AS bad_ord,
+              (SELECT array_agg(ord) FROM created) AS created,
+              (SELECT array_agg(path::text) FROM missing_dirs) AS dirs,
+              ${quotaColumns},
+              ${FsFusedWritesBase.TAIL}
+       FROM validation CROSS JOIN version_locked`,
+      params
+    );
+    if (row.status === "ok") {
+      this.wrote(row);
+      // Array.from: Bun SQL returns an int4[] as an Int32Array.
+      const created = Array.from(
+        row.created ?? [],
+        (o) => paths[Number(o) - 1]!
+      );
+      const directories = Array.from(row.dirs ?? [], (d) => ltreeToPath(d));
+      this.addCachedNodes(created.length + directories.length);
+      return { created, directories };
+    }
+    // The transactional batch locks the version row before any check.
+    if (row.version_exists === false) {
+      throw this.forgetVersionError();
+    }
+    const at = (ord: number | null) => this.toUserPath(paths[Number(ord) - 1]!);
+    switch (row.status) {
+      case "enotdir": {
+        throw new FsError("ENOTDIR", "not a directory, open", at(row.bad_ord));
+      }
+      case "eisdir": {
+        throw new FsError(
+          "EISDIR",
+          "illegal operation on a directory, open",
+          at(row.bad_ord)
+        );
+      }
+      case "quota": {
+        throw new FsQuotaError(
+          "workspace byte quota exceeded",
+          at(row.quota_ord),
+          quota!,
+          Number(row.quota_before),
+          Number(row.quota_size)
+        );
+      }
+      default: {
+        return null;
+      }
+    }
+  }
+
   // -- mkdir ------------------------------------------------------------------
 
   /**
@@ -192,7 +746,8 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    */
   protected async tryFusedMkdir(
     path: string,
-    options?: MkdirOptions
+    options: MkdirOptions | undefined,
+    userPath: string
   ): Promise<boolean> {
     const target = this.fusedTarget();
     if (!target || path === "/") {
@@ -213,57 +768,67 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          validation AS MATERIALIZED (
            SELECT CASE
              WHEN EXISTS (SELECT 1 FROM live WHERE path = $4::ltree) THEN 'eexist'
-             WHEN COALESCE((SELECT node_type FROM live WHERE path = $3::ltree), '')
-                  <> 'directory' THEN 'refused'
+             WHEN NOT EXISTS (SELECT 1 FROM live WHERE path = $3::ltree)
+               THEN 'enoent'
+             WHEN (SELECT node_type FROM live WHERE path = $3::ltree)
+                  <> 'directory' THEN 'enotdir'
              ELSE 'ok'
            END AS status
          ),
-         ${FsFusedWritesBase.bump("EXISTS (SELECT 1 FROM validation WHERE status = 'ok')")},
+         ${FsFusedWritesBase.BUMP_OK},
          ${VERSION_LOCKED_CTE},
          written AS (
            INSERT INTO fs_entries
              (workspace_id, version_id, path, blob_hash, node_type,
               symlink_target, mode, size_bytes, mtime)
-           SELECT $1, $2, $4::ltree, NULL, 'directory', NULL, 493, 0, now()
-           FROM validation CROSS JOIN version_locked
-           WHERE status = 'ok' AND bumped > 0
+           SELECT $1, $2, $4::ltree, NULL, 'directory', NULL, ${DIR_MODE}, 0, now()
+           FROM version_locked
+           WHERE bumped > 0
            ${FsFusedWritesBase.UPSERT_ENTRY}
          )
-         SELECT validation.status, version_locked.bumped
+         SELECT validation.status, ${FsFusedWritesBase.TAIL}
          FROM validation CROSS JOIN version_locked`,
         [ws, target.versionId, pathToLtree(parent, ws), pathToLtree(path, ws)]
       );
-      return this.checkOk(row);
+      if (row.status === "ok") {
+        return this.wrote(row);
+      }
+      return this.refuse(
+        row,
+        {
+          eexist: new FsError("EEXIST", "file already exists, mkdir", userPath),
+          enoent: new FsError(
+            "ENOENT",
+            "no such file or directory, mkdir",
+            userPath
+          ),
+          enotdir: new FsError("ENOTDIR", "not a directory, mkdir", userPath),
+        }[row.status]
+      );
     }
 
-    const segments = path.split("/").filter(Boolean);
-    const paths: string[] = [];
-    let current = "";
-    for (const segment of segments) {
-      current = `${current}/${segment}`;
-      paths.push(current);
-    }
+    const paths = componentsOf(path);
     if (this.anyHidden(paths)) {
       return false;
     }
-    const row = await this.runFused<FusedRow & { needed: number | string }>(
+    const row = await this.runFused<
+      FusedRow & {
+        needed: number | string;
+        bad_path: string | null;
+        missing_before: boolean;
+        frozen: boolean;
+      }
+    >(
       target.client,
       `WITH ${FsFusedWritesBase.lookupCtes("$3::ltree[]")},
-       wanted AS MATERIALIZED (
-         SELECT w.path, w.ord
-         FROM unnest($3::ltree[]) WITH ORDINALITY AS w(path, ord)
-       ),
+       ${FsFusedWritesBase.mkdirPCtes("$3::ltree[]", "")},
        validation AS MATERIALIZED (
-         SELECT CASE WHEN EXISTS (
-           SELECT 1 FROM live WHERE node_type <> 'directory'
-         ) THEN 'refused' ELSE 'ok' END AS status
+         SELECT CASE WHEN EXISTS (SELECT 1 FROM bad) THEN 'enotdir'
+                     ELSE 'ok' END AS status
        ),
        missing AS MATERIALIZED (
-         SELECT w.path
-         FROM wanted w
-         CROSS JOIN validation
-         WHERE validation.status = 'ok'
-           AND NOT EXISTS (SELECT 1 FROM live l WHERE l.path = w.path)
+         SELECT c.path FROM comp c CROSS JOIN validation
+         WHERE validation.status = 'ok' AND c.node_type IS NULL
        ),
        ${FsFusedWritesBase.bump("EXISTS (SELECT 1 FROM missing)")},
        ${VERSION_LOCKED_CTE},
@@ -271,19 +836,30 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          INSERT INTO fs_entries
            (workspace_id, version_id, path, blob_hash, node_type,
             symlink_target, mode, size_bytes, mtime)
-         SELECT $1, $2, m.path, NULL, 'directory', NULL, 493, 0, now()
+         SELECT $1, $2, m.path, NULL, 'directory', NULL, ${DIR_MODE}, 0, now()
          FROM missing m CROSS JOIN version_locked
          WHERE version_locked.bumped > 0
          ${FsFusedWritesBase.UPSERT_ENTRY}
        )
        SELECT validation.status,
               (SELECT count(*) FROM missing) AS needed,
-              version_locked.bumped
+              (SELECT path::text FROM bad) AS bad_path,
+              (SELECT v FROM missing_before) AS missing_before,
+              ${FsFusedWritesBase.FROZEN},
+              ${FsFusedWritesBase.TAIL}
        FROM validation CROSS JOIN version_locked`,
       [ws, target.versionId, paths.map((p) => pathToLtree(p, ws))]
     );
     if (row.status !== "ok") {
-      return false;
+      const error = new FsError(
+        "ENOTDIR",
+        "not a directory, mkdir",
+        rowPath(row.bad_path, path)
+      );
+      return this.refuse(
+        row,
+        row.missing_before ? this.afterWrite(row, error) : error
+      );
     }
     return Number(row.needed) === 0 || this.wrote(row);
   }
@@ -297,7 +873,8 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    */
   protected async tryFusedRm(
     path: string,
-    options?: { recursive?: boolean; force?: boolean }
+    options: { recursive?: boolean; force?: boolean } | undefined,
+    userPath: string
   ): Promise<boolean> {
     const target = this.fusedTarget();
     if (!target || path === "/" || this.anyHidden([path])) {
@@ -326,7 +903,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          END AS status
        ),
        targets AS MATERIALIZED (${targets}),
-       ${FsFusedWritesBase.bump("EXISTS (SELECT 1 FROM validation WHERE status = 'ok')")},
+       ${FsFusedWritesBase.BUMP_OK},
        ${VERSION_LOCKED_CTE},
        written AS (
          INSERT INTO fs_entries
@@ -343,14 +920,31 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            size_bytes = 0,
            mtime = now()
        )
-       SELECT validation.status, version_locked.bumped
+       SELECT validation.status, ${FsFusedWritesBase.TAIL}
        FROM validation CROSS JOIN version_locked`,
       params
     );
     if (row.status === "enoent" && options?.force) {
       return true;
     }
-    return this.checkOk(row);
+    if (row.status === "ok") {
+      return this.wrote(row);
+    }
+    return this.refuse(
+      row,
+      {
+        enoent: new FsError(
+          "ENOENT",
+          "no such file or directory, rm",
+          userPath
+        ),
+        enotempty: new FsError(
+          "ENOTEMPTY",
+          "directory not empty, rm",
+          userPath
+        ),
+      }[row.status]
+    );
   }
 
   // -- mv ---------------------------------------------------------------------
@@ -361,15 +955,24 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    * tombstones, in one INSERT (the two path sets are disjoint once the
    * checks pass, so no row is written twice).
    */
-  protected async tryFusedMv(src: string, dest: string): Promise<boolean> {
+  protected async tryFusedMv(
+    src: string,
+    dest: string,
+    userSrc: string,
+    userDest: string
+  ): Promise<boolean> {
     const target = this.fusedTarget();
-    if (
-      !target ||
-      dest === src ||
-      dest.startsWith(`${src}/`) ||
-      src === "/" ||
-      dest === "/"
-    ) {
+    if (!target) {
+      return false;
+    }
+    if (dest === src || dest.startsWith(`${src}/`)) {
+      throw new FsError(
+        "EINVAL",
+        "cannot move to a subdirectory of itself, mv",
+        userSrc
+      );
+    }
+    if (src === "/" || dest === "/") {
       return false;
     }
     const destParent = parentPath(dest);
@@ -398,10 +1001,13 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
        ),
        validation AS MATERIALIZED (
          SELECT CASE
-           WHEN s IS NULL OR p IS NULL OR p <> 'directory' THEN 'refused'
-           WHEN d IS NOT NULL AND (d = 'directory') <> (s = 'directory')
-             THEN 'refused'
-           WHEN d = 'directory' AND ${destHasChildren} THEN 'refused'
+           WHEN s IS NULL THEN 'enoent_src'
+           WHEN p IS NULL THEN 'enoent_dest'
+           WHEN p <> 'directory' THEN 'enotdir_dest'
+           WHEN d = 'directory' AND s <> 'directory' THEN 'eisdir_dest'
+           WHEN d IS NOT NULL AND d <> 'directory' AND s = 'directory'
+             THEN 'enotdir_over'
+           WHEN d = 'directory' AND ${destHasChildren} THEN 'enotempty'
            ELSE 'ok'
          END AS status
          FROM types
@@ -410,7 +1016,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          SELECT m.* FROM (${moved}) m
          WHERE EXISTS (SELECT 1 FROM validation WHERE status = 'ok')
        ),
-       ${FsFusedWritesBase.bump("EXISTS (SELECT 1 FROM validation WHERE status = 'ok')")},
+       ${FsFusedWritesBase.BUMP_OK},
        ${VERSION_LOCKED_CTE},
        written AS (
          INSERT INTO fs_entries
@@ -432,35 +1038,366 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          WHERE version_locked.bumped > 0
          ${FsFusedWritesBase.UPSERT_ENTRY}
        )
-       SELECT validation.status, version_locked.bumped
+       SELECT validation.status, ${FsFusedWritesBase.TAIL}
        FROM validation CROSS JOIN version_locked`,
       params
     );
-    return this.checkOk(row);
+    if (row.status === "ok") {
+      return this.wrote(row);
+    }
+    return this.refuse(
+      row,
+      {
+        enoent_src: new FsError(
+          "ENOENT",
+          "no such file or directory, mv",
+          userSrc
+        ),
+        enoent_dest: new FsError(
+          "ENOENT",
+          "no such file or directory, mv",
+          userDest
+        ),
+        enotdir_dest: new FsError("ENOTDIR", "not a directory, mv", userDest),
+        eisdir_dest: new FsError(
+          "EISDIR",
+          "cannot overwrite directory with non-directory, mv",
+          userDest
+        ),
+        enotdir_over: new FsError(
+          "ENOTDIR",
+          "cannot overwrite non-directory with directory, mv",
+          userDest
+        ),
+        enotempty: new FsError(
+          "ENOTEMPTY",
+          "directory not empty, mv",
+          userDest
+        ),
+      }[row.status]
+    );
   }
 
   // -- cp ---------------------------------------------------------------------
 
   /**
-   * `cp` of a file (sharing its blob) or a symlink, in one statement.
-   * Directories, empty files without a blob and every refusal take the
-   * transactional path. Node count as `internalCp`: a file copied onto a
-   * missing destination counts one node; a symlink copy counts none.
+   * `cp` in one statement: a file (sharing its blob), a symlink, or with
+   * `recursive` a directory's visible subtree (sharing blobs) onto a missing
+   * destination (its missing parents created, as `internalCp`'s `mkdir -p`
+   * does) or an empty directory. A non-empty destination directory (a
+   * per-child merge), an empty file without a blob and a copy past the
+   * cached node-count headroom take the transactional path. Node count as
+   * `internalCp`: a file copied onto a missing destination counts one node;
+   * a symlink copy counts none; a directory copy is checked against
+   * `maxFiles` (and `maxCpNodes`) when it copies a file.
    */
   protected async tryFusedCp(
     src: string,
     dest: string,
-    _options?: CpOptions
+    options?: CpOptions
   ): Promise<boolean> {
     const target = this.fusedTarget();
+    if (!target || this.maxCpNodes < 1) {
+      return false;
+    }
+    if (dest === src || dest.startsWith(`${src}/`)) {
+      throw new FsError(
+        "EINVAL",
+        "cannot copy to a subdirectory of itself, cp",
+        src
+      );
+    }
     if (
-      !target ||
-      dest === src ||
-      dest.startsWith(`${src}/`) ||
       dest === "/" ||
-      this.maxCpNodes < 1 ||
       dest.split("/").filter(Boolean).length > this.maxDepth
     ) {
+      return false;
+    }
+    const destParent = parentPath(dest);
+    const components = componentsOf(dest);
+    if (this.anyHidden([src, ...components])) {
+      return false;
+    }
+    if (!this.tryOptimisticNodeCountIncrement()) {
+      return false;
+    }
+    const ws = this.workspaceId;
+    const recursive = options?.recursive === true;
+    const params: SqlParam[] = [
+      ws,
+      target.versionId,
+      pathToLtree(src, ws),
+      pathToLtree(destParent, ws),
+      pathToLtree(dest, ws),
+      components.map((c) => pathToLtree(c, ws)),
+      recursive,
+      this.maxCpNodes,
+      this.nodeBudget() ?? 0,
+    ];
+    const dirGate = "(SELECT dir_copy FROM types)";
+    const destHasChildren = this.hasVisibleChildrenSql("$5::ltree", params);
+    const subtree = this.visibleSubtreeSql("$3::ltree", params);
+    let row: FusedRow & {
+      counted: boolean;
+      copied: number | string | null;
+      bad_path: string | null;
+      missing_before: boolean | null;
+      frozen: boolean;
+    };
+    try {
+      row = await this.runFused(
+        target.client,
+        `WITH ${FsFusedWritesBase.lookupCtes(
+          "ARRAY[$3::ltree, $4::ltree, $5::ltree]"
+        )},
+         s AS MATERIALIZED (SELECT * FROM live WHERE path = $3::ltree),
+         types AS MATERIALIZED (
+           SELECT x.*, x.s = 'directory' AND $7::boolean AS dir_copy
+           FROM (
+             SELECT (SELECT node_type FROM s) AS s,
+                    (SELECT blob_hash IS NULL FROM s) AS no_blob,
+                    (SELECT node_type FROM live WHERE path = $4::ltree) AS p,
+                    (SELECT node_type FROM live WHERE path = $5::ltree) AS d
+           ) x
+         ),
+         ${FsFusedWritesBase.lookupCtes(
+           "$6::ltree[]",
+           "c_",
+           `${dirGate} AND (SELECT d FROM types) IS DISTINCT FROM 'directory'`
+         )},
+         ${FsFusedWritesBase.mkdirPCtes(
+           "$6::ltree[]",
+           "c_",
+           `${dirGate} AND (SELECT d FROM types) IS DISTINCT FROM 'directory'`
+         )},
+         subtree AS MATERIALIZED (
+           SELECT t.* FROM (${subtree}) t WHERE ${dirGate}
+         ),
+         counts AS MATERIALIZED (
+           SELECT count(*) AS total,
+                  count(*) FILTER (WHERE node_type = 'file') AS files
+           FROM subtree
+         ),
+         validation AS MATERIALIZED (
+           SELECT CASE
+             WHEN t.s IS NULL THEN 'enoent_src'
+             WHEN t.s = 'directory' AND NOT $7::boolean THEN 'eisdir_src'
+             WHEN t.s = 'directory' AND t.d IS DISTINCT FROM 'directory' THEN
+               CASE
+                 WHEN EXISTS (SELECT 1 FROM bad) THEN 'mkdir_enotdir'
+                 WHEN t.d IS NOT NULL THEN 'refused'
+                 WHEN c.total > $8::int THEN 'toomany_after_mkdir'
+                 WHEN c.files > 0 AND c.total >= $9::int THEN 'count'
+                 ELSE 'ok'
+               END
+             WHEN t.s = 'directory' THEN
+               CASE
+                 WHEN ${destHasChildren} THEN 'refused'
+                 WHEN c.total > $8::int THEN 'toomany'
+                 WHEN c.files > 0 AND c.total >= $9::int THEN 'count'
+                 ELSE 'ok'
+               END
+             WHEN t.s = 'symlink' THEN 'ok'
+             WHEN t.s <> 'file' OR t.no_blob THEN 'refused'
+             WHEN t.p IS NULL THEN 'enoent_dest'
+             WHEN t.p <> 'directory' THEN 'enotdir_dest'
+             WHEN t.d = 'directory' THEN 'eisdir_dest'
+             ELSE 'ok'
+           END AS status,
+           t.s = 'file' AND t.d IS NULL AS counted,
+           t.dir_copy, t.d
+           FROM types t CROSS JOIN counts c
+         ),
+         ${FsFusedWritesBase.BUMP_OK},
+         ${VERSION_LOCKED_CTE},
+         copied AS MATERIALIZED (
+           SELECT CASE WHEN st.path = $3::ltree THEN $5::ltree
+                       ELSE $5::ltree || subpath(st.path, nlevel($3::ltree))
+                  END AS path,
+                  st.blob_hash, st.node_type, st.symlink_target, st.mode,
+                  st.size_bytes
+           FROM subtree st CROSS JOIN validation v
+           WHERE v.dir_copy AND (v.d IS NULL OR st.path <> $3::ltree)
+         ),
+         written AS (
+           INSERT INTO fs_entries
+             (workspace_id, version_id, path, blob_hash, node_type,
+              symlink_target, mode, size_bytes, mtime)
+           SELECT $1, $2, w.path, w.blob_hash, w.node_type, w.symlink_target,
+                  w.mode, w.size_bytes, now()
+           FROM (
+             SELECT c.path, NULL::bytea AS blob_hash, 'directory' AS node_type,
+                    NULL::text AS symlink_target, ${DIR_MODE} AS mode,
+                    0::bigint AS size_bytes
+             FROM comp c CROSS JOIN validation v
+             WHERE v.dir_copy AND c.node_type IS NULL AND c.path <> $5::ltree
+             UNION ALL
+             SELECT path, blob_hash, node_type, symlink_target, mode, size_bytes
+             FROM copied
+             UNION ALL
+             SELECT $5::ltree,
+                    CASE WHEN s.node_type = 'file' THEN s.blob_hash END,
+                    s.node_type,
+                    CASE WHEN s.node_type = 'symlink'
+                         THEN COALESCE(s.symlink_target, '') END,
+                    CASE WHEN s.node_type = 'symlink' THEN ${SYMLINK_MODE}
+                         ELSE s.mode END,
+                    CASE WHEN s.node_type = 'symlink'
+                         THEN octet_length(COALESCE(s.symlink_target, ''))
+                         ELSE s.size_bytes END
+             FROM s CROSS JOIN validation v
+             WHERE NOT v.dir_copy
+           ) w
+           CROSS JOIN version_locked
+           WHERE version_locked.bumped > 0
+           ${FsFusedWritesBase.UPSERT_ENTRY}
+         )
+         SELECT validation.status,
+                COALESCE(validation.counted, false) AS counted,
+                (SELECT count(*) FROM copied) AS copied,
+                (SELECT path::text FROM bad) AS bad_path,
+                (SELECT v FROM missing_before) AS missing_before,
+                ${FsFusedWritesBase.FROZEN},
+                ${FsFusedWritesBase.TAIL}
+         FROM validation CROSS JOIN version_locked`,
+        params
+      );
+    } catch (error) {
+      this.decrementCachedNodeCount();
+      throw error;
+    }
+    if (row.status !== "ok" || !row.counted) {
+      this.decrementCachedNodeCount();
+    }
+    if (row.status === "ok") {
+      this.wrote(row);
+      this.addCachedNodes(Number(row.copied ?? 0));
+      return true;
+    }
+    const tooMany = cpTooManyError(this.maxCpNodes);
+    const mkdirError = new FsError(
+      "ENOTDIR",
+      "not a directory, mkdir",
+      rowPath(row.bad_path, dest)
+    );
+    return this.refuse(
+      row,
+      {
+        enoent_src: new FsError("ENOENT", "no such file or directory, cp", src),
+        eisdir_src: new FsError(
+          "EISDIR",
+          "illegal operation on a directory, cp",
+          src
+        ),
+        enoent_dest: new FsError(
+          "ENOENT",
+          "no such file or directory, cp",
+          dest
+        ),
+        enotdir_dest: new FsError("ENOTDIR", "not a directory, cp", dest),
+        eisdir_dest: new FsError(
+          "EISDIR",
+          "illegal operation on a directory, cp",
+          dest
+        ),
+        toomany: tooMany,
+        // dest is missing: the transactional mkdir -p wrote it first.
+        toomany_after_mkdir: this.afterWrite(row, tooMany),
+        mkdir_enotdir: row.missing_before
+          ? this.afterWrite(row, mkdirError)
+          : mkdirError,
+      }[row.status]
+    );
+  }
+
+  // -- symlink / link -----------------------------------------------------------
+
+  /**
+   * `symlink` in one statement: the parent checks, then the link entry
+   * (mode 0777), replacing whatever is at the path, as the transactional
+   * path does. A target that fails its depth or root-boundary check takes
+   * the transactional path, which raises that error after the parent's.
+   */
+  protected async tryFusedSymlink(
+    target: string,
+    path: string,
+    userPath: string
+  ): Promise<boolean> {
+    const fused = this.fusedTarget();
+    if (!fused || path === "/") {
+      return false;
+    }
+    const parent = parentPath(path);
+    if (this.anyHidden([parent])) {
+      return false;
+    }
+    try {
+      const resolved = this.resolveLinkTargetPath(path, target);
+      this.validatePathDepth(resolved);
+    } catch {
+      return false;
+    }
+    const ws = this.workspaceId;
+    const row = await this.runFused<FusedRow>(
+      fused.client,
+      `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree]")},
+       validation AS MATERIALIZED (
+         SELECT CASE
+           WHEN NOT EXISTS (SELECT 1 FROM live) THEN 'enoent'
+           WHEN (SELECT node_type FROM live) <> 'directory' THEN 'enotdir'
+           ELSE 'ok'
+         END AS status
+       ),
+       ${FsFusedWritesBase.BUMP_OK},
+       ${VERSION_LOCKED_CTE},
+       written AS (
+         INSERT INTO fs_entries
+           (workspace_id, version_id, path, blob_hash, node_type,
+            symlink_target, mode, size_bytes, mtime)
+         SELECT $1, $2, $4::ltree, NULL, 'symlink', $5::text, ${SYMLINK_MODE},
+                $6::bigint, now()
+         FROM version_locked WHERE bumped > 0
+         ${FsFusedWritesBase.UPSERT_ENTRY}
+       )
+       SELECT validation.status, ${FsFusedWritesBase.TAIL}
+       FROM validation CROSS JOIN version_locked`,
+      [
+        ws,
+        fused.versionId,
+        pathToLtree(parent, ws),
+        pathToLtree(path, ws),
+        target,
+        new TextEncoder().encode(target).byteLength,
+      ]
+    );
+    if (row.status === "ok") {
+      return this.wrote(row);
+    }
+    return this.refuse(
+      row,
+      {
+        enoent: new FsError(
+          "ENOENT",
+          "no such file or directory, symlink",
+          userPath
+        ),
+        enotdir: new FsError("ENOTDIR", "not a directory, symlink", userPath),
+      }[row.status]
+    );
+  }
+
+  /**
+   * `link` in one statement: the source's entry (blob, mode, type) copied
+   * to the new path after `link`'s checks. A new path counts one node.
+   */
+  protected async tryFusedLink(
+    src: string,
+    dest: string,
+    userSrc: string,
+    userDest: string
+  ): Promise<boolean> {
+    const target = this.fusedTarget();
+    if (!target || dest === "/") {
       return false;
     }
     const destParent = parentPath(dest);
@@ -479,44 +1416,34 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
           "ARRAY[$3::ltree, $4::ltree, $5::ltree]"
         )},
          s AS MATERIALIZED (SELECT * FROM live WHERE path = $3::ltree),
-         types AS MATERIALIZED (
-           SELECT (SELECT node_type FROM s) AS s,
-                  (SELECT blob_hash IS NULL FROM s) AS no_blob,
-                  (SELECT node_type FROM live WHERE path = $4::ltree) AS p,
-                  (SELECT node_type FROM live WHERE path = $5::ltree) AS d
-         ),
          validation AS MATERIALIZED (
            SELECT CASE
-             WHEN s = 'symlink' THEN 'ok'
-             WHEN s IS DISTINCT FROM 'file' OR no_blob THEN 'refused'
-             WHEN p IS DISTINCT FROM 'directory' THEN 'refused'
-             WHEN d = 'directory' THEN 'refused'
+             WHEN NOT EXISTS (SELECT 1 FROM s) THEN 'enoent_src'
+             WHEN (SELECT node_type FROM s) = 'directory' THEN 'eperm_src'
+             WHEN NOT EXISTS (SELECT 1 FROM live WHERE path = $4::ltree)
+               THEN 'enoent_dest'
+             WHEN (SELECT node_type FROM live WHERE path = $4::ltree)
+                  <> 'directory' THEN 'enotdir_dest'
+             WHEN (SELECT node_type FROM live WHERE path = $5::ltree)
+                  = 'directory' THEN 'eisdir_dest'
              ELSE 'ok'
            END AS status,
-           s = 'file' AND d IS NULL AS counted
-           FROM types
+           NOT EXISTS (SELECT 1 FROM live WHERE path = $5::ltree) AS counted
          ),
-         ${FsFusedWritesBase.bump("EXISTS (SELECT 1 FROM validation WHERE status = 'ok')")},
+         ${FsFusedWritesBase.BUMP_OK},
          ${VERSION_LOCKED_CTE},
          written AS (
            INSERT INTO fs_entries
              (workspace_id, version_id, path, blob_hash, node_type,
               symlink_target, mode, size_bytes, mtime)
-           SELECT $1, $2, $5::ltree,
-                  CASE WHEN s.node_type = 'file' THEN s.blob_hash END,
-                  s.node_type,
-                  CASE WHEN s.node_type = 'symlink' THEN COALESCE(s.symlink_target, '') END,
-                  CASE WHEN s.node_type = 'symlink' THEN 511 ELSE s.mode END,
-                  CASE WHEN s.node_type = 'symlink'
-                       THEN octet_length(COALESCE(s.symlink_target, ''))
-                       ELSE s.size_bytes END,
-                  now()
-           FROM s CROSS JOIN validation CROSS JOIN version_locked
-           WHERE validation.status = 'ok' AND version_locked.bumped > 0
+           SELECT $1, $2, $5::ltree, s.blob_hash, s.node_type,
+                  s.symlink_target, s.mode, s.size_bytes, now()
+           FROM s CROSS JOIN version_locked
+           WHERE version_locked.bumped > 0
            ${FsFusedWritesBase.UPSERT_ENTRY}
          )
-         SELECT validation.status, COALESCE(validation.counted, false) AS counted,
-                version_locked.bumped
+         SELECT validation.status, validation.counted,
+                ${FsFusedWritesBase.TAIL}
          FROM validation CROSS JOIN version_locked`,
         [
           ws,
@@ -530,11 +1457,106 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
       this.decrementCachedNodeCount();
       throw error;
     }
-    const done = this.checkOk(row);
-    if (!done || !row.counted) {
+    if (row.status !== "ok" || !row.counted) {
       this.decrementCachedNodeCount();
     }
-    return done;
+    if (row.status === "ok") {
+      return this.wrote(row);
+    }
+    return this.refuse(
+      row,
+      {
+        enoent_src: new FsError(
+          "ENOENT",
+          "no such file or directory, link",
+          userSrc
+        ),
+        eperm_src: new FsError(
+          "EPERM",
+          "operation not permitted, link",
+          userSrc
+        ),
+        enoent_dest: new FsError(
+          "ENOENT",
+          "no such file or directory, link",
+          userDest
+        ),
+        enotdir_dest: new FsError("ENOTDIR", "not a directory, link", userDest),
+        eisdir_dest: new FsError(
+          "EISDIR",
+          "illegal operation on a directory, link",
+          userDest
+        ),
+      }[row.status]
+    );
+  }
+
+  // -- chmod / utimes -------------------------------------------------------------
+
+  /**
+   * `chmod` (`set.mode`) or `utimes` (`set.mtime`) of the entry at `path`
+   * in one statement: the entry is copied into this version with the new
+   * mode or mtime. A symlink takes the transactional path, which follows it.
+   */
+  protected async tryFusedSetAttr(
+    path: string,
+    set: { mode: number } | { mtime: Date }
+  ): Promise<boolean> {
+    const target = this.fusedTarget();
+    if (!target || this.anyHidden([path])) {
+      return false;
+    }
+    const ws = this.workspaceId;
+    const isMode = "mode" in set;
+    const row = await this.runFused<FusedRow>(
+      target.client,
+      `WITH ${FsFusedWritesBase.lookupCtes("ARRAY[$3::ltree]")},
+       validation AS MATERIALIZED (
+         SELECT CASE
+           WHEN NOT EXISTS (SELECT 1 FROM live) THEN 'enoent'
+           WHEN (SELECT node_type = 'symlink'
+                        AND COALESCE(symlink_target, '') <> '' FROM live)
+             THEN 'refused'
+           ELSE 'ok'
+         END AS status
+       ),
+       ${FsFusedWritesBase.BUMP_OK},
+       ${VERSION_LOCKED_CTE},
+       written AS (
+         INSERT INTO fs_entries
+           (workspace_id, version_id, path, blob_hash, node_type,
+            symlink_target, mode, size_bytes, mtime)
+         SELECT $1, $2, $3::ltree, l.blob_hash, l.node_type, l.symlink_target,
+                ${isMode ? "$4::int" : "l.mode"}, l.size_bytes,
+                ${isMode ? "now()" : "$4::timestamptz"}
+         FROM live l CROSS JOIN version_locked
+         WHERE version_locked.bumped > 0
+         ON CONFLICT (workspace_id, version_id, path) DO UPDATE SET
+           blob_hash = EXCLUDED.blob_hash,
+           node_type = EXCLUDED.node_type,
+           symlink_target = EXCLUDED.symlink_target,
+           mode = EXCLUDED.mode,
+           size_bytes = EXCLUDED.size_bytes,
+           mtime = ${isMode ? "now()" : "EXCLUDED.mtime"}
+       )
+       SELECT validation.status, ${FsFusedWritesBase.TAIL}
+       FROM validation CROSS JOIN version_locked`,
+      [
+        ws,
+        target.versionId,
+        pathToLtree(path, ws),
+        isMode ? set.mode : set.mtime,
+      ]
+    );
+    if (row.status === "ok") {
+      return this.wrote(row);
+    }
+    return this.refuse(
+      row,
+      row.status === "enoent"
+        ? new FsError("ENOENT", "no such file or directory", path)
+        : null
+    );
   }
 
   // -- appendFile ---------------------------------------------------------------
@@ -546,6 +1568,8 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    * which is `prepareBlob`'s hash on a UTF-8 database; any other server
    * encoding takes the transactional path), so the file is never
    * read into the client. Mode becomes 0644, as `internalWriteFile` sets it.
+   * Under `maxWorkspaceBytes` the quota lock comes ahead of the version row
+   * and a blob past the quota takes the transactional path, which raises it.
    *
    * Concurrent appends to one file serialize on the version row lock
    * (`lockedWriteClient`), each reading the content the previous one wrote.
@@ -554,14 +1578,12 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     path: string,
     content: string | Uint8Array
   ): Promise<boolean> {
-    const target = this.fusedTarget();
-    if (
-      !target ||
-      typeof content !== "string" ||
-      path === "/" ||
-      this.maxWorkspaceBytes !== undefined ||
-      this.chunking
-    ) {
+    const quota = this.maxWorkspaceBytes;
+    if (typeof content !== "string" || path === "/" || this.chunking) {
+      return false;
+    }
+    const target = this.fusedTarget(quota !== undefined);
+    if (!target) {
       return false;
     }
     const parent = parentPath(path);
@@ -574,6 +1596,26 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
     }
     const ws = this.workspaceId;
     const appendSize = new TextEncoder().encode(content).byteLength;
+    const params: SqlParam[] = [
+      ws,
+      target.versionId,
+      pathToLtree(parent, ws),
+      pathToLtree(path, ws),
+      content,
+      appendSize,
+      this.maxFileSize,
+    ];
+    let quotaCheck = "";
+    if (quota !== undefined) {
+      params.push(quota);
+      quotaCheck = `WHEN NOT EXISTS (
+               SELECT 1 FROM fs_blobs b, merged m
+               WHERE b.workspace_id = $1 AND b.hash = sha256(m.bytes)
+             ) AND (SELECT COALESCE(SUM(size_bytes), 0) FROM fs_blobs
+                    WHERE workspace_id = $1)
+                   + (SELECT octet_length(bytes) FROM merged) > $8::bigint
+               THEN 'refused'`;
+    }
     let row: FusedRow & { existed: boolean };
     try {
       row = await this.runFused(
@@ -584,7 +1626,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            SELECT b.content, b.binary_data
            FROM t JOIN fs_blobs b ON b.workspace_id = $1 AND b.hash = t.blob_hash
          ),
-         validation AS MATERIALIZED (
+         checked AS MATERIALIZED (
            SELECT CASE
              WHEN current_setting('server_encoding') <> 'UTF8' THEN 'refused'
              WHEN (SELECT node_type FROM live WHERE path = $3::ltree)
@@ -604,9 +1646,18 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            FROM (
              SELECT COALESCE((SELECT content FROM old), '') || $5::text AS text
            ) x
-           WHERE EXISTS (SELECT 1 FROM validation WHERE status = 'ok')
+           WHERE EXISTS (SELECT 1 FROM checked WHERE status = 'ok')
          ),
-         ${FsFusedWritesBase.bump("EXISTS (SELECT 1 FROM validation WHERE status = 'ok')")},
+         validation AS MATERIALIZED (
+           SELECT CASE
+             WHEN c.status <> 'ok' THEN c.status
+             ${quotaCheck}
+             ELSE 'ok'
+           END AS status,
+           c.existed
+           FROM checked c
+         ),
+         ${FsFusedWritesBase.BUMP_OK},
          ${VERSION_LOCKED_CTE},
          blob_upsert AS (
            INSERT INTO fs_blobs (workspace_id, hash, content, binary_data, size_bytes)
@@ -620,23 +1671,16 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
            INSERT INTO fs_entries
              (workspace_id, version_id, path, blob_hash, node_type,
               symlink_target, mode, size_bytes, mtime)
-           SELECT $1, $2, $4::ltree, sha256(m.bytes), 'file', NULL, 420,
+           SELECT $1, $2, $4::ltree, sha256(m.bytes), 'file', NULL, ${FILE_MODE},
                   octet_length(m.bytes), now()
            FROM merged m CROSS JOIN version_locked
            WHERE version_locked.bumped > 0
            ${FsFusedWritesBase.UPSERT_ENTRY}
          )
-         SELECT validation.status, validation.existed, version_locked.bumped
+         SELECT validation.status, validation.existed,
+                ${FsFusedWritesBase.TAIL}
          FROM validation CROSS JOIN version_locked`,
-        [
-          ws,
-          target.versionId,
-          pathToLtree(parent, ws),
-          pathToLtree(path, ws),
-          content,
-          appendSize,
-          this.maxFileSize,
-        ]
+        params
       );
     } catch (error) {
       this.decrementCachedNodeCount();

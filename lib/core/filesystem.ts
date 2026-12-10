@@ -189,6 +189,8 @@ export class PgFileSystem extends FsFusedWritesBase {
         self.validatePathDepth(internalPath);
       },
       fastWriteTarget: () => self.fastWriteTarget(),
+      tryFusedWriteFiles: (paths, targets, ancestors) =>
+        self.tryFusedWriteFiles(paths, targets, ancestors),
       toInternalPath: (userPath) => self.toInternalPath(userPath),
       toUserPath: (internalPath) => self.toUserPath(internalPath),
       buildExcludeClause: (pathExpr, nextParamIdx) =>
@@ -1165,31 +1167,8 @@ export class PgFileSystem extends FsFusedWritesBase {
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "open", path);
 
-    const fastOutcome = await this.tryFastWriteFile(internal, content);
-    let parentKnownMissing = false;
-    if (fastOutcome) {
-      if (fastOutcome.status === "ok") {
-        return;
-      }
-      if (fastOutcome.status === "enoent" && parentPath(internal) !== "/") {
-        // Missing-parent recovery needs multiple statements, so keep it on the
-        // existing transactional path.
-        parentKnownMissing = true;
-      } else if (fastOutcome.status === "enoent") {
-        throw new FsError("ENOENT", "no such file or directory, open", path);
-      } else if (fastOutcome.status === "enotdir") {
-        throw new FsError("ENOTDIR", "not a directory, open", path);
-      } else if (fastOutcome.status === "eisdir") {
-        throw new FsError(
-          "EISDIR",
-          "illegal operation on a directory, open",
-          path
-        );
-      } else {
-        throw new Error(
-          `writeFile: unexpected fast-path status '${fastOutcome.status}'`
-        );
-      }
+    if (await this.tryFusedWriteFile(internal, content, path)) {
+      return;
     }
 
     return this.withWorkspace(async (tx) => {
@@ -1199,13 +1178,7 @@ export class PgFileSystem extends FsFusedWritesBase {
       // missing it runs internalMkdir(parent, recursive: true) and retries.
       // Skipping the unconditional mkdir here saves a round-trip on the hot
       // path (parent already exists).
-      await this.internalWriteFile(
-        tx,
-        versionId,
-        internal,
-        content,
-        parentKnownMissing
-      );
+      await this.internalWriteFile(tx, versionId, internal, content);
     });
   }
 
@@ -1379,7 +1352,7 @@ export class PgFileSystem extends FsFusedWritesBase {
   async mkdir(path: string, options?: MkdirOptions): Promise<void> {
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "mkdir", path);
-    if (!options?.versioned && (await this.tryFusedMkdir(internal, options))) {
+    if (!options?.versioned && (await this.tryFusedMkdir(internal, options, path))) {
       return;
     }
     return this.withWorkspace(async (tx) => {
@@ -1440,7 +1413,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     this.guardExcludedWrite(internal, "rm", path);
     if (
       options?.deleteVersionRoot !== true &&
-      (await this.tryFusedRm(internal, options))
+      (await this.tryFusedRm(internal, options, path))
     ) {
       return;
     }
@@ -1546,7 +1519,7 @@ export class PgFileSystem extends FsFusedWritesBase {
     const destInternal = this.guardWrite(dest);
     this.guardExcludedWrite(srcInternal, "mv", src);
     this.guardExcludedWrite(destInternal, "mv", dest);
-    if (await this.tryFusedMv(srcInternal, destInternal)) {
+    if (await this.tryFusedMv(srcInternal, destInternal, src, dest)) {
       return;
     }
     return this.withWorkspace(async (tx) => {
@@ -1646,6 +1619,9 @@ export class PgFileSystem extends FsFusedWritesBase {
     }
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "chmod", path);
+    if (await this.tryFusedSetAttr(internal, { mode })) {
+      return;
+    }
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
       const node = await this.resolveEntryFollowSymlink(tx, internal);
@@ -1665,6 +1641,9 @@ export class PgFileSystem extends FsFusedWritesBase {
   async utimes(path: string, _atime: Date, mtime: Date): Promise<void> {
     const internal = this.guardWrite(path);
     this.guardExcludedWrite(internal, "utimes", path);
+    if (await this.tryFusedSetAttr(internal, { mtime })) {
+      return;
+    }
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
       const node = await this.resolveEntryFollowSymlink(tx, internal);
@@ -1722,6 +1701,9 @@ export class PgFileSystem extends FsFusedWritesBase {
         "Symlink target exceeds maximum length of 4096 characters"
       );
     }
+    if (await this.tryFusedSymlink(target, internal, linkPath)) {
+      return;
+    }
 
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
@@ -1759,6 +1741,11 @@ export class PgFileSystem extends FsFusedWritesBase {
     const srcInternal = this.guardRead(existingPath);
     const destInternal = this.guardWrite(newPath);
     this.guardExcludedWrite(destInternal, "link", newPath);
+    if (
+      await this.tryFusedLink(srcInternal, destInternal, existingPath, newPath)
+    ) {
+      return;
+    }
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
       const srcEntry = await this.resolveEntry(tx, srcInternal);

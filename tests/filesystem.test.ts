@@ -110,7 +110,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
       expect(await fastFs.readFile("/second.txt")).toBe("second");
     });
 
-    it("falls back to transactional missing-parent recovery after a fast-path miss", async () => {
+    it("writes into a missing parent without a transaction", async () => {
       await resetWorkspace(client, "write-fast-path-mkdir-workspace");
       const counted = countTransactions(client);
       const fastFs = new PgFileSystem({
@@ -123,7 +123,9 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
       expect(counted.transactions()).toBe(1);
 
       await fastFs.writeFile("/a/b/file.txt", "deep");
-      expect(counted.transactions()).toBe(2);
+      expect(counted.transactions()).toBe(1);
+      expect((await fastFs.stat("/a")).isDirectory).toBe(true);
+      expect((await fastFs.stat("/a/b")).mode).toBe(0o755);
       expect(await fastFs.readFile("/a/b/file.txt")).toBe("deep");
     });
 

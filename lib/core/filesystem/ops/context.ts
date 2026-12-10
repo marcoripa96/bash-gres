@@ -54,6 +54,15 @@ export interface FilesystemOpsContext<TFs> {
    * facade the client is the facade's transaction.
    */
   fastWriteTarget(): FastWriteTarget | null;
+  /**
+   * `writeFiles`' write as one statement (see `tryFusedWriteFiles`): the
+   * internal paths it created, or `null` for the transactional path.
+   */
+  tryFusedWriteFiles(
+    paths: string[],
+    targets: Map<string, PreparedBlob>,
+    ancestors: string[]
+  ): Promise<{ created: string[]; directories: string[] } | null>;
   toInternalPath(userPath: string): string;
   toUserPath(internalPath: string): string;
   buildExcludeClause(

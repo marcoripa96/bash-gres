@@ -27,6 +27,9 @@ function ancestorsOf(path: string): string[] {
  * every target and ancestor, one node-count check, multi-row blob, chunk and
  * entry inserts (split only past a size bound).
  *
+ * One statement where the batch fits one (`tryFusedWriteFiles`), else a
+ * transaction.
+ *
  * Refuses the batch, writing nothing, when a path repeats (`EINVAL`), is a
  * visible directory (`EISDIR`), or has a visible non-directory ancestor or
  * is itself an ancestor of another path in the batch (`ENOTDIR`). Paths are
@@ -66,6 +69,23 @@ export const writeFiles = op(
         "not a directory, open",
         ctx.toUserPath(child)
       );
+    }
+
+    // A versioned() handle's first write also creates the directories above
+    // its root, as writeFile does; they have no path on this handle.
+    const root = ctx.toInternalPath("/");
+    const inRoot = (p: string) => root === "/" || p.startsWith(`${root}/`);
+    const user = (list: Iterable<string>) =>
+      [...list].map((p) => ctx.toUserPath(p)).sort();
+
+    const fused = await ctx.tryFusedWriteFiles(paths, targets, [...ancestors]);
+    if (fused) {
+      const created = new Set(fused.created);
+      return {
+        created: user(created),
+        overwritten: user(paths.filter((p) => !created.has(p))),
+        directories: user(fused.directories.filter(inRoot)),
+      };
     }
 
     return ctx.withWorkspace(async (tx) => {
@@ -138,12 +158,6 @@ export const writeFiles = op(
         throw error;
       }
 
-      // A versioned() handle's first write also creates the directories above
-      // its root, as writeFile does; they have no path on this handle.
-      const root = ctx.toInternalPath("/");
-      const inRoot = (p: string) => root === "/" || p.startsWith(`${root}/`);
-      const user = (list: Iterable<string>) =>
-        [...list].map((p) => ctx.toUserPath(p)).sort();
       return {
         created: user(created),
         overwritten: user(overwritten),

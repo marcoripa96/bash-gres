@@ -16,6 +16,7 @@ import { runIoSqlClient, sandboxHintSqlClient } from "../../run-io.js";
 import { traceMethods, traceSqlClient } from "../../trace.js";
 import {
   BLOB_GUARD_SETTING,
+  QUOTA_LOCK_SETTING,
   VERSION_LOCK_SETTING,
   queryWithSettings,
 } from "../../tx-settings.js";
@@ -121,6 +122,7 @@ export class FsStateBase {
   private cachedStatementClient: SqlClient | null = null;
   private cachedLockedWriteClient: {
     versionId: number;
+    quota: boolean;
     client: SqlClient;
   } | null = null;
 
@@ -354,9 +356,14 @@ export class FsStateBase {
    * (VERSION_LOCK_SETTING), all sent with the statement. In a facade (whose
    * first statement took the blob guard), the lock as a statement of its own
    * in the open transaction, then the statement. Writable handles only.
+   * `quota` also takes the workspace byte quota lock (QUOTA_LOCK_SETTING)
+   * ahead of the row lock, as `lockWorkspaceQuota` does; not in a facade.
    */
-  protected lockedWriteClient(versionId: number): SqlClient {
+  protected lockedWriteClient(versionId: number, quota = false): SqlClient {
     const tx = this.txClient;
+    if (tx && quota) {
+      throw new Error("lockedWriteClient: quota lock in a transaction facade");
+    }
     if (tx) {
       const ws = this.workspaceId;
       return {
@@ -372,16 +379,17 @@ export class FsStateBase {
         transaction: tx.transaction.bind(tx),
       };
     }
-    if (this.cachedLockedWriteClient?.versionId !== versionId) {
-      this.cachedLockedWriteClient = {
-        versionId,
-        client: this.readClientWith([
-          [BLOB_GUARD_SETTING, this.workspaceId],
-          [VERSION_LOCK_SETTING, String(versionId)],
-        ]),
-      };
+    const cached = this.cachedLockedWriteClient;
+    if (cached?.versionId === versionId && cached.quota === quota) {
+      return cached.client;
     }
-    return this.cachedLockedWriteClient.client;
+    const client = this.readClientWith([
+      [BLOB_GUARD_SETTING, this.workspaceId],
+      ...(quota ? ([[QUOTA_LOCK_SETTING, this.workspaceId]] as const) : []),
+      [VERSION_LOCK_SETTING, String(versionId)],
+    ]);
+    this.cachedLockedWriteClient = { versionId, quota, client };
+    return client;
   }
 
   /**

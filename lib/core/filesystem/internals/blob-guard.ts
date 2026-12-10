@@ -17,6 +17,9 @@ import type { SqlClient } from "../../types.js";
  */
 export const BLOB_GUARD_LOCK_KEY = -2;
 
+/** The workspace byte quota lock's second key (`lockWorkspaceQuota`). */
+export const QUOTA_LOCK_KEY = -1;
+
 /** The shared guard as a FROM item; `wsParam` is the workspace id param. */
 export function blobGuardFrom(wsParam: string): string {
   return `(SELECT pg_advisory_xact_lock_shared(hashtext(${wsParam}), ${BLOB_GUARD_LOCK_KEY})) AS blob_guard`;

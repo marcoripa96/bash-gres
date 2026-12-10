@@ -1,4 +1,7 @@
-import { BLOB_GUARD_LOCK_KEY } from "./filesystem/internals/blob-guard.js";
+import {
+  BLOB_GUARD_LOCK_KEY,
+  QUOTA_LOCK_KEY,
+} from "./filesystem/internals/blob-guard.js";
 import type { QueryResult, SqlClient, SqlParam, TxSettings } from "./types.js";
 
 /**
@@ -25,9 +28,27 @@ export const BLOB_GUARD_SETTING = "bash_gres.blob_guard";
  */
 export const VERSION_LOCK_SETTING = "bash_gres.lock_version";
 
+/**
+ * Pseudo-setting: its value names a workspace whose byte quota lock
+ * (`pg_advisory_xact_lock(hashtext(ws), -1)`, the lock `lockWorkspaceQuota`
+ * takes) the settings statement takes exclusive, in its select list, so
+ * after the blob guard in its FROM and before the version row lock
+ * (VERSION_LOCK_SETTING): the order of the transactional writes (blob
+ * guard, quota lock, version row). Set as a harmless custom GUC as well.
+ */
+export const QUOTA_LOCK_SETTING = "bash_gres.quota_lock";
+
 export interface SettingsStatement {
   text: string;
   params: string[];
+}
+
+/** The quota lock (QUOTA_LOCK_SETTING) as a select-list item, or "". */
+function quotaItem(settings: TxSettings, value: (i: number) => string): string {
+  const i = settings.findIndex(([name]) => name === QUOTA_LOCK_SETTING);
+  return i < 0
+    ? ""
+    : `, pg_advisory_xact_lock(hashtext(${value(i)}), ${QUOTA_LOCK_KEY}) IS NULL`;
 }
 
 function guardFrom(settings: TxSettings, value: (i: number) => string): string {
@@ -72,7 +93,10 @@ export function settingsStatements(settings: TxSettings): SettingsStatement[] {
     {
       text: `SELECT ${set
         .map((_, i) => `set_config($${2 * i + 1}, $${2 * i + 2}, true)`)
-        .join(", ")}${guardFrom(set, (i) => `$${2 * i + 2}`)}`,
+        .join(", ")}${quotaItem(set, (i) => `$${2 * i + 2}`)}${guardFrom(
+        set,
+        (i) => `$${2 * i + 2}`
+      )}`,
       params: set.flat(),
     },
   ];
@@ -102,7 +126,9 @@ export function settingsLiteralSql(settings: TxSettings): string {
   const lit = (s: string) => `convert_from(decode('${hex(s)}', 'hex'), 'UTF8')`;
   const text = `SELECT ${set
     .map(([name, value]) => `set_config(${lit(name)}, ${lit(value)}, true)`)
-    .join(", ")}${guardFrom(set, (i) => lit(set[i]![1]))}`;
+    .join(", ")}${quotaItem(set, (i) => lit(set[i]![1]))}${guardFrom(set, (i) =>
+    lit(set[i]![1])
+  )}`;
   return lock
     ? `${text}; ${lockSql(lit(lock.workspace), lock.versionId)}`
     : text;
