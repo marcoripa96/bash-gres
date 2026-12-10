@@ -26,7 +26,8 @@ const raw = createPostgresClient(sql);
 await setup(raw, {
   enableRLS: false,
   enableFullTextSearch: false,
-  enableVectorSearch: false,
+  enableVectorSearch: true,
+  embeddingDimensions: 3,
   enableTrigramSearch: true,
 });
 if (STATS !== "analyzed") {
@@ -78,6 +79,16 @@ async function seed(ws: string): Promise<void> {
       content: "changed\n",
     }))
   );
+  // Chunk rows and their embeddings, for indexChunkEmbeddings' read.
+  const indexer = new PgFileSystem({
+    db: raw,
+    workspaceId: ws,
+    chunking: true,
+    embed: async (texts) => texts.map((t) => [t.length % 5, 0.5, 0.2]),
+    embeddingDimensions: 3,
+  });
+  await indexer.backfillChunks();
+  await indexer.indexChunkEmbeddings();
 }
 
 if (STATS === "new-tenant") {
@@ -147,6 +158,57 @@ const OPS: [string, (fs: PgFileSystem, k: number) => Promise<unknown>][] = [
     (fs, k) => fs.mv(pathOf(13 + 5 * k), `/copies/m${Math.random()}.md`),
   ],
   ["rm file", (fs, k) => fs.rm(pathOf(14 + 5 * k))],
+  ["diffCount", (fs) => fs.diffCount("bench-fork")],
+  [
+    "diffStream (one batch of 10)",
+    async (fs) => {
+      for await (const _ of fs.diffStream("bench-fork", { batchSize: 10 })) {
+        return;
+      }
+    },
+  ],
+  [
+    "versionDiffStream",
+    async (fs) => {
+      const [head] = (await fs.listHistory({ limit: 1 })).entries;
+      for await (const _ of fs.versionDiffStream(head!.versionId)) {
+        // drain
+      }
+    },
+  ],
+  ["getLastModified", (fs) => fs.getLastModified()],
+  [
+    "writeFileWithBase written",
+    async (fs, k) => {
+      const path = `/copies/wb${k}.md`;
+      await fs.writeFile(path, "base\n");
+      return fs.writeFileWithBase(path, `next ${Math.random()}\n`, {
+        base: { content: "base\n" },
+      });
+    },
+  ],
+  [
+    "writeFileWithBase null base",
+    (fs) =>
+      fs.writeFileWithBase(`/copies/nb${Math.random()}.md`, "n\n", {
+        base: null,
+      }),
+  ],
+  ["init (initialized)", (fs) => fs.init()],
+  [
+    "collectOrphanBlobs (candidates)",
+    (fs) => fs.collectOrphanBlobs({ minAgeMs: 3_600_000 }),
+  ],
+  [
+    "indexChunkEmbeddings (all cached)",
+    () =>
+      new PgFileSystem({
+        db: capturing,
+        workspaceId: "ws",
+        embed: async (texts) => texts.map(() => [1, 0.5, 0.2]),
+        embeddingDimensions: 3,
+      }).indexChunkEmbeddings(),
+  ],
 ];
 
 function literal(p: SqlParam): string {

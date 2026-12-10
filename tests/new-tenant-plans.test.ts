@@ -251,6 +251,40 @@ describe("plans for a workspace the statistics do not know", () => {
     ["readFile through 3 links", 4, (h) => h.readFile("/links/l2")],
     ["realpath through 3 links", 4, (h) => h.realpath("/links/l2")],
     ["diff", FILES, (h) => h.diff("fork")],
+    ["diffCount", FILES, (h) => h.diffCount("fork")],
+    [
+      "diffStream (batches of 10)",
+      FILES,
+      async (h) => {
+        let n = 0;
+        for await (const _ of h.diffStream("fork", { batchSize: 10 })) {
+          n++;
+        }
+        return n;
+      },
+    ],
+    [
+      "versionDiffStream (big version, batches of 100)",
+      BIG,
+      async () => {
+        const f = fork("big");
+        const [head] = (await f.listHistory({ limit: 1 })).entries;
+        let n = 0;
+        for await (const _ of f.versionDiffStream(head!.versionId, {
+          batchSize: 100,
+        })) {
+          n++;
+        }
+        return n;
+      },
+    ],
+    ["readFileChunks", 1, (h) => h.readFileChunks(pathOf(9))],
+    ["getLastModified", 1, (h) => h.getLastModified()],
+    [
+      "collectOrphanBlobs (candidates)",
+      FILES,
+      (h) => h.collectOrphanBlobs({ minAgeMs: 3_600_000 }),
+    ],
     ["grepCount", FILES, (h) => h.grepCount("TODO revisit", { path: "/" })],
     ["grepFiles", FILES, (h) => h.grepFiles("TODO revisit", { path: "/" })],
     [
