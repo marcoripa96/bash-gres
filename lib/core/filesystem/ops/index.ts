@@ -1,6 +1,5 @@
 export { cherryPick } from "./cherry-pick.js";
-export { deleteVersion } from "./delete-version.js";
-export { deleteVersionById } from "./delete-version-by-id.js";
+export { deleteVersion, deleteVersionStatement } from "./delete-version.js";
 export { detach } from "./detach.js";
 export { diff } from "./diff.js";
 export { diffCount } from "./diff-count.js";

@@ -29,15 +29,24 @@ await setup(raw, {
 const embed = async (texts: string[]): Promise<number[][]> =>
   texts.map((t) => [(t.length % 7) + 1, t.includes("hello") ? 1 : 0.1, 0.5]);
 const c = { n: 0, tx: 0 };
+/** RT_TRACE=1: each statement's first line, as it is counted. */
+const trace = process.env["RT_TRACE"]
+  ? (kind: string, t = "") =>
+      console.log(
+        `    ${kind} ${t.trim().split("\n")[0]!.replaceAll(/\s+/gu, " ").slice(0, 100)}`
+      )
+  : () => {};
 function counting(inner: SqlClient, inTx = false): SqlClient {
   return {
     query: (t, p) => {
       c.n++;
+      trace(inTx ? "tx" : "q", t);
       return inner.query(t, p);
     },
     transaction: (fn) => {
       c.n += 2;
       c.tx++;
+      trace("BEGIN+COMMIT");
       return inner.transaction((tx) => fn(counting(tx, true)));
     },
     ...(inTx
@@ -45,6 +54,7 @@ function counting(inner: SqlClient, inTx = false): SqlClient {
       : {
           queryWithSettings: (s, t, p) => {
             c.n++;
+            trace("qs", t);
             return queryWithSettings(inner, s, t, p);
           },
         }),

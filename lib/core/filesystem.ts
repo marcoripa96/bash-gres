@@ -37,7 +37,7 @@ import type { VersionIdParam } from "./filesystem/internals/version-sql.js";
 import { filesystemOpsContext } from "./filesystem/ops/context.js";
 import type { FilesystemOpsContext } from "./filesystem/ops/context.js";
 import {
-  deleteVersionById,
+  deleteVersionStatement,
   installFilesystemOps,
   removeVersionRoot,
 } from "./filesystem/ops/index.js";
@@ -407,11 +407,20 @@ export class PgFileSystem extends FsFusedWritesBase {
     }
   }
 
+  /**
+   * Delete this handle's version, as `deleteVersion` deletes another one:
+   * one statement.
+   */
   async dispose(): Promise<void> {
-    await this.withWorkspace(async (tx) => {
-      const versionId = await this.getCurrentVersionId(tx);
-      await deleteVersionById(this[filesystemOpsContext](), tx, versionId);
-    });
+    const hard = this.historyRetention === "discard";
+    await this.withVersionOp({ tryBlobGuard: hard }, async (client) =>
+      deleteVersionStatement(
+        this[filesystemOpsContext](),
+        client,
+        { handle: await this.versionIdParam(client) },
+        hard
+      )
+    );
     this.cachedVersionId = null;
   }
 

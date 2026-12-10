@@ -24,7 +24,8 @@ export const versioned = op(
     }
 
     let versionRootId: number;
-    await ctx.withWorkspace(async (tx) => {
+    // A read: one statement sent with its settings.
+    await ctx.withReadOnlyWorkspace(async (tx) => {
       const rootLtree = pathToLtree(internal, ctx.workspaceId);
       const r = await tx.query<{ id: number }>(
         `SELECT id FROM fs_version_roots

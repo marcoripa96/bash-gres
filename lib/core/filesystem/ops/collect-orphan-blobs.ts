@@ -22,7 +22,7 @@ const sleep = (ms: number) =>
  * Blob `b` (of workspace `$1`) is unreferenced and older than the minimum
  * age in `minAgeParam` (milliseconds). The scalar subquery is never pulled up
  * into a join, so each blob gets one (workspace_id, blob_hash) index probe
- * that stops at the first reference (see delete-version-by-id).
+ * that stops at the first reference (see delete-version).
  */
 function orphanSql(minAgeParam: string): string {
   return `b.created_at < now() - ${minAgeParam}::float8 * interval '1 millisecond'
@@ -154,7 +154,7 @@ async function deleteLocked<TFs>(
            DELETE FROM fs_blobs b
            WHERE b.workspace_id = $1
              -- An uncorrelated ARRAY(...) runs once (InitPlan), so this stays
-             -- an index condition on fs_blobs_pkey (see delete-version-by-id).
+             -- an index condition on fs_blobs_pkey (see delete-version).
              AND b.hash = ANY(
                ARRAY(SELECT decode(h, 'hex') FROM unnest($2::text[]) AS h)
              )

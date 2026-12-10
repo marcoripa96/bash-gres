@@ -1,44 +1,54 @@
 import { BLOB_GUARD_HELD_SETTING } from "../../tx-settings.js";
-import { versionRootIdSql } from "../internals/version-sql.js";
+import type { SqlClient } from "../../types.js";
+import { versionIdSql, versionRootIdSql } from "../internals/version-sql.js";
+import type { VersionIdParam } from "../internals/version-sql.js";
 import { op } from "./context.js";
+import type { FilesystemOpsContext } from "./context.js";
 
 /**
- * Delete the version labeled `version` (not the current one): one
- * statement, sent with its settings in one round trip. A missing label is
- * a no-op.
- *
- * Under `historyRetention: "retain"` it is a soft delete (git-like branch
- * deletion: the label leaves the active namespace, the rows stay for
- * history). Under "discard" the version's entries, closure rows, merge
- * records and row go, and so do the blobs only it referenced, when the
- * blob guard could be taken exclusive ahead of the statement (no other
- * write transaction open in the workspace; else they are left to
- * `collectOrphanBlobs`). A version with child versions is refused.
- *
- * Both take the advisory version lock (`lockVersions`' key) on the target
- * before changing it.
+ * The version a delete targets: a live version by label, or the handle's
+ * own version (`dispose()`): `versionIdParam(client)`'s result, named
+ * through `versionIdSql`.
  */
-export const deleteVersion = op(async (ctx, version: string): Promise<void> => {
-  if (version === ctx.versionLabel) {
-    throw new Error(
-      `deleteVersion: cannot delete current version '${version}'`
-    );
-  }
-  const hard = ctx.historyRetention === "discard";
-  const status = await ctx.withVersionOp(
-    { tryBlobGuard: hard },
-    async (client) => {
-      const versionRootId = await ctx.versionRootIdParam(client);
-      const R = versionRootIdSql(2);
-      const head = `target AS MATERIALIZED (
+export type DeleteTarget = { label: string } | { handle: VersionIdParam };
+
+const CHILDREN_ERROR =
+  "deleteVersion: version has descendants; delete or squash them first";
+
+/**
+ * Delete one version in one statement on `client` (a `withVersionOp`
+ * client; `tryBlobGuard` with `hard`). `"missing"` when the target has no
+ * live row. Throws when it has child versions (hard delete only).
+ *
+ * Soft (`hard` false, historyRetention "retain"): git-like branch
+ * deletion: the label leaves the active namespace, the rows stay for
+ * history. Hard: the version's entries, closure rows, merge records and
+ * row go, and so do the blobs only it referenced, when the blob guard was
+ * taken exclusive ahead of the statement (no other write transaction open
+ * in the workspace; else they are left to `collectOrphanBlobs`). Both take
+ * the advisory version lock (`lockVersions`' key) on the target before
+ * changing it.
+ */
+export async function deleteVersionStatement<TFs>(
+  ctx: FilesystemOpsContext<TFs>,
+  client: SqlClient,
+  target: DeleteTarget,
+  hard: boolean
+): Promise<"ok" | "missing"> {
+  const versionRootId = await ctx.versionRootIdParam(client);
+  const R = versionRootIdSql(2);
+  const byLabel = "label" in target;
+  const key = byLabel ? target.label : target.handle;
+  const head = `target AS MATERIALIZED (
            SELECT id FROM fs_versions
-           WHERE workspace_id = $1 AND version_root_id = ${R} AND label = $3
+           WHERE workspace_id = $1 AND version_root_id = ${R}
+             AND ${byLabel ? "label = $3" : `id = ${versionIdSql(3)}`}
              AND deleted_at IS NULL
            LIMIT 1
          )`;
-      const r = await client.query<{ status: string }>(
-        hard
-          ? `WITH ${head},
+  const r = await client.query<{ status: string }>(
+    hard
+      ? `WITH ${head},
          status AS MATERIALIZED (
            SELECT CASE
              WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'missing'
@@ -102,7 +112,7 @@ export const deleteVersion = op(async (ctx, version: string): Promise<void> => {
              ) IS NULL
          )
          SELECT (SELECT s FROM status) AS status`
-          : `WITH ${head},
+      : `WITH ${head},
          adv AS MATERIALIZED (
            SELECT pg_advisory_xact_lock(hashtext($1), id::int) FROM target
          ),
@@ -113,14 +123,29 @@ export const deleteVersion = op(async (ctx, version: string): Promise<void> => {
          )
          SELECT CASE WHEN EXISTS (SELECT 1 FROM target) THEN 'ok'
                      ELSE 'missing' END AS status`,
-        [ctx.workspaceId, versionRootId, version]
-      );
-      return r.rows[0]!.status;
-    }
+    [ctx.workspaceId, versionRootId, key]
   );
+  const status = r.rows[0]!.status;
   if (status === "children") {
+    throw new Error(CHILDREN_ERROR);
+  }
+  return status === "ok" ? "ok" : "missing";
+}
+
+/**
+ * Delete the version labeled `version` (not the current one): one
+ * statement, sent with its settings in one round trip. A missing label is
+ * a no-op. Soft under `historyRetention: "retain"`, hard under "discard";
+ * a version with child versions is refused (see `deleteVersionStatement`).
+ */
+export const deleteVersion = op(async (ctx, version: string): Promise<void> => {
+  if (version === ctx.versionLabel) {
     throw new Error(
-      `deleteVersion: version has descendants; delete or squash them first`
+      `deleteVersion: cannot delete current version '${version}'`
     );
   }
+  const hard = ctx.historyRetention === "discard";
+  await ctx.withVersionOp({ tryBlobGuard: hard }, (client) =>
+    deleteVersionStatement(ctx, client, { label: version }, hard)
+  );
 });
