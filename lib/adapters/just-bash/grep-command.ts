@@ -480,7 +480,13 @@ function joinDisplay(display: string, rel: string): string {
   if (rel === "") {
     return display;
   }
-  return display.endsWith("/") ? display + rel : `${display}/${rel}`;
+  // As gnulib's fts: trailing slashes cut to one past two characters
+  // (`d//` gives `d/a`, `//` stays).
+  let dir = display;
+  while (dir.length > 2 && dir.endsWith("//")) {
+    dir = dir.slice(0, -1);
+  }
+  return dir.endsWith("/") ? dir + rel : `${dir}/${rel}`;
 }
 
 /** An argument after `stat`: what to search, or why not. */

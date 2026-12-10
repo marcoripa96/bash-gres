@@ -294,6 +294,10 @@ add("options", { in: "abchelloabc\n" }, "grep -e '^hello' -e 'hello$' in");
   add("r-dot", d, "grep -r aaa", { cwd: "dir" });
   add("r-dot", d, "grep -r aaa < a", { cwd: "dir" });
   add("r-dot", d, "grep -r aaa *", { cwd: "dir" });
+  // Not in GNU's script: fts cuts an argument's trailing slashes to one.
+  add("r-dot", d, "grep -r aaa dir//");
+  add("r-dot", d, "grep -r aaa dir///");
+  add("r-dot", d, "grep -r aaa ./dir/");
 }
 
 // -- match-lines

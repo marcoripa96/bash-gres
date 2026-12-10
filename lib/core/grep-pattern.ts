@@ -224,6 +224,21 @@ const WORD_ESCAPES: Record<string, string> = {
  * Copy a bracket expression starting at `pattern[start] === "["`. Returns
  * the ARE text and the index after the closing `]`.
  */
+const POSIX_CLASSES = new Set([
+  "alnum",
+  "alpha",
+  "blank",
+  "cntrl",
+  "digit",
+  "graph",
+  "lower",
+  "print",
+  "punct",
+  "space",
+  "upper",
+  "xdigit",
+]);
+
 function convertBracket(
   pattern: string,
   start: number
@@ -256,6 +271,11 @@ function convertBracket(
       const close = pattern.indexOf(`${kind}]`, i + 2);
       if (close === -1) {
         throw new GrepPatternError("Unmatched [, [^, [:, [., or [=");
+      }
+      // ARE reads [[:<:]] / [[:>:]] as word boundaries; GNU knows the POSIX
+      // classes only.
+      if (kind === ":" && !POSIX_CLASSES.has(pattern.slice(i + 2, close))) {
+        throw new GrepPatternError("Invalid character class name");
       }
       out += pattern.slice(i, close + 2);
       i = close + 2;
