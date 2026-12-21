@@ -78,7 +78,8 @@ export const fetchDiff = op(
     checkRoot?: VersionIdParam
   ): Promise<{
     entries: VersionDiffEntry[];
-    lastLtree: string | null;
+    /** Each entry's encoded path, in order: a keyset cursor. */
+    ltrees: string[];
     /** False when `theirs` is a label no live version has (no entries then). */
     theirsFound: boolean;
     missingIds: number[];
@@ -259,7 +260,7 @@ export const fetchDiff = op(
     if (result.rows[0]?.their_missing === true) {
       return {
         entries: [],
-        lastLtree: null,
+        ltrees: [],
         theirsFound: false,
         missingIds: [],
       };
@@ -270,7 +271,7 @@ export const fetchDiff = op(
         (id): id is number => typeof id === "number" && !found.has(id)
       );
       if (missingIds.length > 0) {
-        return { entries: [], lastLtree: null, theirsFound: true, missingIds };
+        return { entries: [], ltrees: [], theirsFound: true, missingIds };
       }
     }
     const rows =
@@ -311,7 +312,11 @@ export const fetchDiff = op(
       }
       entries.push(entry);
     }
-    const lastLtree = rows.length > 0 ? rows.at(-1)!.path : null;
-    return { entries, lastLtree, theirsFound: true, missingIds: [] };
+    return {
+      entries,
+      ltrees: rows.map((r) => r.path),
+      theirsFound: true,
+      missingIds: [],
+    };
   }
 );

@@ -36,30 +36,32 @@ export const versionDiffStream = op(async function* versionDiffStream(
 
   const batch = (from: string | null) =>
     ctx.withReadOnlyWorkspace(async (tx) => {
-      const { entries, lastLtree, found } = await fetchVersionChanges(
+      const { entries, ltrees, found } = await fetchVersionChanges(
         ctx,
         tx,
         versionId,
         { root: await ctx.versionRootIdParam(tx) },
         scopeLtree,
-        { cursor: from, limit: batchSize },
+        // One row past the batch says whether another follows (with
+        // content, its blobs are read again by the next batch).
+        { cursor: from, limit: batchSize + 1 },
         false,
         contentMode
       );
       if (!found) {
         throw notFound(versionId);
       }
-      return { entries, lastLtree };
+      return { entries, ltrees };
     });
   let cursor: string | null = null;
   while (true) {
-    const { entries, lastLtree } = await batch(cursor);
-    for (const entry of entries) {
+    const { entries, ltrees } = await batch(cursor);
+    for (const entry of entries.slice(0, batchSize)) {
       yield entry;
     }
-    if (entries.length < batchSize) {
+    if (entries.length <= batchSize) {
       return;
     }
-    cursor = lastLtree;
+    cursor = ltrees[batchSize - 1]!;
   }
 });

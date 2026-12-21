@@ -35,23 +35,26 @@ export const diffStream = op(async function* diffStream(
   const contentMode = diffContentMode(opts);
   let cursor: string | null = null;
   while (true) {
+    // One row past the batch says whether another follows, so the stream
+    // ends without a statement that finds nothing. (With content, that
+    // row's blobs are read again by the next batch: one pair per batch.)
     const {
       entries,
-      lastLtree,
-    }: { entries: VersionDiffEntry[]; lastLtree: string | null } =
+      ltrees,
+    }: { entries: VersionDiffEntry[]; ltrees: string[] } =
       await fetchDiffByLabel(
         ctx,
         other,
         scopeLtree,
-        { cursor, limit: batchSize },
+        { cursor, limit: batchSize + 1 },
         contentMode
       );
-    for (const entry of entries) {
+    for (const entry of entries.slice(0, batchSize)) {
       yield entry;
     }
-    if (entries.length < batchSize) {
+    if (entries.length <= batchSize) {
       return;
     }
-    cursor = lastLtree;
+    cursor = ltrees[batchSize - 1]!;
   }
 });

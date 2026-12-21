@@ -150,7 +150,8 @@ export const fetchVersionChanges = op(
     contentMode: DiffContentMode = NO_DIFF_CONTENT
   ): Promise<{
     entries: VersionDiffEntry[];
-    lastLtree: string | null;
+    /** Each entry's encoded path, in order: a keyset cursor. */
+    ltrees: string[];
     found: boolean;
   }> => {
     const withContent = needsBlobContent(contentMode) && !pathsOnly;
@@ -264,7 +265,7 @@ export const fetchVersionChanges = op(
 
     const result = await tx.query<ChangeRow & { found?: boolean }>(sql, params);
     if (result.rows[0]?.found === false) {
-      return { entries: [], lastLtree: null, found: false };
+      return { entries: [], ltrees: [], found: false };
     }
     const rows =
       lookup === "" ? result.rows : result.rows.filter((r) => r.path !== null);
@@ -306,7 +307,6 @@ export const fetchVersionChanges = op(
       }
       return entry;
     });
-    const lastLtree = rows.length > 0 ? rows.at(-1)!.path : null;
-    return { entries, lastLtree, found: true };
+    return { entries, ltrees: rows.map((r) => r.path), found: true };
   }
 );

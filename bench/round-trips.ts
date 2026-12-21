@@ -401,7 +401,7 @@ await R(
   otherWithThree
 );
 await R(
-  "diffStream (3 batches of 1, +1 empty)",
+  "diffStream (3 changes, batches of 1)",
   (fs) => drain(fs.diffStream("other", { batchSize: 1 })),
   otherWithThree
 );

@@ -20,7 +20,7 @@ export async function fetchDiffByLabel<TFs>(
   scopeLtree: string,
   page: { cursor: string | null; limit: number } | null,
   contentMode: DiffContentMode
-): Promise<{ entries: VersionDiffEntry[]; lastLtree: string | null }> {
+): Promise<{ entries: VersionDiffEntry[]; ltrees: string[] }> {
   return ctx.withReadOnlyWorkspace(async (tx) => {
     const ours = await ctx.versionIdParam(tx);
     const root = await ctx.versionRootIdParam(tx);
@@ -67,7 +67,7 @@ export async function fetchDiffByLabel<TFs>(
         `Version '${other}' does not exist in workspace '${ctx.workspaceId}'.`
       );
     }
-    return { entries: result.entries, lastLtree: result.lastLtree };
+    return { entries: result.entries, ltrees: result.ltrees };
   });
 }
 

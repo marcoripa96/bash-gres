@@ -267,6 +267,13 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
 
       expect(streamed.map((d) => d.path)).toEqual(flat.map((d) => d.path));
       expect(streamed.map((d) => d.change)).toEqual(flat.map((d) => d.change));
+
+      // Batches that divide the diff exactly: none repeated, none missed.
+      const exact: string[] = [];
+      for await (const e of a.diffStream("b", { batchSize: 5 })) {
+        exact.push(e.path);
+      }
+      expect(exact).toEqual(flat.map((d) => d.path));
     });
 
     it("clamps batchSize and still terminates on small diffs", async () => {

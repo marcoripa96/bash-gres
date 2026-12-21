@@ -449,13 +449,31 @@ describe.each(TEST_ADAPTERS)("read round trips [%s]", (_name, factory) => {
         }
         return paths;
       };
-      // Two changes, batches of one: two full batches and an empty one.
+      // Two changes, batches of one: each batch fetches one row past it,
+      // so the second ends the stream (no empty batch).
       const stream = await roundTrips(client, (fs) =>
         drain(fs.diffStream("other", { batchSize: 1 }))
       );
       expect(stream).toEqual({
-        cold: 3,
-        warm: 3,
+        cold: 2,
+        warm: 2,
+        result: ["/d/a.txt", "/d/b.txt"],
+      });
+      // Batches of two: the one batch holds both, the stream ends there.
+      const exact = await roundTrips(client, (fs) =>
+        drain(fs.diffStream("other", { batchSize: 2 }))
+      );
+      expect(exact).toEqual({
+        cold: 1,
+        warm: 1,
+        result: ["/d/a.txt", "/d/b.txt"],
+      });
+      const versionBatches = await roundTrips(client, (fs) =>
+        drain(fs.versionDiffStream(toId, { batchSize: 1 }))
+      );
+      expect(versionBatches).toEqual({
+        cold: 2,
+        warm: 2,
         result: ["/d/a.txt", "/d/b.txt"],
       });
       const one = await roundTrips(client, (fs) =>
