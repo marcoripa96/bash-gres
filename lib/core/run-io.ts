@@ -1,10 +1,5 @@
-import type {
-  QueryResult,
-  SqlClient,
-  SqlParam,
-  TxPlan,
-  TxSettings,
-} from "./types.js";
+import type { SqlClient } from "./types.js";
+import { wrapSqlClient } from "./wrap-sql-client.js";
 
 /**
  * Runs one piece of driver I/O. See `PgFileSystemOptions.runIo`.
@@ -13,23 +8,10 @@ export type RunIo = <T>(io: () => Promise<T>) => Promise<T>;
 
 /** `client` with every call run through `runIo`, transactions included. */
 export function runIoSqlClient(client: SqlClient, runIo: RunIo): SqlClient {
-  const wrapped: SqlClient = {
-    query: <T = Record<string, unknown>>(text: string, params?: SqlParam[]) =>
-      runIo(() => client.query<T>(text, params)),
-    transaction: <U>(fn: (tx: SqlClient) => Promise<U>) =>
-      runIo(() => client.transaction((tx) => fn(runIoSqlClient(tx, runIo)))),
-  };
-  const withSettings = client.queryWithSettings?.bind(client);
-  if (withSettings) {
-    wrapped.queryWithSettings = <T = Record<string, unknown>>(
-      settings: TxSettings,
-      text: string,
-      params?: SqlParam[],
-      plan?: TxPlan
-    ): Promise<QueryResult<T>> =>
-      runIo(() => withSettings<T>(settings, text, params, plan));
-  }
-  return wrapped;
+  return wrapSqlClient(client, {
+    statement: (send) => runIo(send),
+    transaction: (run) => runIo(run),
+  });
 }
 
 const SANDBOX_HINT =
@@ -60,20 +42,8 @@ export function sandboxHintSqlClient(client: SqlClient): SqlClient {
     p.catch((error: unknown) => {
       throw withSandboxHint(error);
     });
-  const wrapped: SqlClient = {
-    query: (text, params) => hint(client.query(text, params)),
-    transaction: (fn) =>
-      hint(client.transaction((tx) => fn(sandboxHintSqlClient(tx)))),
-  };
-  const withSettings = client.queryWithSettings?.bind(client);
-  if (withSettings) {
-    wrapped.queryWithSettings = <T = Record<string, unknown>>(
-      settings: TxSettings,
-      text: string,
-      params?: SqlParam[],
-      plan?: TxPlan
-    ): Promise<QueryResult<T>> =>
-      hint(withSettings<T>(settings, text, params, plan));
-  }
-  return wrapped;
+  return wrapSqlClient(client, {
+    statement: (send) => hint(send()),
+    transaction: (run) => hint(run()),
+  });
 }

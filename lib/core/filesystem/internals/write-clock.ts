@@ -1,12 +1,7 @@
 import { monotonicNow } from "../../monotonic-now.js";
 import { guardsWrite } from "../../tx-settings.js";
-import type {
-  QueryResult,
-  SqlClient,
-  SqlParam,
-  TxPlan,
-  TxSettings,
-} from "../../types.js";
+import type { SqlClient, TxPlan } from "../../types.js";
+import { wrapSqlClient } from "../../wrap-sql-client.js";
 
 /**
  * When the stat cache (`statCacheMs`) may trust what a listing read: no
@@ -117,27 +112,11 @@ export function clockedSqlClient(
   client: SqlClient,
   workspaceId: string
 ): SqlClient {
-  const wrapped: SqlClient = {
-    query: <T = Record<string, unknown>>(text: string, params?: SqlParam[]) =>
-      isRead(text)
-        ? client.query<T>(text, params)
-        : tracked(workspaceId, () => client.query<T>(text, params)),
-    transaction: <U>(fn: (tx: SqlClient) => Promise<U>) =>
-      tracked(workspaceId, () => client.transaction(fn)),
-  };
-  const withSettings = client.queryWithSettings?.bind(client);
-  if (withSettings) {
-    wrapped.queryWithSettings = <T = Record<string, unknown>>(
-      settings: TxSettings,
-      text: string,
-      params?: SqlParam[],
-      plan?: TxPlan
-    ): Promise<QueryResult<T>> =>
-      isRead(text, plan)
-        ? withSettings<T>(settings, text, params, plan)
-        : tracked(workspaceId, () =>
-            withSettings<T>(settings, text, params, plan)
-          );
-  }
-  return wrapped;
+  return wrapSqlClient(client, {
+    statement: (send, { text, plan }) =>
+      isRead(text, plan) ? send() : tracked(workspaceId, send),
+    transaction: (run) => tracked(workspaceId, run),
+    // The transaction counts as one write, its statements inside it.
+    inTransaction: null,
+  });
 }
