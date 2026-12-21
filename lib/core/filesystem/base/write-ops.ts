@@ -7,6 +7,7 @@ import {
   pathToLtree,
 } from "../../path-encoding.js";
 import { validateEmbedding } from "../../search.js";
+import { PLAN_APPLIED_SQL } from "../../tx-settings.js";
 import type {
   CpOptions,
   MkdirOptions,
@@ -833,42 +834,8 @@ export class FsWriteOpsBase extends FsVisibilityBase {
     tx: SqlClient,
     blobs: { hash: Uint8Array; chunks: MarkdownChunk[] }[]
   ): Promise<void> {
-    const rows = blobs.flatMap(({ hash, chunks }) =>
-      chunks.map((chunk) => ({ hash, chunk }))
-    );
-    // 7 params a row: 4000 rows stay well under Postgres's 65535.
-    for (const batch of boundedBatches(
-      rows,
-      4000,
-      (r) => r.chunk.content.length
-    )) {
-      const params: SqlParam[] = [this.workspaceId];
-      const values: string[] = [];
-      for (const { hash, chunk } of batch) {
-        const idx = params.length + 1;
-        values.push(
-          `($1, $${idx}::bytea, $${idx + 1}::int, $${idx + 2}::int, $${idx + 3}::int, $${idx + 4}::text, $${idx + 5}::text, $${idx + 6}::bytea)`
-        );
-        params.push(
-          hash,
-          chunk.index,
-          chunk.startLine,
-          chunk.endLine,
-          chunk.headingPath,
-          chunk.content,
-          sha256(new TextEncoder().encode(chunk.content))
-        );
-      }
-      // ON CONFLICT DO NOTHING: a concurrent writer of the same blob may have
-      // raced past the existence probe; both compute identical rows.
-      await tx.query(
-        `INSERT INTO fs_blob_chunks
-           (workspace_id, blob_hash, chunk_index, start_line, end_line,
-            heading_path, content, content_hash)
-         VALUES ${values.join(", ")}
-         ON CONFLICT (workspace_id, blob_hash, chunk_index) DO NOTHING`,
-        params
-      );
+    for (const s of chunkInsertStatements(this.workspaceId, blobs)) {
+      await tx.query(s.text, s.params);
     }
   }
 
@@ -1582,4 +1549,68 @@ export function rethrowMissingEmbeddingTable(e: unknown): never {
     );
   }
   throw e;
+}
+
+/**
+ * The multi-row inserts of many blobs' chunk rows (none for an empty set):
+ * 7 params a row, 4000 rows a statement, well under Postgres's 65535.
+ * `gated`: the rows of a blob no longer stored are skipped (a blob read in
+ * an earlier statement can be collected meanwhile), and the statement
+ * selects `PLAN_APPLIED_SQL`, for a client whose plan takes the blob guard.
+ */
+export function chunkInsertStatements(
+  workspaceId: string,
+  blobs: { hash: Uint8Array; chunks: MarkdownChunk[] }[],
+  opts: { gated?: boolean } = {}
+): { text: string; params: SqlParam[] }[] {
+  const rows = blobs.flatMap(({ hash, chunks }) =>
+    chunks.map((chunk) => ({ hash, chunk }))
+  );
+  const columns = `(workspace_id, blob_hash, chunk_index, start_line, end_line,
+            heading_path, content, content_hash)`;
+  const statements: { text: string; params: SqlParam[] }[] = [];
+  for (const batch of boundedBatches(
+    rows,
+    4000,
+    (r) => r.chunk.content.length
+  )) {
+    const params: SqlParam[] = [workspaceId];
+    const values: string[] = [];
+    for (const { hash, chunk } of batch) {
+      const n = params.length + 1;
+      const p = (k: number) => `$${n + k}`;
+      values.push(
+        `($1, ${p(0)}::bytea, ${p(1)}::int, ${p(2)}::int, ${p(3)}::int, ${p(4)}::text, ${p(5)}::text, ${p(6)}::bytea)`
+      );
+      params.push(
+        hash,
+        chunk.index,
+        chunk.startLine,
+        chunk.endLine,
+        chunk.headingPath,
+        chunk.content,
+        sha256(new TextEncoder().encode(chunk.content))
+      );
+    }
+    // ON CONFLICT DO NOTHING: a concurrent writer of the same blob may have
+    // raced past the existence probe; both compute identical rows.
+    const text = opts.gated
+      ? `WITH ins AS (
+           INSERT INTO fs_blob_chunks ${columns}
+           SELECT * FROM (VALUES ${values.join(", ")}) v ${columns}
+           WHERE EXISTS (
+             SELECT 1 FROM fs_blobs b
+             WHERE b.workspace_id = $1 AND b.hash = v.blob_hash
+             OFFSET 0
+           )
+           ON CONFLICT (workspace_id, blob_hash, chunk_index) DO NOTHING
+         )
+         SELECT ${PLAN_APPLIED_SQL} AS plan_applied`
+      : `INSERT INTO fs_blob_chunks
+           ${columns}
+         VALUES ${values.join(", ")}
+         ON CONFLICT (workspace_id, blob_hash, chunk_index) DO NOTHING`;
+    statements.push({ text, params });
+  }
+  return statements;
 }

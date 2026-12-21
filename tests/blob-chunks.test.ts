@@ -7,9 +7,12 @@ import {
   beforeEach,
 } from "bun:test";
 
+import { chunkMarkdown } from "../lib/core/chunking.js";
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { chunkInsertStatements } from "../lib/core/filesystem/base/write-ops.js";
+import { queryWithSettings } from "../lib/core/tx-settings.js";
 import { SqlError } from "../lib/core/types.js";
-import type { TraceEvent } from "../lib/core/types.js";
+import type { SqlParam, TraceEvent, TxPlan } from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
@@ -47,6 +50,28 @@ const PAGE = [
   "",
   "Two hundred people.",
 ].join("\n");
+
+/** A statement 1, one sent with its settings 1, a transaction 2 (BEGIN, COMMIT). */
+function counting(
+  inner: SqlClient,
+  counter: { n: number; plans?: (TxPlan | undefined)[] }
+): SqlClient {
+  return {
+    query: (text: string, params?: SqlParam[]) => {
+      counter.n++;
+      return inner.query(text, params);
+    },
+    transaction: (fn) => {
+      counter.n += 2;
+      return inner.transaction((tx) => fn(counting(tx, counter)));
+    },
+    queryWithSettings: (settings, text, params, plan) => {
+      counter.n++;
+      counter.plans?.push(plan);
+      return queryWithSettings(inner, settings, text, params, plan);
+    },
+  };
+}
 
 async function chunkRowCount(
   client: SqlClient,
@@ -312,6 +337,76 @@ describe.each(TEST_ADAPTERS)("fs_blob_chunks [%s]", (_name, factory) => {
       expect((await excluded.backfillChunks()).blobs).toBe(1);
       const chunks = await excluded.readFileChunks("/keep.md");
       expect(chunks.length).toBeGreaterThan(0);
+    });
+
+    it("one round trip with nothing to chunk, two with blobs, cold or warm", async () => {
+      const plain = new PgFileSystem({ db: client, workspaceId: WS });
+      await plain.init();
+      for (const warm of [false, true]) {
+        await plain.writeFile("/doc.md", `# Doc\n\n${warm}`);
+        const counter = { n: 0, plans: [] as (TxPlan | undefined)[] };
+        const chunked = new PgFileSystem({
+          db: counting(client, counter),
+          workspaceId: WS,
+          chunking: true,
+        });
+        if (warm) {
+          await chunked.exists("/");
+          counter.n = 0;
+        }
+        counter.plans = [];
+        expect((await chunked.backfillChunks()).blobs).toBe(1);
+        expect(counter.n).toBe(2);
+        // The insert settles after its COMMIT, under the blob guard.
+        expect(counter.plans.at(-1)).toMatchObject({
+          blobGuard: "shared",
+          write: true,
+        });
+        counter.n = 0;
+        expect(await chunked.backfillChunks()).toEqual({ blobs: 0, chunks: 0 });
+        expect(counter.n).toBe(1);
+      }
+    });
+
+    it("rows past one insert go in one transaction, all of them", async () => {
+      const plain = new PgFileSystem({ db: client, workspaceId: WS });
+      await plain.init();
+      await plain.writeFiles(
+        Array.from({ length: 4001 }, (_, i) => ({
+          path: `/many/${i}.md`,
+          content: `# Page ${i}\n\nbody ${i}`,
+        }))
+      );
+      const counter = { n: 0 };
+      const chunked = new PgFileSystem({
+        db: counting(client, counter),
+        workspaceId: WS,
+        chunking: true,
+      });
+      await chunked.exists("/");
+      counter.n = 0;
+      const result = await chunked.backfillChunks();
+      expect(result.blobs).toBe(4001);
+      expect(result.chunks).toBeGreaterThan(4000);
+      expect(await chunkRowCount(client, WS)).toBe(result.chunks);
+      // The read; BEGIN, settings, the two inserts, COMMIT.
+      expect(counter.n).toBe(6);
+    });
+
+    it("skips the rows of a blob collected since the read", async () => {
+      const statements = chunkInsertStatements(
+        WS,
+        [
+          {
+            hash: new Uint8Array(32).fill(7),
+            chunks: chunkMarkdown("# Gone\n\nno blob row", {}),
+          },
+        ],
+        { gated: true }
+      );
+      expect(statements).toHaveLength(1);
+      await client.query(statements[0]!.text, statements[0]!.params);
+      expect(await chunkRowCount(client, WS)).toBe(0);
     });
 
     it("requires the chunking option and write permission", async () => {

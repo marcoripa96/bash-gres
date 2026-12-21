@@ -1,4 +1,4 @@
-import type { ChunkingOptions, MarkdownChunk } from "../../chunking.js";
+import type { ChunkingOptions } from "../../chunking.js";
 import type {
   PromoteOptions,
   PromoteResult,
@@ -76,15 +76,11 @@ export interface FilesystemOpsContext<TFs> {
     tx: SqlClient,
     blobs: { hash: Uint8Array; text: string }[]
   ) => Promise<void>;
-  /** Insert already-split chunk rows in multi-row statements. */
-  insertChunkRows: (
-    tx: SqlClient,
-    blobs: { hash: Uint8Array; chunks: MarkdownChunk[] }[]
-  ) => Promise<void>;
   /**
    * A client for one write statement sent alone: its settings take the
    * blob guard shared, as a write transaction's first statement does (its
-   * statement must select PLAN_APPLIED_SQL). In a facade, its transaction.
+   * statement must select PLAN_APPLIED_SQL), and the call settles after its
+   * COMMIT (`write`). In a facade, its transaction.
    */
   guardedStatementClient: () => SqlClient;
 

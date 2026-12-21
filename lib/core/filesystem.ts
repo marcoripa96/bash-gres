@@ -217,9 +217,9 @@ export class PgFileSystem extends FsFusedWritesBase {
       visibleEntriesSql: (paramStart) =>
         visibleEntriesSql(self.excludes, self.mounts, paramStart),
       chunkBlobs: (tx, blobs) => self.chunkBlobs(tx, blobs),
-      insertChunkRows: (tx, blobs) => self.insertChunkRowsFor(tx, blobs),
       guardedStatementClient: () =>
-        self.txClient ?? self.readClientWith([], { blobGuard: "shared" }),
+        self.txClient ??
+        self.readClientWith([], { blobGuard: "shared", write: true }),
       guardRead: (userPath) => self.guardRead(userPath),
       isHiddenFromReads: (internalPath) => self.isHiddenFromReads(internalPath),
       resolveLinkTargetPath: (linkPath, target) =>

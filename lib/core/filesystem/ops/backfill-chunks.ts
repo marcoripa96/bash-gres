@@ -2,7 +2,10 @@ import { chunkMarkdown } from "../../chunking.js";
 import { pathToLtree } from "../../path-encoding.js";
 import type { BackfillChunksResult } from "../../types.js";
 import { FsError } from "../../types.js";
-import { rethrowMissingChunkTable } from "../base/write-ops.js";
+import {
+  chunkInsertStatements,
+  rethrowMissingChunkTable,
+} from "../base/write-ops.js";
 import { op } from "./context.js";
 
 /**
@@ -11,8 +14,15 @@ import { op } from "./context.js";
  * projection the searches use — shadowed blobs and other versions' content
  * don't count) that have no chunk rows yet. Honors the instance's
  * excludes/mounts. Content-addressed, so it never re-chunks and is safe
- * to re-run; runs in one transaction. Requires the `chunking` option,
- * since the rows it writes must match what the write path would produce.
+ * to re-run. Requires the `chunking` option, since the rows it writes must
+ * match what the write path would produce.
+ *
+ * One statement reads the blobs (nothing to chunk: one round trip); their
+ * rows go in one more, sent with the blob guard shared, skipping a blob
+ * collected meanwhile. Rows past one insert's bounds go in one
+ * transaction: a blob left with part of its rows would never be chunked
+ * again (the probe sees rows). The counts are of what the read found,
+ * including a blob the insert then skipped.
  */
 export const backfillChunks = op(async (ctx): Promise<BackfillChunksResult> => {
   if (!ctx.chunking) {
@@ -23,8 +33,8 @@ export const backfillChunks = op(async (ctx): Promise<BackfillChunksResult> => {
   if (!ctx.writable) {
     throw new FsError("EPERM", "read-only file system", "/");
   }
-  return ctx.withWorkspace(async (tx) => {
-    const versionId = await ctx.getCurrentVersionId(tx);
+  const rows = await ctx.withReadOnlyWorkspace(async (tx) => {
+    const versionId = await ctx.versionIdParam(tx);
     const scopeLtree = pathToLtree(ctx.toInternalPath("/"), ctx.workspaceId);
     const vis = ctx.visibleEntriesSql(4);
     let r;
@@ -57,14 +67,27 @@ export const backfillChunks = op(async (ctx): Promise<BackfillChunksResult> => {
     } catch (error) {
       rethrowMissingChunkTable(error);
     }
-    // Every blob's rows in multi-row inserts: the statement count follows
-    // the rows (4000 a statement), not the blobs.
-    const blobs = r.rows.map((row) => ({
-      hash: row.hash,
-      chunks: chunkMarkdown(row.content, ctx.chunking ?? undefined),
-    }));
-    await ctx.insertChunkRows(tx, blobs);
-    const chunks = blobs.reduce((n, b) => n + b.chunks.length, 0);
-    return { blobs: r.rows.length, chunks };
+    return r.rows;
   });
+  // Every blob's rows in multi-row inserts: the statement count follows
+  // the rows (4000 a statement), not the blobs.
+  const blobs = rows.map((row) => ({
+    hash: row.hash,
+    chunks: chunkMarkdown(row.content, ctx.chunking ?? undefined),
+  }));
+  const statements = chunkInsertStatements(ctx.workspaceId, blobs, {
+    gated: true,
+  });
+  if (statements.length === 1) {
+    const only = statements[0]!;
+    await ctx.guardedStatementClient().query(only.text, only.params);
+  } else if (statements.length > 1) {
+    await ctx.withWorkspace(async (tx) => {
+      for (const statement of statements) {
+        await tx.query(statement.text, statement.params);
+      }
+    });
+  }
+  const chunks = blobs.reduce((n, b) => n + b.chunks.length, 0);
+  return { blobs: rows.length, chunks };
 });
