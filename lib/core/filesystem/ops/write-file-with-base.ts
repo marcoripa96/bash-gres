@@ -33,11 +33,11 @@ const OP = "writeFileWithBase";
 /**
  * Write `content` at `path` if the file still holds what the caller started
  * from (`base`); otherwise hand base/ours/theirs to `resolve` and store what
- * it returns. The comparison and the write are one atomic step: the version
- * row is locked before the stored file is read, so no other write to the
- * version lands in between.
+ * it returns. The comparison and the write are one atomic step: a write
+ * lands only if the file still holds what was compared (the guarded
+ * statement below, or the version row locked before the read).
  *
- * Rules, against what is stored once the lock is held:
+ * Rules, against what is stored:
  *   - stored == content: `"unchanged"`, nothing written.
  *   - stored == base (an absent path or tombstone matches a `null` base):
  *     `"written"`.
@@ -59,10 +59,17 @@ const OP = "writeFileWithBase";
  * row only `WHERE xmin = <snapshot xmin>` (see `fastStatement`), so a write
  * that committed after the snapshot leaves it with nothing locked or
  * written. Under REPEATABLE READ or SERIALIZABLE the same race is a
- * serialization failure instead. Otherwise the slow path: lock (then the
- * same statement again when only a stale snapshot stopped it), else a
- * fresh-snapshot read, the resolver, and the write. `"unchanged"` writes
- * nothing and leaves `last_write_at` alone on both paths.
+ * serialization failure instead. A conflict in that statement's snapshot
+ * is decided there: without a resolver (or on a directory or symlink) it
+ * fails in one statement; with one, the resolver runs with nothing locked
+ * (it may be slow: a model call) and the merged content is written by the
+ * same guarded statement, with what the resolver saw as its base: two
+ * statements. Otherwise the slow path: lock (then the same statement again
+ * when only a stale snapshot stopped it), a fresh-snapshot read, the
+ * resolver (its earlier answer reused while the file is still what it saw,
+ * so it is asked again only when a write landed meanwhile), and the write.
+ * `"unchanged"` writes nothing and leaves `last_write_at` alone on both
+ * paths.
  */
 export const writeFileWithBase = op(
   async <TFs>(
@@ -91,8 +98,96 @@ export const writeFileWithBase = op(
         { ...target, ...on },
         internal,
         base.hash,
-        incoming
+        incoming,
+        // Without `on` (the first attempt): a conflict brings what the
+        // resolver needs, so it can be settled without a lock.
+        on
+          ? undefined
+          : {
+              texts: opts.resolve !== undefined,
+              baseFromStore: base.kind === "hash",
+            }
       );
+    };
+
+    /**
+     * The resolver's answer to `sides`, or the conflict error. Shared by
+     * the snapshot and the locked path, so both decide alike.
+     */
+    const settle = async (sides: {
+      shape: InternalEntryShape | null;
+      storedHex: string | null;
+      oursText: string | null;
+      baseFound: boolean;
+      baseText: string | null;
+      baseSize: number;
+    }): Promise<{ remove: true } | { content: string | Uint8Array }> => {
+      const fileType = sides.shape ? "file" : null;
+      if (!opts.resolve) {
+        throw new FsWriteConflictError(
+          userPath,
+          "no-resolver",
+          sides.storedHex,
+          fileType
+        );
+      }
+      let baseText: string | null = null;
+      if (base.kind === "content") {
+        baseText = blobText(
+          typeof base.content === "string"
+            ? { content: base.content, binary: null }
+            : { content: null, binary: base.content }
+        );
+      } else if (base.kind === "hash") {
+        if (!sides.baseFound) {
+          throw new FsBaseUnavailableError(userPath, base.hex);
+        }
+        ({ baseText } = sides);
+      }
+      const mode = sides.shape?.mode ?? 0o644;
+      const now = new Date();
+      const fileShape = (
+        hash: Uint8Array,
+        sizeBytes: number
+      ): InternalEntryShape => ({
+        type: "file",
+        blobHash: hash,
+        symlinkTarget: null,
+        mode,
+        sizeBytes,
+        mtime: now,
+      });
+      const resolution = checkResolution(
+        await opts.resolve({
+          path: userPath,
+          base:
+            base.kind === "absent"
+              ? null
+              : toMergeSide(
+                  fileShape(
+                    base.hash,
+                    base.kind === "content" ? base.size : sides.baseSize
+                  ),
+                  baseText
+                ),
+          ours: toMergeSide(sides.shape, sides.oursText),
+          theirs: toMergeSide(
+            fileShape(incoming.hash, incoming.sizeBytes),
+            blobText({ content: incoming.text, binary: incoming.binary })
+          ),
+        }),
+        OP,
+        userPath
+      );
+      if (resolution === null) {
+        throw new FsWriteConflictError(
+          userPath,
+          "declined",
+          sides.storedHex,
+          fileType
+        );
+      }
+      return resolution;
     };
 
     // A `null` base: writeFile's one-statement write, when the path is free
@@ -106,6 +201,49 @@ export const writeFileWithBase = op(
     const first = await tryFast();
     if (first?.kind === "done") {
       return first.result;
+    }
+    if (first?.kind === "not-a-file") {
+      throw new FsWriteConflictError(userPath, "not-a-file", null, first.type);
+    }
+    // A conflict in the snapshot: the resolver runs with nothing locked,
+    // then the merged content is written by the same guarded statement,
+    // with what the resolver saw as its base. When that is not possible
+    // (an inherited file, a removal, or a write that landed meanwhile),
+    // the locked path below reuses the answer if the file is still as the
+    // resolver saw it.
+    let settled: {
+      stored: Uint8Array;
+      resolution: { remove: true } | { content: string | Uint8Array };
+    } | null = null;
+    if (first?.kind === "conflict") {
+      const resolution = await settle({
+        ...first,
+        storedHex: bytesKey(first.stored),
+      });
+      settled = { stored: first.stored, resolution };
+      const target = ctx.fastWriteTarget();
+      if ("content" in resolution && first.owned && target !== null) {
+        ctx.validateWrite(internal, resolution.content);
+        const merged = prepareBlob(resolution.content);
+        // Keeping what is stored writes nothing: the result holds as of
+        // the first statement's snapshot, like a failed write's.
+        const written = blobHashEqual(first.stored, merged.hash)
+          ? null
+          : await fastStatement(
+              ctx.workspaceId,
+              target,
+              internal,
+              first.stored,
+              merged
+            );
+        if (written === null || written.kind === "done") {
+          return {
+            outcome: "merged",
+            hash: bytesKey(merged.hash),
+            content: resolution.content,
+          };
+        }
+      }
     }
 
     return ctx.withWorkspace(async (tx) => {
@@ -122,7 +260,7 @@ export const writeFileWithBase = op(
       // is locked by us, not updated). Skipped when the first attempt already
       // saw a mismatch or an entry it cannot handle: only a stale snapshot, or
       // no attempt at all, can turn out differently now.
-      if (first?.kind !== "decide") {
+      if (first === null || first.kind === "stale") {
         const locked = await tryFast({ client: tx, versionId });
         if (locked?.kind === "done") {
           return locked.result;
@@ -163,72 +301,12 @@ export const writeFileWithBase = op(
         return { outcome: "written", hash: bytesKey(incoming.hash) };
       }
 
-      if (!opts.resolve) {
-        throw new FsWriteConflictError(
-          userPath,
-          "no-resolver",
-          storedHex,
-          cur.shape ? "file" : null
-        );
-      }
-
-      let baseText: string | null = null;
-      if (base.kind === "content") {
-        baseText = blobText(
-          typeof base.content === "string"
-            ? { content: base.content, binary: null }
-            : { content: null, binary: base.content }
-        );
-      } else if (base.kind === "hash") {
-        if (!cur.baseFound) {
-          throw new FsBaseUnavailableError(userPath, base.hex);
-        }
-        ({ baseText } = cur);
-      }
-
-      const mode = cur.shape?.mode ?? 0o644;
-      const now = new Date();
-      const fileShape = (
-        hash: Uint8Array,
-        sizeBytes: number
-      ): InternalEntryShape => ({
-        type: "file",
-        blobHash: hash,
-        symlinkTarget: null,
-        mode,
-        sizeBytes,
-        mtime: now,
-      });
-      const resolution = checkResolution(
-        await opts.resolve({
-          path: userPath,
-          base:
-            base.kind === "absent"
-              ? null
-              : toMergeSide(
-                  fileShape(
-                    base.hash,
-                    base.kind === "content" ? base.size : cur.baseSize
-                  ),
-                  baseText
-                ),
-          ours: toMergeSide(cur.shape, cur.oursText),
-          theirs: toMergeSide(
-            fileShape(incoming.hash, incoming.sizeBytes),
-            blobText({ content: incoming.text, binary: incoming.binary })
-          ),
-        }),
-        OP,
-        userPath
-      );
-      if (resolution === null) {
-        throw new FsWriteConflictError(
-          userPath,
-          "declined",
-          storedHex,
-          cur.shape ? "file" : null
-        );
-      }
+      // The answer given without the lock stands while the file is what
+      // the resolver saw; otherwise ask again.
+      const resolution =
+        settled && blobHashEqual(storedHash, settled.stored)
+          ? settled.resolution
+          : await settle({ ...cur, storedHex });
       if ("remove" in resolution) {
         if (cur.shape) {
           await ctx.writeEntryShape(tx, versionId, internal, null);
@@ -521,16 +599,69 @@ function baseTextOf(
 }
 
 /**
+ * The conflict's texts, for a resolver: key lookups that run only on a
+ * conflict. Left out of the statement when no resolver is given, so the
+ * common write plans as small a statement as before.
+ */
+const CONFLICT_TEXTS = `       -- Texts only for a conflict a resolver will see: key lookups.
+       LEFT JOIN LATERAL (
+         SELECT b.content, b.binary_data FROM fs_blobs b
+         WHERE validation.status = 'conflict'
+           AND b.workspace_id = $1 AND b.hash = c.blob_hash
+         OFFSET 0
+       ) ob ON true
+       LEFT JOIN LATERAL (
+         SELECT true AS found, b.content, b.binary_data, b.size_bytes
+         FROM fs_blobs b
+         WHERE $10::boolean
+           AND validation.status = 'conflict'
+           AND b.workspace_id = $1 AND b.hash = $4
+         OFFSET 0
+       ) bb ON true`;
+/** The entry's columns a conflict (or `"not-a-file"`) outcome reads. */
+const CONFLICT_COLUMNS = [
+  "node_type",
+  "stored",
+  "blob_hash",
+  "depth",
+  "mode",
+  "size_bytes",
+  "mtime",
+];
+const TEXT_COLUMNS = `ob.content AS ours_content, ob.binary_data AS ours_binary,
+              bb.found AS base_found, bb.content AS base_content,
+              bb.binary_data AS base_binary, bb.size_bytes AS base_size`;
+const NO_TEXT_COLUMNS = `NULL::text AS ours_content, NULL::bytea AS ours_binary,
+              NULL::boolean AS base_found, NULL::text AS base_content,
+              NULL::bytea AS base_binary, NULL::bigint AS base_size`;
+
+/**
  * Outcome of the one-statement write: a result, or why the transactional
  * path must decide. `"stale"`: another write to the version committed after
  * the statement's snapshot (retrying under the lock can still settle it).
- * `"decide"`: the snapshot already showed a mismatch, or an entry this
- * version does not own as a file (retrying cannot help).
+ * `"decide"`: the snapshot showed an entry the statement cannot settle
+ * (absent, a tombstone, or an inherited file that matches). `"not-a-file"`
+ * and `"conflict"` are decided from the snapshot: a write that fails, or
+ * whose resolver sees a consistent state, may take its snapshot as its point
+ * in time. `"conflict"` carries what the resolver needs (when asked) and
+ * whether the file is a row of this version (`owned`), which the guarded
+ * write of the merged content needs.
  */
 type FastOutcome =
   | { kind: "done"; result: WriteFileWithBaseResult }
   | { kind: "stale" }
-  | { kind: "decide" };
+  | { kind: "decide" }
+  | { kind: "not-a-file"; type: NodeType }
+  | {
+      kind: "conflict";
+      stored: Uint8Array;
+      owned: boolean;
+      shape: InternalEntryShape;
+      oursText: string | null;
+      baseFound: boolean;
+      baseText: string | null;
+      baseSize: number;
+    };
 
 /**
  * The one-statement write for a base that matches a file row this version
@@ -544,13 +675,16 @@ type FastOutcome =
  * On a handle that has not resolved its version (`versionId` null), the
  * client's version statement has locked the row ahead of the snapshot, so
  * the xmin check passes and the snapshot sees every committed write.
+ * With `texts`, a conflict also returns the stored file's content and, with
+ * `baseFromStore`, the base blob's (fetched only on a conflict).
  */
 async function fastStatement(
   workspaceId: string,
   { client, versionId }: FastWriteTarget,
   internal: string,
   baseHash: Uint8Array,
-  incoming: PreparedBlob
+  incoming: PreparedBlob,
+  want?: { texts: boolean; baseFromStore: boolean }
 ): Promise<FastOutcome> {
   const V = versionIdSql(2);
   let r;
@@ -559,6 +693,19 @@ async function fastStatement(
       status: string;
       locked: number | string;
       bumped: number | string;
+      node_type: NodeType | null;
+      stored: Uint8Array | null;
+      blob_hash: Uint8Array | null;
+      depth: number | string | null;
+      mode: number | null;
+      size_bytes: number | string | null;
+      mtime: Date | null;
+      ours_content: string | null;
+      ours_binary: Uint8Array | null;
+      base_found: boolean | null;
+      base_content: string | null;
+      base_binary: Uint8Array | null;
+      base_size: number | string | null;
     }>(
       `WITH snap AS MATERIALIZED (
          SELECT v.xmin AS vx, v.frozen_at IS NOT NULL AS frozen
@@ -566,7 +713,8 @@ async function fastStatement(
          WHERE v.workspace_id = $1 AND v.id = ${V}
        ),
        cur AS MATERIALIZED (
-         SELECT e.node_type, COALESCE(e.blob_hash, $9) AS stored, a.depth
+         SELECT e.node_type, COALESCE(e.blob_hash, $9) AS stored, a.depth,
+                e.blob_hash, e.mode, e.size_bytes, e.mtime
          FROM fs_entries e
          JOIN version_ancestors a
            ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
@@ -575,17 +723,23 @@ async function fastStatement(
          ORDER BY a.depth ASC
          LIMIT 1
        ),
+       -- One row whatever the snapshot holds (the final select reads it):
+       -- columns of a join, not a scalar subquery per test (each is a
+       -- subplan to plan, on every call of an unprepared client).
        validation AS MATERIALIZED (
          SELECT
            CASE
-             WHEN (SELECT frozen FROM snap) THEN 'frozen'
-             WHEN NOT EXISTS (
-               SELECT 1 FROM cur WHERE depth = 0 AND node_type = 'file'
-             ) THEN 'decide'
-             WHEN (SELECT stored FROM cur) = $5 THEN 'unchanged'
-             WHEN (SELECT stored FROM cur) = $4 THEN 'ok'
+             WHEN s.frozen THEN 'frozen'
+             WHEN c.node_type IN ('directory', 'symlink') THEN 'not-a-file'
+             WHEN c.node_type IS DISTINCT FROM 'file' THEN 'decide'
+             WHEN c.depth = 0 AND c.stored = $5 THEN 'unchanged'
+             WHEN c.depth = 0 AND c.stored = $4 THEN 'ok'
+             WHEN c.stored <> $4 AND c.stored <> $5 THEN 'conflict'
              ELSE 'decide'
            END AS status
+         FROM (SELECT 1) one
+         LEFT JOIN snap s ON true
+         LEFT JOIN cur c ON true
        ),
        version_lock AS MATERIALIZED (
          SELECT 1 FROM fs_versions
@@ -623,8 +777,18 @@ async function fastStatement(
        )
        SELECT validation.status,
               (SELECT count(*) FROM version_lock) AS locked,
-              version_locked.bumped
-       FROM validation CROSS JOIN version_locked`,
+              version_locked.bumped,
+              -- The entry, only for the outcomes that read it: decoding it on
+              -- every write costs the common one.
+              ${CONFLICT_COLUMNS.map((c) => `c.${c}`).join(
+                ",\n              "
+              )},
+              ${want?.texts ? TEXT_COLUMNS : NO_TEXT_COLUMNS}
+       FROM validation
+       CROSS JOIN version_locked
+       LEFT JOIN cur c
+         ON validation.status IN ('conflict', 'not-a-file')
+       ${want?.texts ? CONFLICT_TEXTS : ""}`,
       [
         workspaceId,
         versionId,
@@ -635,6 +799,7 @@ async function fastStatement(
         incoming.binary,
         incoming.sizeBytes,
         EMPTY_CONTENT_HASH,
+        ...(want?.texts ? [want.baseFromStore] : []),
       ]
     );
   } catch (error) {
@@ -658,6 +823,35 @@ async function fastStatement(
       return Number(row.locked) === 1
         ? { kind: "done", result: { outcome: "unchanged", hash } }
         : { kind: "stale" };
+    }
+    case "not-a-file": {
+      return { kind: "not-a-file", type: row.node_type ?? "directory" };
+    }
+    case "conflict": {
+      const shape: InternalEntryShape = {
+        type: "file",
+        blobHash: row.blob_hash,
+        symlinkTarget: null,
+        mode: Number(row.mode ?? 0o644),
+        sizeBytes: Number(row.size_bytes ?? 0),
+        mtime: row.mtime ?? new Date(),
+      };
+      if (row.stored === null) {
+        // The conflict status is set only on a visible file.
+        throw new Error(`${OP}: conflict without a stored file`);
+      }
+      return {
+        kind: "conflict",
+        stored: row.stored,
+        owned: Number(row.depth) === 0,
+        shape,
+        oursText: want?.texts ? fileText(row) : null,
+        baseFound:
+          row.base_found === true ||
+          blobHashEqual(baseHash, EMPTY_CONTENT_HASH),
+        baseText: baseTextOf(row, baseHash),
+        baseSize: Number(row.base_size ?? 0),
+      };
     }
     default: {
       return { kind: "decide" };

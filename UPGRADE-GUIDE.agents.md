@@ -108,6 +108,12 @@ same results; nothing to change for that beyond the `pg` and wrapper notes.
   unchanged.
 - `stat` of a symlink now looks each hop up the way `stat` looks up its
   path, so the hops of concurrent `stat` calls share a query. Same results.
+- `writeFileWithBase`: a conflict is decided in one statement, and a
+  resolver now runs with nothing locked, its merged content written only if
+  the file still holds what it saw (2 statements instead of 7). If another
+  write lands meanwhile, the resolver is called again with the newer `ours`
+  (under the lock, as before). Make resolvers safe to call twice: one that
+  prompts a user may prompt again.
 - `realpath` looks its path up the way `stat` does: with `statCacheMs` a
   path in a cached listing costs no query, and only a symlink reads
   further. Same results.

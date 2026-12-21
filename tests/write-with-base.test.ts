@@ -280,6 +280,106 @@ describe.each(TEST_ADAPTERS)("writeFileWithBase [%s]", (_name, factory) => {
       expect(await fs.readFile("/doc.md")).toBe("theirs-first");
     });
 
+    it("decides a conflict in one statement, two with a resolver", async () => {
+      const counter = { n: 0 };
+      const fs = await open("main", counting(client, counter));
+      await fs.writeFile("/doc.md", DOC);
+      await fs.writeFileWithBase("/doc.md", DOC.replace("intro", "i2"), {
+        base: { content: DOC },
+      });
+      counter.n = 0;
+      await expect(
+        fs.writeFileWithBase("/doc.md", "mine", { base: { content: DOC } })
+      ).rejects.toBeInstanceOf(FsWriteConflictError);
+      expect(counter.n).toBe(1);
+      counter.n = 0;
+      const r = await fs.writeFileWithBase(
+        "/doc.md",
+        DOC.replace("end", "e2"),
+        {
+          base: { content: DOC },
+          resolve: textMergeResolver,
+        }
+      );
+      expect(counter.n).toBe(2);
+      expect(r.outcome).toBe("merged");
+      expect(await fs.readFile("/doc.md")).toBe(
+        DOC.replace("intro", "i2").replace("end", "e2")
+      );
+    });
+
+    it("runs the resolver with nothing locked: a write to the version completes meanwhile", async () => {
+      const fs = await open();
+      const other = await open();
+      await fs.writeFile("/doc.md", "ours\n");
+      const r = await fs.writeFileWithBase("/doc.md", "theirs\n", {
+        base: { content: "base\n" },
+        resolve: async () => {
+          // Held version row: this would wait until the statement timeout.
+          await other.writeFile("/elsewhere.txt", "x");
+          return { content: "merged\n" };
+        },
+      });
+      expect(r.outcome).toBe("merged");
+      expect(await fs.readFile("/doc.md")).toBe("merged\n");
+      expect(await other.readFile("/elsewhere.txt")).toBe("x");
+    });
+
+    it("asks again when the file changes while the resolver runs; nothing is lost", async () => {
+      const fs = await open();
+      const other = await open();
+      await fs.writeFile("/doc.md", "ours\n");
+      const seen: (string | null)[] = [];
+      const r = await fs.writeFileWithBase("/doc.md", "theirs\n", {
+        base: { content: "base\n" },
+        resolve: async (input) => {
+          seen.push(input.ours?.content ?? null);
+          if (seen.length === 1) {
+            await other.writeFile("/doc.md", "ours again\n");
+          }
+          return { content: `${input.ours?.content ?? ""}theirs\n` };
+        },
+      });
+      expect(seen).toEqual(["ours\n", "ours again\n"]);
+      expect(r).toMatchObject({
+        outcome: "merged",
+        content: "ours again\ntheirs\n",
+      });
+      expect(await fs.readFile("/doc.md")).toBe("ours again\ntheirs\n");
+    });
+
+    it("asks the resolver once for a removal and for an inherited file", async () => {
+      const fs = await open();
+      await fs.writeFile("/doc.md", "ours\n");
+      let calls = 0;
+      const removed = await fs.writeFileWithBase("/doc.md", "theirs\n", {
+        base: { content: "base\n" },
+        resolve: () => {
+          calls++;
+          return { remove: true };
+        },
+      });
+      expect(removed.outcome).toBe("removed");
+      expect(calls).toBe(1);
+      expect(await fs.exists("/doc.md")).toBe(false);
+
+      await fs.writeFile("/inh.md", "ours\n");
+      await fs.fork("child");
+      const child = await open("child");
+      calls = 0;
+      const merged = await child.writeFileWithBase("/inh.md", "theirs\n", {
+        base: { content: "base\n" },
+        resolve: () => {
+          calls++;
+          return { content: "merged\n" };
+        },
+      });
+      expect(merged.outcome).toBe("merged");
+      expect(calls).toBe(1);
+      expect(await child.readFile("/inh.md")).toBe("merged\n");
+      expect(await fs.readFile("/inh.md")).toBe("ours\n");
+    });
+
     it("merges with textMergeResolver and returns the merged content", async () => {
       const fs = await open();
       await fs.writeFile("/doc.md", DOC);

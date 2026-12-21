@@ -232,7 +232,7 @@ r.content // the stored content when "merged"
 - Stored == base: written as given. Stored == incoming: `"unchanged"`. Otherwise the resolver gets `base` (what the writer started from), `ours` (stored now) and `theirs` (incoming), `content: null` for non-UTF-8 sides, and returns `{ content }`, `{ remove: true }`, or `undefined`. With no resolver, or one that declines, nothing is written and it throws `FsWriteConflictError` (`code: "ECONFLICT"`, `reason`, `currentHash`, `currentType`).
 - A directory or symlink at the path is a conflict (`reason: "not-a-file"`). A frozen version is `EPERM` "version is frozen".
 - A base given by hash is read from stored blobs only when the resolver needs its text; if the blob is gone it throws `FsBaseUnavailableError` (`code: "ENOBASE"`): retry with the text.
-- The resolver runs inside the transaction with the version row locked: keep it quick and do not write through another handle from it.
+- The resolver usually runs with nothing locked; its result is written only if the file still holds `ours`. If another write landed meanwhile it is called again with the newer `ours`, then with the version row locked (as it always is with `chunking`, `maxWorkspaceBytes` or a `null` base): keep it quick, safe to call twice, and do not write through another handle from it.
 - Parents, size limit, node count and quota behave as `writeFile`'s; an overwrite keeps the file's mode. A matching base on a file the version owns is one statement, like `writeFile`. Works inside `fs.transaction()`, on handles built from a Drizzle transaction, and on `versioned(path)` handles.
 
 ## Workspace Usage

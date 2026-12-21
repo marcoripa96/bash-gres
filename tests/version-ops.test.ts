@@ -299,7 +299,8 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
             { statements: 1, transactions: 0 },
           ],
           [
-            // The first statement, then settings, lock, read, write.
+            // The first statement finds the conflict and its texts; the
+            // resolver runs with nothing locked; the guarded write.
             "merge",
             (fs) =>
               fs.writeFileWithBase("/dir/b.md", "b\nmore\n", {
@@ -307,7 +308,7 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
                 resolve: () => ({ content: "merged\n" }),
               }),
             "merged",
-            { statements: 5, transactions: 1 },
+            { statements: 2, transactions: 0 },
           ],
         ];
         await m.writeFile("/dir/b.md", "theirs\n");

@@ -246,9 +246,11 @@ r.content // the stored content, only when "merged"`}
             &quot;version is frozen&quot;.
           </li>
           <li>
-            The resolver runs inside the write&apos;s transaction with the
-            version row locked: keep it quick, and do not write through another
-            handle from it (that write would wait on this one). Its sides are
+            The resolver usually runs with nothing locked, and its result is
+            written only if the file still holds what it saw. If another write
+            landed meanwhile, it is called again with the newer side, that time
+            with the version row locked: keep it quick, safe to call twice, and
+            do not write through another handle from it. Its sides are
             the <code className="text-foreground/80 font-mono">MergeSide</code>{" "}
             objects{" "}
             <code className="text-foreground/80 font-mono">merge()</code>{" "}

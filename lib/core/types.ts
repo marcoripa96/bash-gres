@@ -653,10 +653,14 @@ export interface WriteFileWithBaseOptions {
   base: WriteBase;
   /**
    * Settles a change made since `base`. Called with `base` (what the caller
-   * started from), `ours` (what is stored now) and `theirs` (the incoming
-   * content), inside the write's transaction with the version row locked:
-   * keep it quick, and do not write through another handle (it would wait on
-   * the lock this call holds). `textMergeResolver` works here.
+   * started from), `ours` (what is stored) and `theirs` (the incoming
+   * content). Usually with nothing locked: the write lands only if the file
+   * still holds `ours`. If another write landed meanwhile, it is called again
+   * with the newer `ours`, that time with the version row locked (as it
+   * always is with `chunking`, `maxWorkspaceBytes`, a `null` base, or a new
+   * handle inside `transaction()`): there, keep it quick and do not write
+   * through another handle (it would wait on that lock). A resolver must be
+   * safe to call more than once. `textMergeResolver` works here.
    */
   resolve?: MergeResolver;
 }
