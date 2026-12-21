@@ -40,7 +40,21 @@ export async function copyInheritedEntries<TFs>(
     : "";
   const r = await tx.query<{ count: number | string }>(
     `WITH ${bump}
-     ins AS (
+     ${inheritedCopyCte("$2::bigint[]")}
+     SELECT COUNT(*) AS count FROM ins`,
+    [ctx.workspaceId, versionIds]
+  );
+  return Number(r.rows[0]?.count ?? 0);
+}
+
+/**
+ * `copyInheritedEntries`' insert as a CTE named `ins` (one row per copied
+ * entry), for the versions in `idsArraySql` (a bigint[] expression; `$1`
+ * is the workspace). Each ancestor's entries are read by key (LATERAL,
+ * OFFSET 0), whatever the estimates.
+ */
+export function inheritedCopyCte(idsArraySql: string): string {
+  return `ins AS (
        INSERT INTO fs_entries (
          workspace_id, version_id, path, blob_hash, node_type,
          symlink_target, mode, size_bytes, mtime, created_at
@@ -59,22 +73,22 @@ export async function copyInheritedEntries<TFs>(
              ORDER BY a.depth ASC
            ) AS rn
          FROM version_ancestors a
-         JOIN fs_entries e
-           ON e.workspace_id = a.workspace_id
-          AND e.version_id = a.ancestor_id
+         CROSS JOIN LATERAL (
+           SELECT e.path, e.blob_hash, e.node_type, e.symlink_target,
+                  e.mode, e.size_bytes, e.mtime, e.version_id
+           FROM fs_entries e
+           WHERE e.workspace_id = $1 AND e.version_id = a.ancestor_id
+           OFFSET 0
+         ) e
          WHERE a.workspace_id = $1
-           AND a.descendant_id = ANY($2::bigint[])
+           AND a.descendant_id = ANY(${idsArraySql})
        ) src
        WHERE src.rn = 1
          AND src.source_version_id <> src.descendant_id
-         AND src.node_type <> 'tombstone'
+         AND src.node_type <> '${TOMBSTONE}'
        ON CONFLICT (workspace_id, version_id, path) DO NOTHING
        RETURNING 1
-     )
-     SELECT COUNT(*) AS count FROM ins`,
-    [ctx.workspaceId, versionIds]
-  );
-  return Number(r.rows[0]?.count ?? 0);
+     )`;
 }
 
 /**

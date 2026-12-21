@@ -373,6 +373,7 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
 
       it(`sweepHistory and compactHistory: a count that does not grow with the versions (${kind})`, async () => {
         const counts: Counter[] = [];
+        const compacts: Counter[] = [];
         for (const forks of [2, 6]) {
           await resetWorkspace(client, WS);
           const m = await main("retain");
@@ -390,6 +391,7 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
             retention: "retain",
           });
           await c.compactHistory();
+          compacts.push({ ...counter });
           const s = await counted("main", counter, {
             cold,
             retention: "retain",
@@ -397,6 +399,43 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
           await s.sweepHistory();
           counts.push({ ...counter });
         }
+        expect(counts[1]).toEqual(counts[0]!);
+        // Nothing settled (live main): the lock, which says so.
+        expect(compacts[0]).toEqual({ statements: 2, transactions: 1 });
+      });
+
+      it(`compactHistory with settled versions: the lock, then one statement (${kind})`, async () => {
+        const counts: Counter[] = [];
+        for (const chain of [2, 6]) {
+          await resetWorkspace(client, WS);
+          const m = await main("retain");
+          // A frozen chain: each fork frozen, off a frozen parent.
+          let tip = m;
+          const labels: string[] = [];
+          for (let i = 0; i < chain; i++) {
+            const next = await tip.fork(`c${i}`);
+            await next.writeFile(`/c${i}.md`, `${i}\n`);
+            await tip.freeze();
+            labels.push(`c${i}`);
+            tip = next;
+          }
+          await tip.freeze();
+          const counter = { statements: 0, transactions: 0 };
+          const c = await counted("main", counter, {
+            cold,
+            retention: "retain",
+          });
+          const r = await c.compactHistory();
+          expect(r.materializedVersions).toBe(chain + 1);
+          counts.push({ ...counter });
+          const last = await counted(labels.at(-1)!, counter, {
+            retention: "retain",
+          });
+          for (let i = 0; i < chain; i++) {
+            expect(await last.readFile(`/c${i}.md`)).toBe(`${i}\n`);
+          }
+        }
+        expect(counts[0]).toEqual({ statements: 3, transactions: 1 });
         expect(counts[1]).toEqual(counts[0]!);
       });
 
@@ -470,6 +509,16 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
       await holding;
       return running;
     }
+
+    it("compactHistory locks every version of the root, not only up to the first settled one", async () => {
+      const m = await main("retain");
+      // main (lowest id) settled: frozen, no live ancestor; a later live
+      // fork holds its row in an open write transaction.
+      await m.fork("live");
+      await m.freeze();
+      const r = await duringWrite("live", () => m.compactHistory());
+      expect(r.materializedVersions).toBe(1);
+    });
 
     it("merge waits for a transaction writing the destination, then reads its write", async () => {
       const m = await main();
