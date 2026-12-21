@@ -95,7 +95,7 @@ const DIR_MODE = 0o755;
 const SYMLINK_MODE = 0o777;
 
 /** Proper ancestors of `path` and `path` itself, shallowest first, no `/`. */
-function componentsOf(path: string): string[] {
+export function componentsOf(path: string): string[] {
   const out: string[] = [];
   let current = "";
   for (const segment of path.split("/").filter(Boolean)) {

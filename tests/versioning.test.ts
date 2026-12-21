@@ -261,6 +261,48 @@ describe.each(TEST_ADAPTERS)(
         expect(await dbMain.listVersions()).toEqual(["draft", "main"]);
       });
 
+      it("mkdir versioned: an existing directory, a missing parent, a file, a recursive chain", async () => {
+        const fs = new PgFileSystem({
+          db: client,
+          workspaceId: "version-workspace",
+        });
+        await fs.init();
+        await fs.mkdir("/have");
+        await fs.writeFile("/have/old.md", "old");
+        await fs.writeFile("/file", "x");
+
+        // An existing directory becomes a root, its files copied in.
+        await fs.mkdir("/have", { versioned: true });
+        expect(await (await fs.versioned("/have")).readFile("/old.md")).toBe(
+          "old"
+        );
+        await expect(
+          fs.mkdir("/none/vr", { versioned: true })
+        ).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(
+          fs.mkdir("/file", { versioned: true })
+        ).rejects.toMatchObject({ code: "ENOTDIR" });
+        await expect(
+          fs.mkdir("/file/vr", { versioned: true })
+        ).rejects.toMatchObject({ code: "ENOTDIR" });
+        await expect(
+          fs.mkdir("/file/a/vr", { recursive: true, versioned: true })
+        ).rejects.toMatchObject({ code: "ENOTDIR" });
+        expect(await fs.exists("/none")).toBe(false);
+
+        await fs.mkdir("/deep/er/vr", { recursive: true, versioned: true });
+        for (const dir of ["/deep", "/deep/er", "/deep/er/vr"]) {
+          expect((await fs.stat(dir)).isDirectory).toBe(true);
+        }
+        const vr = await fs.versioned("/deep/er/vr");
+        // The root's version holds the directory itself: its initialisation
+        // ran after the directory was written.
+        expect((await vr.stat("/")).isDirectory).toBe(true);
+        await vr.writeFile("/in.md", "in");
+        expect(await vr.readdir("/")).toEqual(["in.md"]);
+        expect(await fs.exists("/deep/er/vr/in.md")).toBe(false);
+      });
+
       it("allows the same version label in different versioned directories", async () => {
         const fs = new PgFileSystem({
           db: client,

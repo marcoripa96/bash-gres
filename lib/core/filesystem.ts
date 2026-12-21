@@ -1,4 +1,7 @@
-import { FsFusedWritesBase } from "./filesystem/base/fused-writes.js";
+import {
+  componentsOf,
+  FsFusedWritesBase,
+} from "./filesystem/base/fused-writes.js";
 import {
   mapDirChildToDirent,
   mapDirChildToStatEntry,
@@ -1490,16 +1493,61 @@ export class PgFileSystem extends FsFusedWritesBase {
     return this.withWorkspace(async (tx) => {
       const versionId = await this.getCurrentVersionId(tx);
       if (options?.versioned) {
-        const existing = await this.resolveEntry(tx, internal);
+        // The target and the directories above it in one read; then the
+        // missing directories and the root's initialisation, sent together:
+        // a transaction runs them in order, each seeing the ones before.
+        this.validatePathDepth(internal);
+        const recursive = options.recursive ?? false;
+        const above = recursive
+          ? componentsOf(internal)
+          : [parentPath(internal)];
+        const found = await this.resolveEntries(tx, [internal, ...above]);
+        const existing = found.get(internal) ?? null;
         if (existing && existing.node_type !== "directory") {
           throw new FsError("ENOTDIR", "not a directory, mkdir", path);
         }
-        if (!existing) {
-          await this.internalMkdir(tx, versionId, internal, {
-            recursive: options.recursive,
-          });
+        const missing: string[] = [];
+        if (!existing && recursive) {
+          for (const dir of above) {
+            const entry = found.get(dir) ?? null;
+            if (entry && entry.node_type !== "directory") {
+              throw new FsError("ENOTDIR", "not a directory, mkdir", dir);
+            }
+            if (!entry) {
+              missing.push(dir);
+            }
+          }
+        } else if (!existing) {
+          const parent = found.get(parentPath(internal)) ?? null;
+          if (!parent) {
+            throw new FsError(
+              "ENOENT",
+              "no such file or directory, mkdir",
+              path
+            );
+          }
+          if (parent.node_type !== "directory") {
+            throw new FsError("ENOTDIR", "not a directory, mkdir", path);
+          }
+          missing.push(internal);
         }
-        await this.ensureVersionRootInitialized(tx, internal);
+        // Each upsertEntry sends its statement before its first await, so
+        // they go out ahead of the initialisation's.
+        await Promise.all([
+          ...missing.map((dir) =>
+            this.upsertEntry(
+              tx,
+              versionId,
+              dir,
+              "directory",
+              null,
+              0,
+              0o755,
+              null
+            )
+          ),
+          this.ensureVersionRootInitialized(tx, internal),
+        ]);
         return;
       }
       await this.internalMkdir(tx, versionId, internal, options);

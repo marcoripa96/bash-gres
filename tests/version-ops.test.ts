@@ -358,9 +358,8 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
 
         const root = await counted("main", counter, { cold });
         await root.mkdir("/vr", { versioned: true });
-        // settings, resolve, mkdir, the root statement
-        expect(counter.transactions).toBe(1);
-        expect(counter.statements).toBeLessThanOrEqual(6);
+        // settings, one read, the directory and the root statement
+        expect(counter).toEqual({ statements: 4, transactions: 1 });
         const v = await m.versioned("/vr");
         await v.writeFile("/f.md", "f\n");
         const rm = await counted("main", counter, { cold });
