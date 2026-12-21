@@ -894,16 +894,18 @@ export class FsWriteOpsBase extends FsVisibilityBase {
         : {
             client: this.resolvingWriteClient(false),
             versionId: null,
-            statementTimeoutMs: this.statementTimeoutMs,
           };
     }
     return {
-      // Outside a transaction the statement carries its settings, and a
-      // write plan: the adapter settles it after COMMIT, so a read that
-      // follows (on any connection, or the stat cache) sees the write.
-      client: this.txClient ?? this.readClientWith([], { write: true }),
+      // Outside a transaction the statement carries its settings, the blob
+      // guard (shared, ahead of the statement's snapshot) and a write plan:
+      // the adapter settles it after COMMIT, so a read that follows (on any
+      // connection, or the stat cache) sees the write. In a facade the
+      // transaction's first statement took the guard.
+      client:
+        this.txClient ??
+        this.readClientWith([], { write: true, blobGuard: "shared" }),
       versionId: this.cachedVersionId,
-      statementTimeoutMs: this.statementTimeoutMs,
     };
   }
 

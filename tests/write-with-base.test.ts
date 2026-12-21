@@ -128,6 +128,55 @@ describe.each(TEST_ADAPTERS)("writeFileWithBase [%s]", (_name, factory) => {
       expect(await fs.readFile("/doc.md")).toBe("v1");
     });
 
+    it("the fast path waits for an exclusive holder of the blob guard", async () => {
+      const fs = await open();
+      await fs.writeFile("/doc.md", DOC);
+      // Warm, then cold: each sends the fast statement.
+      const cold = new PgFileSystem({ db: client, workspaceId: WS });
+      for (const handle of [fs, cold]) {
+        const before = await handle.readFile("/doc.md");
+        const held = gate();
+        const release = gate();
+        // What a collector batch holds while it deletes: the guard, exclusive.
+        const batch = client.transaction(async (tx) => {
+          await tx.query(`SELECT pg_advisory_xact_lock(hashtext($1), -2)`, [
+            WS,
+          ]);
+          held.open();
+          await release.wait;
+        });
+        await held.wait;
+        let done = false;
+        const write = handle
+          .writeFileWithBase("/doc.md", `${before}+`, {
+            base: { content: before },
+          })
+          .then((r) => {
+            done = true;
+            return r;
+          });
+        const deadline = Date.now() + 10_000;
+        for (;;) {
+          const r = await client.query<{ n: number | string }>(
+            `SELECT count(*) AS n FROM pg_locks
+             WHERE locktype = 'advisory' AND NOT granted
+               AND database = (SELECT oid FROM pg_database
+                               WHERE datname = current_database())`
+          );
+          if (Number(r.rows[0]?.n ?? 0) > 0) {
+            break;
+          }
+          expect(Date.now()).toBeLessThan(deadline);
+          await sleep(10);
+        }
+        expect(done).toBe(false);
+        release.open();
+        await batch;
+        expect((await write).outcome).toBe("written");
+      }
+      expect(await fs.readFile("/doc.md")).toBe(`${DOC}++`);
+    });
+
     it("reports unchanged when the file already holds the content", async () => {
       const fs = await open();
       await fs.writeFile("/doc.md", "same");

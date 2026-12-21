@@ -18,7 +18,6 @@ export interface FastWriteTarget {
    * names the id through `versionIdSql`.
    */
   versionId: VersionIdParam;
-  statementTimeoutMs: number;
 }
 
 export interface FilesystemOpsHost<TFs> {

@@ -83,6 +83,12 @@ describe.each(TEST_ADAPTERS)("dropped TxPlan [%s]", (_name, factory) => {
     );
     await expect(fs.mkdir("/e")).rejects.toThrow(PLAN_DROPPED_MESSAGE);
     await expect(fs.rm("/d/a.txt")).rejects.toThrow(PLAN_DROPPED_MESSAGE);
+    // Its fast path takes the blob guard through the plan.
+    await expect(
+      fs.writeFileWithBase("/d/a.txt", "changed\n", {
+        base: { content: "a\n" },
+      })
+    ).rejects.toThrow(PLAN_DROPPED_MESSAGE);
     await unchanged();
   });
 

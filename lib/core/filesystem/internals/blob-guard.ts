@@ -6,8 +6,8 @@ import type { SqlClient } from "../../types.js";
  * away from transactions that may still reference a blob.
  *
  * Every write transaction holds it shared from its first statement until
- * commit (`runInWorkspace`, and the one-statement fast paths inside their
- * `_ws` CTE, via `blobGuardFrom`). Deleting blobs takes it exclusive with a
+ * commit (`runInWorkspace`, and the one-statement writes in the settings
+ * statement sent ahead of them, `TxPlan.blobGuard`). Deleting blobs takes it exclusive with a
  * try-lock (`tryExclusiveBlobGuard`), which succeeds only while no other
  * write transaction in the workspace is open, so a later statement's
  * snapshot sees every entry that could reference the blobs it deletes.

@@ -12,7 +12,6 @@ import {
   SqlError,
 } from "../../types.js";
 import { frozenVersionError, readOnlyError } from "../base/state.js";
-import { blobGuardFrom } from "../internals/blob-guard.js";
 import { VERSION_LOCKED_CTE } from "../internals/bump-version.js";
 import { blobText, toMergeSide } from "../internals/entry-shapes.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
@@ -548,7 +547,7 @@ type FastOutcome =
  */
 async function fastStatement(
   workspaceId: string,
-  { client, versionId, statementTimeoutMs }: FastWriteTarget,
+  { client, versionId }: FastWriteTarget,
   internal: string,
   baseHash: Uint8Array,
   incoming: PreparedBlob
@@ -561,21 +560,14 @@ async function fastStatement(
       locked: number | string;
       bumped: number | string;
     }>(
-      `WITH _ws AS MATERIALIZED (
-         SELECT
-           set_config('app.workspace_id', $9, true) AS ws,
-           set_config('statement_timeout', $10, true) AS st
-         FROM ${blobGuardFrom("$9")}
-       ),
-       snap AS MATERIALIZED (
+      `WITH snap AS MATERIALIZED (
          SELECT v.xmin AS vx, v.frozen_at IS NOT NULL AS frozen
-         FROM _ws CROSS JOIN fs_versions v
+         FROM fs_versions v
          WHERE v.workspace_id = $1 AND v.id = ${V}
        ),
        cur AS MATERIALIZED (
-         SELECT e.node_type, COALESCE(e.blob_hash, $11) AS stored, a.depth
-         FROM _ws
-         CROSS JOIN fs_entries e
+         SELECT e.node_type, COALESCE(e.blob_hash, $9) AS stored, a.depth
+         FROM fs_entries e
          JOIN version_ancestors a
            ON a.workspace_id = $1 AND a.ancestor_id = e.version_id
          WHERE e.workspace_id = $1 AND e.path = $3::ltree
@@ -594,7 +586,6 @@ async function fastStatement(
              WHEN (SELECT stored FROM cur) = $4 THEN 'ok'
              ELSE 'decide'
            END AS status
-         FROM _ws
        ),
        version_lock AS MATERIALIZED (
          SELECT 1 FROM fs_versions
@@ -643,8 +634,6 @@ async function fastStatement(
         incoming.text,
         incoming.binary,
         incoming.sizeBytes,
-        workspaceId,
-        String(statementTimeoutMs),
         EMPTY_CONTENT_HASH,
       ]
     );
