@@ -228,7 +228,9 @@ export const fetchDiff = op(
         OR ours.blob_hash IS DISTINCT FROM theirs.blob_hash
       )
       ${cursorClause}
-      ORDER BY path
+      -- The ltree (the joined column; a bare path here would name the text
+      -- output column): the order the cursor and the outer sort use.
+      ORDER BY path::ltree
       ${limitClause}
     `;
     // By label: one row at least, the diff's rows (none when the label

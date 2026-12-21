@@ -276,6 +276,24 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
       expect(exact).toEqual(flat.map((d) => d.path));
     });
 
+    it("pages in path order when text order differs (case, punctuation)", async () => {
+      const a = new PgFileSystem({ db: client, workspaceId: WS, version: "a" });
+      await a.init();
+      const b = await a.fork("b");
+      // Collation (text) order and ltree order disagree on these.
+      for (const p of ["/B", "/a", "/a-c", "/ab", "/README.md", "/src/x"]) {
+        await b.writeFile(p, p);
+      }
+      const flat = (await a.diff("b")).map((d) => d.path);
+      for (const batchSize of [1, 2, 3]) {
+        const streamed: string[] = [];
+        for await (const e of a.diffStream("b", { batchSize })) {
+          streamed.push(e.path);
+        }
+        expect({ batchSize, streamed }).toEqual({ batchSize, streamed: flat });
+      }
+    });
+
     it("clamps batchSize and still terminates on small diffs", async () => {
       const a = new PgFileSystem({ db: client, workspaceId: WS, version: "a" });
       await a.init();
