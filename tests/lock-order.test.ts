@@ -59,7 +59,10 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
   /**
    * Runs `write` on the merge's destination while the merge holds it (its
    * resolver is waiting), then lets the merge finish. Both must succeed, the
-   * merge first. `prepare` runs on the writer before the merge starts.
+   * merge first. `prepare` runs on the writer before the merge starts. The
+   * merge runs in a transaction: outside one its resolver runs with nothing
+   * locked, inside one the destination row stays locked from the merge's
+   * first statement to commit.
    */
   async function writeDuringMerge(
     write: (writer: PgFileSystem) => Promise<unknown>,
@@ -84,13 +87,15 @@ describe.each(TEST_ADAPTERS)("lock order [%s]", (_name, factory) => {
     });
     const order: string[] = [];
     const merging = chat
-      .merge("main", {
-        resolve: async () => {
-          resolverCalled();
-          await gate;
-          return { content: "merged\n" };
-        },
-      })
+      .transaction((tx) =>
+        tx.merge("main", {
+          resolve: async () => {
+            resolverCalled();
+            await gate;
+            return { content: "merged\n" };
+          },
+        })
+      )
       .then(() => order.push("merge"));
     await called;
     const writing = write(writer).then(() => order.push("write"));

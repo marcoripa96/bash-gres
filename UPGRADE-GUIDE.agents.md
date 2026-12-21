@@ -114,6 +114,12 @@ same results; nothing to change for that beyond the `pg` and wrapper notes.
   write lands meanwhile, the resolver is called again with the newer `ours`
   (under the lock, as before). Make resolvers safe to call twice: one that
   prompts a user may prompt again.
+- `merge({ resolve })`: the resolver now runs with nothing locked (2
+  statements instead of a 6-round-trip transaction). A write to the
+  destination no longer waits for the resolver, and is kept; a conflict it
+  changed is asked about again with the newer `ours`. Make resolvers safe to
+  call twice. To keep the destination locked through the resolver, run the
+  merge inside `fs.transaction()`.
 - `realpath` looks its path up the way `stat` does: with `statCacheMs` a
   path in a cached listing costs no query, and only a symlink reads
   further. Same results.

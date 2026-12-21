@@ -440,12 +440,14 @@ await chat.transaction(async (tx) => {
 callback gets each conflicting file's text at the base and on both sides
 (modify/modify, add/add, modify/delete; directory and symlink conflicts are
 not offered) and returns `{ content }`, `{ remove: true }`, or `undefined` to
-leave the conflict to `strategy`. It runs in path order inside the merge
-transaction, also under `dryRun`; settled paths are listed in `resolved`.
-The merge locks the destination first, so a concurrent write to it waits
-for the merge to commit, and the merge is never computed from a stale view
-of the destination. A write already in flight when the merge commits applies
-what it read before waiting, as between any two concurrent writes.
+leave the conflict to `strategy`. It runs in path order, also under
+`dryRun`, with nothing locked; settled paths are listed in `resolved`. The
+merge's statements lock the destination before reading it, and an answer is
+applied only while the conflict's sides are still the ones the resolver saw:
+a write that lands while the resolver runs is kept, and the resolver is asked
+again about any conflict it changed (so a resolver must be safe to call more
+than once). Inside `fs.transaction()` the destination stays locked from the
+merge's first statement to commit.
 
 Line diffs are exact for ordinary edits (up to about 2,000 changed lines per
 file); past that budget the remaining differing range is treated as wholly

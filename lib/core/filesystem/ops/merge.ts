@@ -35,8 +35,24 @@ import type {
 import { op } from "./context.js";
 import { checkResolution } from "./resolution.js";
 
-/** Resolver rounds before a merge whose source keeps changing gives up. */
+/**
+ * Resolver rounds before a merge whose conflicts keep changing (writes to
+ * the destination, or a moving source) gives up.
+ */
 const MAX_RESOLVE_ROUNDS = 8;
+
+/**
+ * A round that stored blobs and then did not write (held, or refused):
+ * thrown out of its transaction so the blobs roll back with it.
+ */
+class UnwrittenRoundError extends Error {
+  readonly result: ApplyResult;
+  constructor(result: ApplyResult) {
+    super("merge: round rolled back");
+    this.name = "UnwrittenRoundError";
+    this.result = result;
+  }
+}
 
 /**
  * Apply path-level changes from `source` into the current version using a
@@ -83,14 +99,17 @@ const MAX_RESOLVE_ROUNDS = 8;
  * are never modified. A frozen destination is refused with `EPERM` (a dry
  * run is still answered: it writes nothing).
  *
- * Concurrency: a merge (not a dry run) locks the destination's version row
- * before reading it, so a concurrent write to the destination waits for the
- * merge to commit, whichever path it writes: every write takes the version
- * row before any entry or blob row (`VERSION_LOCKED_CTE`), the same order
- * as the merge, so the two cannot deadlock. The merge is never computed
- * from a stale view of the destination. A write that was already running
- * when the merge committed still applies what it read before waiting, as
- * between two concurrent writes.
+ * Concurrency: each statement of a merge (not a dry run) locks the
+ * destination's version row before reading it, so a concurrent write to
+ * the destination waits for that statement to commit, whichever path it
+ * writes: every write takes the version row before any entry or blob row
+ * (`VERSION_LOCKED_CTE`), the same order as the merge, so the two cannot
+ * deadlock. The merge is never computed from a stale view of the
+ * destination. A write that was already running when the merge committed
+ * still applies what it read before waiting, as between two concurrent
+ * writes. Between rounds (while the resolver runs) nothing is locked:
+ * inside `transaction()` the destination stays locked from the first
+ * statement to commit.
  *
  * Merge parents: a full merge (no `paths`/`pathScope`, not a dry run, not
  * refused) of a frozen source records `(destination, source)` in
@@ -102,11 +121,15 @@ const MAX_RESOLVE_ROUNDS = 8;
  *
  * Round trips: one statement (`runApply`), sent with its settings, when
  * no conflict needs the resolver, whatever the size of the change. With a
- * resolver and such a conflict: that statement wrote nothing; a
- * transaction locks the destination row, asks the resolver about the
- * conflicts it returned and runs it with the answers (BEGIN, settings,
- * lock, the statement, COMMIT), again only for conflicts whose sides
- * changed in between.
+ * resolver and such a conflict: that statement wrote nothing; the resolver
+ * answers the conflicts it returned with nothing locked (it may be slow: a
+ * model call), and the same locked statement runs with the answers: two
+ * statements. It takes an answer only where the conflict's sides are still
+ * the ones the resolver saw, so a write that lands meanwhile is never
+ * lost: its conflicts are asked about again. With `chunking` or
+ * `maxWorkspaceBytes`, the second round is a transaction (quota lock, row
+ * lock, blob store, the statement). Inside `transaction()` the resolver
+ * runs in the caller's transaction, after the destination row is locked.
  *
  * Implicit parent directories: when an applied non-null file or symlink
  * lands under a path whose ancestors are not visible in the destination,
@@ -155,19 +178,24 @@ export const merge = op(
 
     /**
      * Ask the resolver about every conflict the statement held, run it
-     * again with the answers (and the resolved contents), until it no
-     * longer holds: a conflict whose sides changed in between is held
-     * again, with its new sides.
+     * again with the answers (and the resolved contents) through `runRound`,
+     * until it no longer holds: a conflict whose sides changed in between
+     * is held again, with its new sides.
      */
     const settle = async (
-      client: SqlClient,
-      first: ApplyResult
+      first: ApplyResult,
+      runRound: (
+        settled: Settlement[],
+        blobs: { path: string; blob: PreparedBlob }[]
+      ) => Promise<ApplyResult>
     ): Promise<ApplyResult> => {
       let res = first;
       let settled: Settlement[] = [];
       for (let round = 0; res.status === "hold"; round++) {
         if (round === MAX_RESOLVE_ROUNDS) {
-          throw new Error("merge: the source kept changing during the merge");
+          throw new Error(
+            "merge: the conflicts kept changing during the merge (writes to the destination or a moving source)"
+          );
         }
         for (const c of res.conflicts) {
           if (!c.resolvable || c.settled !== null) {
@@ -200,11 +228,25 @@ export const merge = op(
             settled.push({ p, sig: c.sig, k: "write", ...answer });
           }
         }
-        const blobs = dryRun
-          ? []
-          : settled.flatMap((s) =>
-              s.k === "write" && s.blob ? [{ path: s.p, blob: s.blob }] : []
-            );
+        res = await runRound(
+          settled,
+          dryRun
+            ? []
+            : settled.flatMap((s) =>
+                s.k === "write" && s.blob ? [{ path: s.p, blob: s.blob }] : []
+              )
+        );
+      }
+      return res;
+    };
+
+    /** A round on `client`: the statement, its blobs stored beforehand. */
+    const roundOn =
+      (client: SqlClient) =>
+      async (
+        settled: Settlement[],
+        blobs: { path: string; blob: PreparedBlob }[]
+      ): Promise<ApplyResult> => {
         if (blobs.length > 0 && ctx.blobsNeedUpkeep) {
           // Quota and chunk index: storeBlobs' statements, in the same
           // transaction (a refused merge rolls them back).
@@ -213,16 +255,14 @@ export const merge = op(
             blobs.map((b) => ({ userPath: ltreeToPath(b.path), blob: b.blob }))
           );
         }
-        res = await runApply(
+        return runApply(
           ctx,
           client,
           plan,
           settled,
           ctx.blobsNeedUpkeep ? [] : blobs.map((b) => b.blob)
         );
-      }
-      return res;
-    };
+      };
 
     const finish = (res: ApplyResult): MergeResult => {
       const error = applyError(ctx, plan, internalScope, res);
@@ -273,31 +313,54 @@ export const merge = op(
     const lock = { lock: !dryRun, quota: !dryRun };
     if (resolve && !dryRun && !ctx.inTransaction) {
       // One statement when no conflict needs the resolver. Otherwise the
-      // resolver runs in a transaction that holds the destination row
-      // locked from before its first read to commit.
+      // resolver answers the held conflicts with nothing locked, and each
+      // further round is the same locked statement with the answers: it
+      // reads afresh and takes an answer only where the conflict's sides
+      // are still the ones the resolver saw (else it holds again, and
+      // settle asks about the new sides).
       const first = await ctx.withVersionOp(lock, (client) =>
         runApply(ctx, client, plan, [], [])
       );
       if (first.status !== "hold") {
         return finish(first);
       }
-      return ctx.withWorkspace(async (tx) => {
-        await ctx.lockWorkspaceQuota(tx);
-        await tx.query(
-          `SELECT 1 FROM fs_versions
-           WHERE workspace_id = $1 AND id = $2
-           FOR UPDATE`,
-          [ctx.workspaceId, await ctx.getCurrentVersionId(tx)]
-        );
-        // The resolver answers the held conflicts with the row locked; the
-        // statement then reads afresh and takes an answer only where the
-        // conflict's sides are still the ones the resolver saw (else it
-        // holds again, and settle asks about the new sides).
-        return finish(await settle(tx, first));
-      });
+      // Storing with upkeep (quota, chunks) takes statements of its own: a
+      // transaction then holds the row from the store to the write.
+      return finish(
+        await settle(first, (settled, blobs) =>
+          ctx.blobsNeedUpkeep && blobs.length > 0
+            ? ctx
+                .withWorkspace(async (tx) => {
+                  await ctx.lockWorkspaceQuota(tx);
+                  await tx.query(
+                    `SELECT 1 FROM fs_versions
+                     WHERE workspace_id = $1 AND id = $2
+                     FOR UPDATE`,
+                    [ctx.workspaceId, await ctx.getCurrentVersionId(tx)]
+                  );
+                  const res = await roundOn(tx)(settled, blobs);
+                  // Anything but a write leaves the stored blobs unused.
+                  if (res.status !== "ok") {
+                    throw new UnwrittenRoundError(res);
+                  }
+                  return res;
+                })
+                .catch((error: unknown) => {
+                  if (error instanceof UnwrittenRoundError) {
+                    return error.result;
+                  }
+                  throw error;
+                })
+            : ctx.withVersionOp(lock, (client) =>
+                roundOn(client)(settled, blobs)
+              )
+        )
+      );
     }
     return ctx.withVersionOp(dryRun ? {} : lock, async (client) =>
-      finish(await settle(client, await runApply(ctx, client, plan, [], [])))
+      finish(
+        await settle(await runApply(ctx, client, plan, [], []), roundOn(client))
+      )
     );
   }
 );

@@ -8,7 +8,7 @@ import {
 } from "bun:test";
 
 import { PgFileSystem } from "../lib/core/filesystem.js";
-import { textMergeResolver } from "../lib/core/index.js";
+import { contentHash, textMergeResolver } from "../lib/core/index.js";
 import type { MergeConflictInput } from "../lib/core/index.js";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
@@ -207,7 +207,192 @@ describe.each(TEST_ADAPTERS)(
       }
     });
 
-    it("holds concurrent writes to the destination until the merge commits", async () => {
+    it("runs the resolver with nothing locked: a write to the destination completes meanwhile and is kept", async () => {
+      const { chat } = await diverged();
+      const writer = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "chat",
+      });
+      const res = await chat.merge("main", {
+        resolve: async (c) => {
+          if (c.path === "/doc.md") {
+            // A held destination row would make this wait for the timeout.
+            await writer.writeFile("/other.txt", "w");
+          }
+          return textMergeResolver(c) ?? { content: "merged\n" };
+        },
+      });
+      expect(res.resolved.sort()).toEqual(["/doc.md", "/q.sql"]);
+      expect(await chat.readFile("/other.txt")).toBe("w");
+      expect(await chat.readFile("/doc.md")).toBe("merged\n");
+      expect(await chat.readFile("/q.sql")).toBe(
+        "select\n  a1,\n  b,\n  c\nfrom t2\n"
+      );
+    });
+
+    it("asks again when a conflicting path changes while the resolver runs; nothing is lost", async () => {
+      const { chat } = await diverged();
+      const writer = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "chat",
+      });
+      const seen: (string | null)[] = [];
+      const res = await chat.merge("main", {
+        resolve: async (c) => {
+          if (c.path !== "/doc.md") {
+            return textMergeResolver(c);
+          }
+          seen.push(c.ours?.content ?? null);
+          if (seen.length === 1) {
+            await writer.writeFile("/doc.md", "# Newer chat title\n\nbody\n");
+          }
+          return { content: `merged from ${c.ours?.content ?? ""}` };
+        },
+      });
+      expect(seen).toEqual([
+        "# Chat title\n\nbody\n",
+        "# Newer chat title\n\nbody\n",
+      ]);
+      expect(res.resolved.sort()).toEqual(["/doc.md", "/q.sql"]);
+      expect(await chat.readFile("/doc.md")).toBe(
+        "merged from # Newer chat title\n\nbody\n"
+      );
+    });
+
+    it("with a workspace quota: the resolver runs unlocked, and the quota still refuses", async () => {
+      await diverged();
+      const limited = (maxWorkspaceBytes: number) =>
+        new PgFileSystem({
+          db: client,
+          workspaceId: WS,
+          version: "chat",
+          maxWorkspaceBytes,
+        });
+      const writer = limited(1_000_000);
+      const res = await limited(1_000_000).merge("main", {
+        resolve: async (c) => {
+          if (c.path === "/doc.md") {
+            await writer.writeFile("/other.txt", "w");
+          }
+          return { content: `merged ${c.path}\n` };
+        },
+      });
+      expect(res.resolved.sort()).toEqual(["/doc.md", "/q.sql"]);
+      expect(await writer.readFile("/doc.md")).toBe("merged /doc.md\n");
+      expect(await writer.readFile("/other.txt")).toBe("w");
+
+      const used = (await writer.getUsage()).storedBlobBytes;
+      const tight = limited(used + 100);
+      await tight.writeFile("/doc.md", "# Chat again\n\nbody\n");
+      await expect(
+        tight.merge("main", {
+          resolve: () => ({ content: "x".repeat(500) }),
+        })
+      ).rejects.toMatchObject({ code: "ENOSPC" });
+      expect(await writer.readFile("/doc.md")).toBe("# Chat again\n\nbody\n");
+    });
+
+    /** Whether a blob with this text is stored in the workspace. */
+    const blobStored = (text: string) =>
+      client.transaction(async (tx) => {
+        await tx.query(`SELECT set_config('app.workspace_id', $1, true)`, [WS]);
+        const r = await tx.query<{ n: number | string }>(
+          `SELECT count(*) AS n FROM fs_blobs
+           WHERE workspace_id = $1 AND hash = decode($2, 'hex')`,
+          [WS, contentHash(text)]
+        );
+        return Number(r.rows[0]!.n) > 0;
+      });
+
+    it("with a workspace quota, a round that holds again leaves no blobs behind", async () => {
+      await diverged();
+      const opts = {
+        db: client,
+        workspaceId: WS,
+        version: "chat",
+        maxWorkspaceBytes: 1_000_000,
+      };
+      const writer = new PgFileSystem(opts);
+      let calls = 0;
+      const res = await new PgFileSystem(opts).merge("main", {
+        resolve: async (c) => {
+          if (c.path !== "/doc.md") {
+            return { content: "q merged\n" };
+          }
+          calls++;
+          if (calls === 1) {
+            await writer.writeFile("/doc.md", "# Newer\n\nbody\n");
+            return { content: "first answer\n" };
+          }
+          return { content: "second answer\n" };
+        },
+      });
+      expect(calls).toBe(2);
+      expect(res.resolved.sort()).toEqual(["/doc.md", "/q.sql"]);
+      expect(await writer.readFile("/doc.md")).toBe("second answer\n");
+      expect(await writer.readFile("/q.sql")).toBe("q merged\n");
+      expect(await blobStored("first answer\n")).toBe(false);
+      expect(await blobStored("second answer\n")).toBe(true);
+    });
+
+    it("gives up when a conflict keeps changing, having written nothing", async () => {
+      const { chat } = await diverged();
+      const writer = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "chat",
+      });
+      let calls = 0;
+      await expect(
+        chat.merge("main", {
+          resolve: async (c) => {
+            if (c.path === "/doc.md") {
+              calls++;
+              await writer.writeFile("/doc.md", `edit ${calls}\n`);
+            }
+            return { content: "merged\n" };
+          },
+        })
+      ).rejects.toThrow("kept changing");
+      expect(calls).toBe(8);
+      expect(await chat.readFile("/q.sql")).toBe(
+        "select\n  a1,\n  b,\n  c\nfrom t\n"
+      );
+      expect(await chat.readFile("/doc.md")).toBe("edit 8\n");
+    });
+
+    it("with a workspace quota, writes racing the merge's rounds neither deadlock nor get lost", async () => {
+      await diverged();
+      const opts = {
+        db: client,
+        workspaceId: WS,
+        version: "chat",
+        maxWorkspaceBytes: 1_000_000,
+      };
+      const merger = new PgFileSystem(opts);
+      const writers = Array.from({ length: 4 }, () => new PgFileSystem(opts));
+      const writes = writers.flatMap((w, i) =>
+        Array.from({ length: 5 }, (_, j) =>
+          w.writeFile(`/race/${i}-${j}.txt`, `w ${i} ${j}\n`)
+        )
+      );
+      const res = await Promise.all([
+        merger.merge("main", {
+          resolve: (c) => ({ content: `merged ${c.path}\n` }),
+        }),
+        ...writes,
+      ]);
+      expect((res[0] as { resolved: string[] }).resolved.sort()).toEqual([
+        "/doc.md",
+        "/q.sql",
+      ]);
+      expect(await merger.readFile("/doc.md")).toBe("merged /doc.md\n");
+      expect(await merger.readdir("/race")).toHaveLength(20);
+    });
+
+    it("inside a transaction, holds concurrent writes to the destination until it commits", async () => {
       const { chat } = await diverged();
       let release!: () => void;
       const gate = new Promise<void>((resolve) => {
@@ -219,13 +404,15 @@ describe.each(TEST_ADAPTERS)(
       });
       const order: string[] = [];
       const merging = chat
-        .merge("main", {
-          resolve: async (c) => {
-            resolverCalled();
-            await gate;
-            return textMergeResolver(c) ?? { content: "merged\n" };
-          },
-        })
+        .transaction((tx) =>
+          tx.merge("main", {
+            resolve: async (c) => {
+              resolverCalled();
+              await gate;
+              return textMergeResolver(c) ?? { content: "merged\n" };
+            },
+          })
+        )
         .then(() => order.push("merge"));
       await called;
       const writer = new PgFileSystem({

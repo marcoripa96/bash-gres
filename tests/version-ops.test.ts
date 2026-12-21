@@ -421,9 +421,9 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
           expect(await dst.readFile("/c/0.md")).toBe("resolved\n");
           counts.push({ ...counter });
         }
-        // The statement, then one transaction: settings, lock, the
-        // statement with the resolver's answers.
-        expect(counts[0]).toEqual({ statements: 4, transactions: 1 });
+        // The statement, the resolver with nothing locked, then the same
+        // statement with its answers.
+        expect(counts[0]).toEqual({ statements: 2, transactions: 0 });
         expect(counts[1]).toEqual(counts[0]!);
       });
     }
