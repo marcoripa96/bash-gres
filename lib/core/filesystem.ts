@@ -1640,25 +1640,33 @@ export class PgFileSystem extends FsFusedWritesBase {
       }
       if (node.node_type === "directory") {
         if (options?.recursive) {
-          await this.writeTombstonesForVisibleSubtree(
-            tx,
-            versionId,
-            internal,
-            true
-          );
-          if (deleteVersionRoot) {
-            const removed = await removeVersionRoot(
-              this[filesystemOpsContext](),
+          // With deleteVersionRoot, the tombstones and the root's removal
+          // are sent together (a transaction runs them in order).
+          const settled = await Promise.allSettled([
+            this.writeTombstonesForVisibleSubtree(
               tx,
-              internal
-            );
-            if (!removed) {
-              throw new FsError(
-                "ENOTVERSIONED",
-                "not a versioned directory, rm",
-                path
-              );
+              versionId,
+              internal,
+              true
+            ),
+            deleteVersionRoot
+              ? removeVersionRoot(this[filesystemOpsContext](), tx, internal)
+              : Promise.resolve(true),
+          ]);
+          // The tombstones' error first (e.g. a frozen version's EPERM):
+          // the statements after a failed one fail as an aborted transaction.
+          for (const outcome of settled) {
+            if (outcome.status === "rejected") {
+              throw outcome.reason;
             }
+          }
+          const removed = settled[1].status === "fulfilled" && settled[1].value;
+          if (!removed) {
+            throw new FsError(
+              "ENOTVERSIONED",
+              "not a versioned directory, rm",
+              path
+            );
           }
           return;
         }

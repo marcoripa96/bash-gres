@@ -13,6 +13,29 @@ import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
+/** Records the most statements of one transaction in flight at once. */
+function inFlight(inner: SqlClient, seen: { max: number }): SqlClient {
+  return {
+    query: (text, params) => inner.query(text, params),
+    transaction: (fn) =>
+      inner.transaction((tx) => {
+        let open = 0;
+        return fn({
+          ...tx,
+          query: async (text, params) => {
+            open++;
+            seen.max = Math.max(seen.max, open);
+            try {
+              return await tx.query(text, params);
+            } finally {
+              open--;
+            }
+          },
+        });
+      }),
+  };
+}
+
 describe.each(TEST_ADAPTERS)(
   "PgFileSystem versioning [%s]",
   (_name, factory) => {
@@ -402,6 +425,38 @@ describe.each(TEST_ADAPTERS)(
             versioned: true,
           })
         ).rejects.toMatchObject({ code: "EINVAL" });
+      });
+
+      it("deleteVersionRoot sends the tombstones, the guard and the deletes together", async () => {
+        const fs = new PgFileSystem({
+          db: client,
+          workspaceId: "version-workspace",
+        });
+        await fs.init();
+        await fs.mkdir("/vr", { versioned: true });
+        await (await fs.versioned("/vr")).writeFile("/f.md", "f");
+        const seen = { max: 0 };
+        const traced = new PgFileSystem({
+          db: inFlight(client, seen),
+          workspaceId: "version-workspace",
+        });
+        await traced.exists("/");
+        await traced.rm("/vr", { recursive: true, deleteVersionRoot: true });
+        expect(seen.max).toBeGreaterThanOrEqual(3);
+
+        // On a frozen version the tombstones fail first: EPERM, not the
+        // aborted transaction the statements after them report.
+        await fs.mkdir("/vr2", { versioned: true });
+        const frozen = await fs.fork("frozen");
+        await frozen.freeze();
+        await expect(
+          frozen.rm("/vr2", { recursive: true, deleteVersionRoot: true })
+        ).rejects.toMatchObject({ code: "EPERM" });
+        expect(await (await fs.versioned("/vr2")).readdir("/")).toEqual([]);
+        await expect(
+          (await fs.versioned("/vr")).readdir("/")
+        ).rejects.toMatchObject({ code: "ENOTVERSIONED" });
+        expect(await fs.exists("/vr")).toBe(false);
       });
 
       it("deleteVersionRoot on a versioned directory tears down the version root entirely", async () => {

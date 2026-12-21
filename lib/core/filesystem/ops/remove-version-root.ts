@@ -1,6 +1,6 @@
 import { pathToLtree } from "../../path-encoding.js";
+import { BLOB_GUARD_HELD_SETTING, blobGuardTrySql } from "../../tx-settings.js";
 import type { SqlClient } from "../../types.js";
-import { tryExclusiveBlobGuard } from "../internals/blob-guard.js";
 import { op } from "./context.js";
 
 /**
@@ -10,11 +10,12 @@ import { op } from "./context.js";
  * fs_blobs that become unreferenced. Then drop the fs_version_roots row
  * itself.
  *
- * Two statements: the blob guard tried exclusive (another open write
- * transaction in the workspace may be about to reference one of these
- * blobs: then they are left for collectOrphanBlobs()), then every delete.
- * The guard is taken first so the deletes' snapshot sees every entry that
- * could reference a blob; the root's own entries, deleted by the same
+ * Two statements, sent together: the blob guard tried exclusive (another
+ * open write transaction in the workspace may be about to reference one
+ * of these blobs: then they are left for collectOrphanBlobs()), its
+ * outcome put in BLOB_GUARD_HELD_SETTING, then every delete, which reads
+ * the setting. The guard is taken first so the deletes' snapshot sees
+ * every entry that could reference a blob; the root's own entries, deleted by the same
  * statement, still show in that snapshot and do not count. Foreign keys
  * (the versions' parent links among them) are checked at the end of the
  * statement, when every referencing row is gone too.
@@ -29,8 +30,12 @@ import { op } from "./context.js";
 export const removeVersionRoot = op(
   async (ctx, tx: SqlClient, internalPath: string): Promise<boolean> => {
     const rootLtree = pathToLtree(internalPath, ctx.workspaceId);
-    const mayDeleteBlobs = await tryExclusiveBlobGuard(tx, ctx.workspaceId);
-    const r = await tx.query<{ found: boolean }>(
+    // Both statements are sent before either answer: a transaction runs
+    // them in order, the second after the first set the setting.
+    const tried = tx.query(`SELECT ${blobGuardTrySql("$1")} AS got`, [
+      ctx.workspaceId,
+    ]);
+    const deleted = tx.query<{ found: boolean }>(
       `WITH root AS MATERIALIZED (
          SELECT id FROM fs_version_roots
          WHERE workspace_id = $1 AND path = $2::ltree
@@ -72,7 +77,7 @@ export const removeVersionRoot = op(
          -- key), each probed once for a reference outside the root.
          DELETE FROM fs_blobs b
          WHERE b.workspace_id = $1
-           AND $3::boolean
+           AND current_setting('${BLOB_GUARD_HELD_SETTING}', true) = 'true'
            AND b.hash = ANY (ARRAY(
              SELECT DISTINCT blob_hash FROM freed WHERE blob_hash IS NOT NULL
            ))
@@ -84,8 +89,9 @@ export const removeVersionRoot = op(
            ) IS NULL
        )
        SELECT EXISTS (SELECT 1 FROM root) AS found`,
-      [ctx.workspaceId, rootLtree, mayDeleteBlobs]
+      [ctx.workspaceId, rootLtree]
     );
+    const [, r] = await Promise.all([tried, deleted]);
     return r.rows[0]?.found === true;
   }
 );
