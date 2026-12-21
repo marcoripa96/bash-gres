@@ -29,7 +29,8 @@ const CHILDREN_ERROR =
  * row go, and so do the blobs only it referenced, when the blob guard was
  * taken exclusive ahead of the statement (no other write transaction open
  * in the workspace; else they are left to `collectOrphanBlobs`). Both take
- * the advisory version lock (`lockVersions`' key) on the target before
+ * the advisory version lock (`pg_advisory_xact_lock(hashtext(workspace),
+ * id)`) on the target before
  * changing it.
  */
 export async function deleteVersionStatement<TFs>(

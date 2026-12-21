@@ -258,7 +258,6 @@ export class PgFileSystem extends FsFusedWritesBase {
       versionRootIdParam: (tx) => self.versionRootIdParam(tx),
       requireVersionIdByLabel: (tx, label) =>
         self.requireVersionIdByLabel(tx, label),
-      lockVersions: (tx, versionIds) => self.lockVersions(tx, versionIds),
       findLCA: (tx, idA, idB) => self.findLCA(tx, idA, idB),
       globalVisibleCount: (tx, versionId) =>
         self.globalVisibleCount(tx, versionId),

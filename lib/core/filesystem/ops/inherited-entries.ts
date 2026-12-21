@@ -1,8 +1,6 @@
 import { PLAN_APPLIED_SQL } from "../../tx-settings.js";
-import type { SqlClient } from "../../types.js";
 import { TOMBSTONE } from "../internals/constants.js";
 import { versionIdSql } from "../internals/version-sql.js";
-import type { FilesystemOpsContext } from "./context.js";
 
 /**
  * Shared steps of the ops that stop versions reading through their ancestors
@@ -10,48 +8,14 @@ import type { FilesystemOpsContext } from "./context.js";
  */
 
 /**
- * Copy into each of `versionIds` the entry it currently inherits at every
- * path it does not own: the nearest ancestor's row (`ROW_NUMBER() ...
- * ORDER BY depth`), skipping rows the version owns (tombstones included,
- * which stay where they are) and inherited tombstones. One statement for
- * the whole batch. What each version shows does not change.
- *
- * `bumpLastWrite` stamps `last_write_at` on the unfrozen ones (the
- * historical behaviour of `detach` and `sweepHistory`); frozen versions are
- * never bumped, since their content does not change. Returns the number of
- * rows copied.
- */
-export async function copyInheritedEntries<TFs>(
-  ctx: FilesystemOpsContext<TFs>,
-  tx: SqlClient,
-  versionIds: number[],
-  opts: { bumpLastWrite: boolean }
-): Promise<number> {
-  if (versionIds.length === 0) {
-    return 0;
-  }
-  const bump = opts.bumpLastWrite
-    ? `version_bump AS (
-         UPDATE fs_versions SET last_write_at = now()
-         WHERE workspace_id = $1 AND id = ANY($2::bigint[])
-           AND frozen_at IS NULL
-         RETURNING 1
-       ),`
-    : "";
-  const r = await tx.query<{ count: number | string }>(
-    `WITH ${bump}
-     ${inheritedCopyCte("$2::bigint[]")}
-     SELECT COUNT(*) AS count FROM ins`,
-    [ctx.workspaceId, versionIds]
-  );
-  return Number(r.rows[0]?.count ?? 0);
-}
-
-/**
- * `copyInheritedEntries`' insert as a CTE named `ins` (one row per copied
- * entry), for the versions in `idsArraySql` (a bigint[] expression; `$1`
- * is the workspace). Each ancestor's entries are read by key (LATERAL,
- * OFFSET 0), whatever the estimates.
+ * Copy into each version of `idsArraySql` (a bigint[] expression; `$1` is
+ * the workspace) the entry it currently inherits at every path it does not
+ * own: the nearest ancestor's row (`ROW_NUMBER() ... ORDER BY depth`),
+ * skipping rows the version owns (tombstones included) and inherited
+ * tombstones. What each version shows does not change. A CTE named `ins`,
+ * one row per copied entry; each ancestor's entries are read by key
+ * (LATERAL, OFFSET 0), whatever the estimates. Serves `sweepHistory` and
+ * `compactHistory`.
  */
 export function inheritedCopyCte(idsArraySql: string): string {
   return `ins AS (
@@ -97,7 +61,7 @@ export function inheritedCopyCte(idsArraySql: string): string {
  * (`withVersionOp({ lock: true })`, so no write to it commits meanwhile):
  * `lockSubtree`'s row locks (FOR UPDATE, id order) and advisory locks (id
  * order) on the version's subtree, then, read from one snapshot,
- * `copyInheritedEntries` for the version and `cutClosureOutside` for the
+ * the inherited-entry copy for the version and `cutClosureOutside` for the
  * subtree. `detach` also sets `parent_version_id` NULL, stamps
  * `last_write_at` (unfrozen only: the frozen guard refuses that column)
  * and drops the version's tombstones, which no longer hide anything. Every

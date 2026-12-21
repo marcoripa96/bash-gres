@@ -954,6 +954,87 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       );
     });
 
+    it("keeps frozen and deleted-file state, drops merges and blobs only removed versions used", async () => {
+      const main = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "main",
+        historyRetention: "retain",
+      });
+      await main.init();
+      await main.writeFile("/keep.txt", "inherited from a removed version");
+      await main.writeFile("/gone.txt", "removed in the fork");
+      const exp = await main.fork("exp");
+      await exp.rm("/gone.txt");
+      await exp.writeFile("/exp.txt", "exp");
+      // A sibling of exp, frozen: a full merge of it records a merge parent.
+      const side = await main.fork("side");
+      await side.writeFile("/side.txt", "side");
+      await side.freeze();
+      await exp.merge("side");
+      await exp.freeze();
+      // main is replaced by a fork of the frozen exp; the old main, side
+      // and scratch are deleted (retained); one blob only scratch used.
+      const scratch = await exp.fork("scratch");
+      await scratch.writeFile("/only-scratch.txt", "only scratch");
+      const next = await exp.fork("next");
+      await next.promoteTo("main", { dropPrevious: true });
+      await next.deleteVersion("side");
+      await next.deleteVersion("scratch");
+      const stamp = async (label: string) =>
+        (
+          await client.query<{ t: string }>(
+            `SELECT last_write_at::text AS t FROM fs_versions
+             WHERE workspace_id = $1 AND label = $2 AND deleted_at IS NULL`,
+            [WS, label]
+          )
+        ).rows[0]!.t;
+      const frozenBefore = await stamp("exp");
+      const mainBefore = await stamp("main");
+      const mergeRows = async () =>
+        Number(
+          (
+            await client.query<CountRow>(
+              `SELECT COUNT(*)::int AS count FROM fs_version_merges
+               WHERE workspace_id = $1`,
+              [WS]
+            )
+          ).rows[0]!.count
+        );
+      expect(await mergeRows()).toBe(1);
+
+      const result = await next.sweepHistory();
+
+      expect(result.keptVersions).toBe(2);
+      expect(result.removedVersions).toBe(3);
+      // Scratch's file, and /gone.txt (only the old main had it).
+      expect(result.removedBlobs).toBe(2);
+      expect(await countVersions(client, WS)).toBe(2);
+      expect(await countAncestors(client, WS)).toBe(2);
+      expect(await mergeRows()).toBe(0);
+      const tombstones = await client.query<CountRow>(
+        `SELECT COUNT(*)::int AS count FROM fs_entries
+         WHERE workspace_id = $1 AND node_type = 'tombstone'`,
+        [WS]
+      );
+      expect(Number(tombstones.rows[0]!.count)).toBe(0);
+      // The frozen version is untouched but for its parent; main stamped.
+      expect(await stamp("exp")).toBe(frozenBefore);
+      expect(await stamp("main")).not.toBe(mainBefore);
+      for (const label of ["main", "exp"]) {
+        const fs = await main.versioned("/", { version: label });
+        expect(await fs.readFile("/keep.txt")).toBe(
+          "inherited from a removed version"
+        );
+        expect(await fs.readFile("/side.txt")).toBe("side");
+        expect(await fs.exists("/gone.txt")).toBe(false);
+        expect(await fs.exists("/only-scratch.txt")).toBe(false);
+        const history = (await fs.listHistory()).entries;
+        expect(history).toHaveLength(1);
+        expect(history[0]!.parentVersion).toBeNull();
+      }
+    });
+
     it("flattens multiple active labels and removes their shared ancestry", async () => {
       const v1 = new PgFileSystem({
         db: client,

@@ -402,6 +402,9 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
         expect(counts[1]).toEqual(counts[0]!);
         // Nothing settled (live main): the lock, which says so.
         expect(compacts[0]).toEqual({ statements: 2, transactions: 1 });
+        // sweepHistory: settings, the lock, the sweep, the blob delete.
+        // (`counted` resets the counter.)
+        expect(counts[0]).toEqual({ statements: 4, transactions: 1 });
       });
 
       it(`compactHistory with settled versions: the lock, then one statement (${kind})`, async () => {

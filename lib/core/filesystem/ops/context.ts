@@ -161,7 +161,6 @@ export interface FilesystemOpsContext<TFs> {
   /** See `FsVersionBase.versionRootIdParam`. */
   versionRootIdParam: (tx: SqlClient) => Promise<VersionIdParam>;
   requireVersionIdByLabel: (tx: SqlClient, label: string) => Promise<number>;
-  lockVersions: (tx: SqlClient, versionIds: number[]) => Promise<void>;
   findLCA: (tx: SqlClient, idA: number, idB: number) => Promise<number | null>;
   globalVisibleCount: (tx: SqlClient, versionId: number) => Promise<number>;
   /**

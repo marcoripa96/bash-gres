@@ -58,7 +58,7 @@ export const renameVersion = op(
  * holder, if another version, is locked FOR UPDATE first; with `swap` it is
  * renamed `<newLabel>-prev-<UTC timestamp>-<id>` (and soft-deleted with
  * `dropDisplaced`), else the call throws. Advisory version locks
- * (`lockVersions`' keys) are taken in id order on the versions whose label
+ * (`pg_advisory_xact_lock(hashtext(workspace), id)`) are taken in id order on the versions whose label
  * changes, before either UPDATE; the displaced row is updated before the
  * current one (the current one's UPDATE reads the other's result first),
  * so the unique label index never sees the label twice. `freeze` also sets
