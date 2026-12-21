@@ -208,6 +208,24 @@ describe("reads under row-level security", () => {
       expect(await readOnly.readFile("/docs/b.md")).toBe("beta\n");
     });
 
+    it("a warm handle's transaction: its first statements, sent behind the settings, see the workspace", async () => {
+      const fs = new PgFileSystem({ db: client, workspaceId: ws });
+      await fs.init();
+      await fs.writeFile("/tx/a.md", "a\n");
+      // Warm: the transaction sends its settings without waiting for them.
+      expect(await fs.exists("/tx/a.md")).toBe(true);
+      const [read, list] = await fs.transaction((tx) =>
+        Promise.all([tx.readFile("/tx/a.md"), tx.readdir("/tx")])
+      );
+      expect(read).toBe("a\n");
+      expect(list).toEqual(["a.md"]);
+      await fs.transaction(async (tx) => {
+        await tx.writeFile("/tx/b.md", "b\n");
+        expect(await tx.readFile("/tx/b.md")).toBe("b\n");
+      });
+      expect(await fs.readFile("/tx/b.md")).toBe("b\n");
+    });
+
     it("reads carry the workspace and the statement timeout", async () => {
       const fs = new ProbeFs({
         db: client,

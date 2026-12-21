@@ -930,7 +930,10 @@ export interface PgFileSystemOptions {
    * directly. Inside a just-bash `Bash`, pass `trustedIo` from
    * `bash-gres/just-bash`: just-bash blocks timers and `process.env` while
    * a script runs, and database drivers use both. Inherited by forks,
-   * `versioned()` children and `transaction()` facades.
+   * `versioned()` children and `transaction()` facades. Call `io` in the
+   * order the calls arrive (synchronously, as `trustedIo` does): a
+   * transaction's first statements are sent without waiting for its
+   * settings statement, so reordering them would run one ahead of it.
    */
   runIo?: <T>(io: () => Promise<T>) => Promise<T>;
 }

@@ -345,6 +345,14 @@ const ALL_OPS: Op[] = [
       ),
   },
   {
+    name: "transaction: writeFile + readFile",
+    run: (fs, i) =>
+      fs.transaction(async (tx) => {
+        await tx.writeFile(`/tx/${i}-${Math.random()}.md`, "t\n");
+        return tx.readFile(pathOf(i));
+      }),
+  },
+  {
     name: "mkdir -p",
     run: (fs, i) =>
       fs.mkdir(`/deep/${i}/${Math.random()}/a/b`, { recursive: true }),

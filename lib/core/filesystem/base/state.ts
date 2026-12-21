@@ -29,6 +29,7 @@ import type {
   TxSettings,
 } from "../../types.js";
 import { FsError, SqlError } from "../../types.js";
+import { wrapSqlClient } from "../../wrap-sql-client.js";
 import { blobGuardFrom } from "../internals/blob-guard.js";
 import {
   DEFAULT_MAX_CP_NODES,
@@ -255,7 +256,7 @@ export class FsStateBase {
       // A handle that has not resolved its version looks it up in the same
       // statement, after the settings (RLS reads them).
       const lookup = this.settingsVersionLookup(3);
-      const r = await tx.query<Record<string, unknown>>(
+      const settings = tx.query<Record<string, unknown>>(
         `SELECT
            set_config('app.workspace_id', $1, true),
            set_config('statement_timeout', $2, true)${
@@ -267,8 +268,13 @@ export class FsStateBase {
           ...(lookup?.params ?? []),
         ]
       );
-      lookup?.apply(r.rows[0]);
-      return fn(tx);
+      if (lookup) {
+        // fn's statements name the version ids the lookup returns.
+        const r = await settings;
+        lookup.apply(r.rows[0]);
+        return fn(tx);
+      }
+      return pipelinedAfter(settings, tx, fn);
     });
   }
 
@@ -692,4 +698,74 @@ export function readOnlyError(e: SqlError): FsError {
 /** The EPERM every write to a frozen version gets. */
 export function frozenVersionError(): FsError {
   return new FsError("EPERM", "version is frozen", "/");
+}
+
+/**
+ * Run `fn` on `tx` while `settings` (already sent on it) is in flight: fn's
+ * first statements go out behind it without waiting for its reply, which a
+ * driver that pipelines on a transaction's connection (postgres.js, pg with
+ * `pipeline`, Bun SQL) sends in the same round trip. The server runs them in
+ * order, after the settings. Until the settings statement settles, each
+ * statement's result waits for it, and its error comes first: a failed
+ * settings statement aborts the transaction, so the statements behind it
+ * fail with 25P02, which would hide the cause. A savepoint, or fn ending
+ * before any statement, waits for it too.
+ */
+async function pipelinedAfter<T>(
+  settings: Promise<unknown>,
+  tx: SqlClient,
+  fn: (tx: SqlClient) => Promise<T>
+): Promise<T> {
+  let pending = true;
+  // Once it failed, later statements are not sent: they would only fail
+  // with 25P02 and hide the cause.
+  let failed: { error: unknown } | null = null;
+  const settled = (async () => {
+    try {
+      await settings;
+    } catch (error) {
+      failed = { error };
+      throw error;
+    } finally {
+      pending = false;
+    }
+  })();
+  // Its error is handled where it is awaited (each statement, a savepoint,
+  // fn's end); this keeps it from counting as unhandled meanwhile.
+  settled.catch(ignoreHere);
+  const result = await fn(
+    wrapSqlClient(tx, {
+      statement: async (send) => {
+        if (failed) {
+          throw failed.error;
+        }
+        if (!pending) {
+          return send();
+        }
+        const sent = send();
+        const [s, q] = await Promise.allSettled([settled, sent]);
+        if (s.status === "rejected") {
+          throw s.reason;
+        }
+        if (q.status === "rejected") {
+          throw q.reason;
+        }
+        return q.value;
+      },
+      transaction: async (run) => {
+        await settled;
+        return run();
+      },
+      inTransaction: null,
+    })
+  );
+  // fn resolved: the settings statement's failure, if any, is the error.
+  // (fn rejecting for a reason of its own keeps that reason.)
+  await settled;
+  return result;
+}
+
+/** A rejection observed elsewhere. */
+function ignoreHere(): undefined {
+  return undefined;
 }

@@ -9,6 +9,7 @@ import {
 
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import { readonlySqlClient } from "../lib/core/readonly.js";
+import type { SqlParam } from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
@@ -33,6 +34,125 @@ describe.each(TEST_ADAPTERS)(
 
     beforeEach(async () => {
       await resetWorkspace(client, WS);
+    });
+
+    describe("settings sent ahead of the first statement", () => {
+      const SETTINGS = "set_config('app.workspace_id'";
+
+      /**
+       * `client` whose transaction settings statement is replaced by
+       * `replacement` (e.g. one that fails and aborts the transaction).
+       */
+      const replacingSettings = (replacement: string): SqlClient => ({
+        query: (text, params) => client.query(text, params),
+        transaction: (fn) =>
+          client.transaction((tx) =>
+            fn({
+              query: <T>(text: string, params?: SqlParam[]) =>
+                text.includes(SETTINGS)
+                  ? tx.query<T>(replacement)
+                  : tx.query<T>(text, params),
+              transaction: (inner) => tx.transaction(inner),
+            })
+          ),
+      });
+
+      const warm = async (db: SqlClient) => {
+        const setupFs = new PgFileSystem({ db: client, workspaceId: WS });
+        await setupFs.init();
+        await setupFs.writeFile("/a.txt", "a");
+        const fs = new PgFileSystem({ db, workspaceId: WS });
+        // Resolves the version: the transaction then sends its settings
+        // without waiting for them.
+        await fs.exists("/a.txt");
+        return fs;
+      };
+
+      it("a failing settings statement's error is thrown, not the aborted statement's behind it", async () => {
+        const fs = await warm(replacingSettings("SELECT 1 / 0"));
+        const err = await fs
+          .transaction(async (tx) => {
+            await tx.writeFile("/b.txt", "b");
+          })
+          .catch((error: unknown) => error);
+        expect(err).toMatchObject({ code: "22012" });
+        expect(await fs.exists("/b.txt")).toBe(false);
+      });
+
+      it("concurrent statements behind it report its error too", async () => {
+        const fs = await warm(replacingSettings("SELECT 1 / 0"));
+        const err = await fs
+          .transaction((tx) =>
+            Promise.all([tx.readFile("/a.txt"), tx.writeFile("/c.txt", "c")])
+          )
+          .catch((error: unknown) => error);
+        expect(err).toMatchObject({ code: "22012" });
+      });
+
+      it("sends the first statement before the settings statement's reply", async () => {
+        let settingsReplied = false;
+        const sentBeforeReply: boolean[] = [];
+        const db: SqlClient = {
+          query: (text, params) => client.query(text, params),
+          transaction: (fn) =>
+            client.transaction((tx) =>
+              fn({
+                query: async <T>(text: string, params?: SqlParam[]) => {
+                  if (text.includes(SETTINGS)) {
+                    const r = await tx.query<T>(text, params);
+                    settingsReplied = true;
+                    return r;
+                  }
+                  sentBeforeReply.push(!settingsReplied);
+                  return tx.query<T>(text, params);
+                },
+                transaction: (inner) => tx.transaction(inner),
+              })
+            ),
+        };
+        const fs = await warm(db);
+        // The warm-up's reads ran in transactions too (this client has no
+        // queryWithSettings): only the transaction below counts.
+        sentBeforeReply.length = 0;
+        settingsReplied = false;
+        expect(await fs.transaction((tx) => tx.readFile("/a.txt"))).toBe("a");
+        expect(sentBeforeReply).toEqual([true]);
+      });
+
+      it("a statement sent after the settings statement failed reports its error, unsent", async () => {
+        const fs = await warm(replacingSettings("SELECT 1 / 0"));
+        const err = await fs
+          .transaction(async (tx) => {
+            // Non-SQL work first: the settings statement fails meanwhile.
+            await new Promise((resolve) => {
+              setTimeout(resolve, 50);
+            });
+            await tx.writeFile("/d.txt", "d");
+          })
+          .catch((error: unknown) => error);
+        expect(err).toMatchObject({ code: "22012" });
+      });
+
+      it("a transaction that sends no statement still fails on it", async () => {
+        const fs = await warm(replacingSettings("SELECT 1 / 0"));
+        const err = await fs
+          .transaction(async () => 1)
+          .catch((error: unknown) => error);
+        expect(err).toMatchObject({ code: "22012" });
+      });
+
+      it("statements run after the settings: the workspace is set for the first one", async () => {
+        const fs = await warm(client);
+        expect(await fs.transaction((tx) => tx.readFile("/a.txt"))).toBe("a");
+        await fs.transaction(async (tx) => {
+          await Promise.all([
+            tx.writeFile("/p1.txt", "1"),
+            tx.writeFile("/p2.txt", "2"),
+          ]);
+        });
+        expect(await fs.readFile("/p1.txt")).toBe("1");
+        expect(await fs.readFile("/p2.txt")).toBe("2");
+      });
     });
 
     describe("commit", () => {
