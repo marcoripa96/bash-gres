@@ -315,6 +315,9 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
   it("a handle open on the dropped workspace reads nothing, writes nothing, and init() recreates it empty", async () => {
     const fs = await populate(client, WS);
     const db = await fs.versioned("/databases/1");
+    // Resolved before the drop: its ids are cached.
+    expect(await db.exists("/")).toBe(true);
+    const unused = await fs.versioned("/databases/1");
     await dropWorkspace(client, WS);
 
     // Reads with ids cached before the drop find nothing.
@@ -328,6 +331,10 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
     await expect(fs.writeFile("/new.md", "x")).rejects.toThrow(GONE);
     await expect(fs.writeFile("/deep/dir/new.md", "x")).rejects.toThrow(GONE);
     await expect(db.writeFile("/knowledge.md", "y")).rejects.toThrow(GONE);
+    // A handle that had not resolved its root finds none.
+    await expect(unused.writeFile("/knowledge.md", "y")).rejects.toMatchObject({
+      code: "ENOTVERSIONED",
+    });
     expect(await rowCounts(client, WS)).toEqual(EMPTY);
 
     const fresh = new PgFileSystem({ db: client, workspaceId: WS });

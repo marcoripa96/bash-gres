@@ -120,7 +120,7 @@ export class FsVersionBase extends FsStateBase {
       throw new FsError(
         "ENOTVERSIONED",
         "not a versioned directory",
-        this.toUserPath(this.versionRootPath)
+        this.versionRootUserPath ?? this.toUserPath(this.versionRootPath)
       );
     }
 
@@ -578,8 +578,13 @@ export class FsVersionBase extends FsStateBase {
       );
       const row = requested.rows[0];
       if (!row) {
+        // No root at all (a `versioned()` handle resolves it lazily):
+        // ENOTVERSIONED, as for a label.
+        if (this.versionRootPath !== "/" && this.cachedVersionRootId === null) {
+          await this.getVersionRootId(tx);
+        }
         throw new Error(
-          `Version id '${this.requestedVersionId}' does not exist in version root '${this.versionRootPath}' of workspace '${this.workspaceId}'.`
+          `Version id '${this.requestedVersionId}' does not exist in version root '${this.versionRootUserPath ?? this.versionRootPath}' of workspace '${this.workspaceId}'.`
         );
       }
       this.cachedVersionId = Number(row.id);

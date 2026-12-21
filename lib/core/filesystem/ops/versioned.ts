@@ -1,9 +1,12 @@
-import { pathToLtree } from "../../path-encoding.js";
 import type { VersionedDirectoryOptions } from "../../types.js";
-import { FsError } from "../../types.js";
 import { DEFAULT_VERSION } from "../internals/constants.js";
 import { op } from "./context.js";
 
+/**
+ * A handle on the version root at `path`. It makes no query: the root is
+ * looked up with the handle's first statement, which fails ENOTVERSIONED
+ * when `path` is not a version root.
+ */
 export const versioned = op(
   async (ctx, path: string, options?: VersionedDirectoryOptions) => {
     const internal = ctx.guardRead(path);
@@ -23,27 +26,9 @@ export const versioned = op(
       throw new Error("versioned: version must be a non-empty string");
     }
 
-    let versionRootId: number;
-    // A read: one statement sent with its settings.
-    await ctx.withReadOnlyWorkspace(async (tx) => {
-      const rootLtree = pathToLtree(internal, ctx.workspaceId);
-      const r = await tx.query<{ id: number }>(
-        `SELECT id FROM fs_version_roots
-         WHERE workspace_id = $1 AND path = $2::ltree
-         LIMIT 1`,
-        [ctx.workspaceId, rootLtree]
-      );
-      if (r.rows.length === 0) {
-        throw new FsError("ENOTVERSIONED", "not a versioned directory", path);
-      }
-      versionRootId = Number(r.rows[0]!.id);
-    });
-
-    return ctx.createVersionedFilesystem(
-      internal,
-      version,
-      versionRootId!,
-      versionId
-    );
+    // No lookup here: the handle resolves its root with its first
+    // statement (the version statement looks it up by path), and a
+    // directory that is not a version root fails there, ENOTVERSIONED.
+    return ctx.createVersionedFilesystem(internal, version, null, versionId);
   }
 );

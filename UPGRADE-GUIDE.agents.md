@@ -120,6 +120,15 @@ same results; nothing to change for that beyond the `pg` and wrapper notes.
   changed is asked about again with the newer `ours`. Make resolvers safe to
   call twice. To keep the destination locked through the resolver, run the
   merge inside `fs.transaction()`.
+- `versioned(path)` makes no query: the handle looks its root up with its
+  first call (one round trip fewer). A path that is not a version root now
+  fails `ENOTVERSIONED` on that first call, not on `versioned()` itself.
+  Code that probes with `await fs.versioned(p)` in a `try` must probe with
+  a call on the handle instead (`(await fs.versioned(p)).readdir("/")`
+  rejects with `ENOTVERSIONED`). `versioned("/")` on a workspace that was
+  never initialised no longer throws: the handle behaves like a plain
+  handle on it (reads fail "does not exist … Call init()", `init()` creates
+  it).
 - `realpath` looks its path up the way `stat` does: with `statCacheMs` a
   path in a cached listing costs no query, and only a symlink reads
   further. Same results.

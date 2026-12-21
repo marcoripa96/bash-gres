@@ -378,7 +378,7 @@ describe.each(TEST_ADAPTERS)("read round trips [%s]", (_name, factory) => {
       }
     });
 
-    it("versioned(): one read, then the handle's first call one more", async () => {
+    it("versioned(): no read; the handle's first call resolves the root", async () => {
       const prep = new PgFileSystem({ db: client, workspaceId: WS });
       await prep.mkdir("/proj", { versioned: true });
       await (await prep.versioned("/proj")).writeFile("/f.txt", "p");
@@ -386,12 +386,13 @@ describe.each(TEST_ADAPTERS)("read round trips [%s]", (_name, factory) => {
         client,
         async (fs) => (await fs.versioned("/proj")).version
       );
-      expect({ cold: r.cold, warm: r.warm }).toEqual({ cold: 1, warm: 1 });
+      expect({ cold: r.cold, warm: r.warm }).toEqual({ cold: 0, warm: 0 });
       const first = await roundTrips(client, async (fs) =>
         (await fs.versioned("/proj")).readFile("/f.txt")
       );
-      expect(first).toEqual({ cold: 2, warm: 2, result: "p" });
-      expect(await failure(() => prep.versioned("/d"))).toBe(
+      expect(first).toEqual({ cold: 1, warm: 1, result: "p" });
+      const missing = await prep.versioned("/d");
+      expect(await failure(() => missing.readFile("/f.txt"))).toBe(
         "ENOTVERSIONED: ENOTVERSIONED: not a versioned directory, '/d'"
       );
     });

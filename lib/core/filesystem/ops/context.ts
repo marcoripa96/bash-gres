@@ -236,7 +236,8 @@ export interface FilesystemOpsContext<TFs> {
   createVersionedFilesystem: (
     internalPath: string,
     version: string,
-    versionRootId: number,
+    /** Null: the handle resolves it with its first statement. */
+    versionRootId: number | null,
     versionId?: number
   ) => TFs;
   /** A handle on `newVersion`; `ids` caches its version and root ids. */

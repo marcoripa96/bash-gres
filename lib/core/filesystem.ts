@@ -311,6 +311,7 @@ export class PgFileSystem extends FsFusedWritesBase {
           mount: undefined,
         });
         scoped.cachedVersionRootId = versionRootId;
+        scoped.versionRootUserPath = self.toUserPath(internalPath);
         if (self.txClient) {
           scoped.txClient = self.txClient;
           scoped.postCommitHooks = self.postCommitHooks;
@@ -329,6 +330,7 @@ export class PgFileSystem extends FsFusedWritesBase {
           version: newVersion,
           versionId: undefined,
         });
+        child.versionRootUserPath = self.versionRootUserPath;
         if (self.txClient) {
           child.txClient = self.txClient;
         }

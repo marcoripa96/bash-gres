@@ -131,7 +131,8 @@ describe.each(TEST_ADAPTERS)(
           recursive: true,
           deleteVersionRoot: true,
         });
-        await expect(root.versioned("/artifacts/a1")).rejects.toMatchObject({
+        const gone = await root.versioned("/artifacts/a1");
+        await expect(gone.readdir("/")).rejects.toMatchObject({
           code: "ENOTVERSIONED",
         });
       });

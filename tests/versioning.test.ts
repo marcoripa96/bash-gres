@@ -302,9 +302,48 @@ describe.each(TEST_ADAPTERS)(
         await fs.init();
         await fs.mkdir("/tmp");
 
-        await expect(fs.versioned("/tmp")).rejects.toMatchObject({
+        // Inside a transaction: the same, and the found root works.
+        await fs.mkdir("/proj", { versioned: true });
+        await fs.transaction(async (tx) => {
+          const missing = await tx.versioned("/tmp");
+          await expect(missing.readdir("/")).rejects.toMatchObject({
+            code: "ENOTVERSIONED",
+            path: "/tmp",
+          });
+        });
+        await fs.transaction(async (tx) => {
+          const proj = await tx.versioned("/proj");
+          await proj.writeFile("/in-tx.txt", "t");
+          expect(await proj.readFile("/in-tx.txt")).toBe("t");
+        });
+        expect(await (await fs.versioned("/proj")).readFile("/in-tx.txt")).toBe(
+          "t"
+        );
+
+        // A transaction on the handle, and an exact-version handle: the
+        // same error, naming the path given to versioned().
+        const lazy = await fs.versioned("/tmp");
+        await expect(
+          lazy.transaction((t) => t.readdir("/"))
+        ).rejects.toMatchObject({ code: "ENOTVERSIONED", path: "/tmp" });
+        const exact = await fs.versioned("/tmp", { versionId: 1 });
+        await expect(exact.readdir("/")).rejects.toMatchObject({
+          code: "ENOTVERSIONED",
+          path: "/tmp",
+        });
+        await expect(exact.readFile("/x.txt")).rejects.toMatchObject({
           code: "ENOTVERSIONED",
         });
+
+        // The handle makes no query; its first call fails.
+        const scoped = await fs.versioned("/tmp");
+        await expect(scoped.readdir("/")).rejects.toMatchObject({
+          code: "ENOTVERSIONED",
+        });
+        await expect(scoped.writeFile("/x.txt", "x")).rejects.toMatchObject({
+          code: "ENOTVERSIONED",
+        });
+        expect(await fs.exists("/tmp/x.txt")).toBe(false);
       });
 
       it("rejects nested versioned directories", async () => {
@@ -362,7 +401,9 @@ describe.each(TEST_ADAPTERS)(
         expect(Number(orphanVersions.rows[0]!.count)).toBe(0);
 
         expect(await fs.exists("/database")).toBe(false);
-        await expect(fs.versioned("/database")).rejects.toMatchObject({
+        await expect(
+          (await fs.versioned("/database")).readdir("/")
+        ).rejects.toMatchObject({
           code: "ENOTVERSIONED",
         });
 
@@ -424,7 +465,9 @@ describe.each(TEST_ADAPTERS)(
 
         await fs.rm("/database", { recursive: true, deleteVersionRoot: true });
 
-        await expect(fs.versioned("/database")).rejects.toMatchObject({
+        await expect(
+          (await fs.versioned("/database")).readdir("/")
+        ).rejects.toMatchObject({
           code: "ENOTVERSIONED",
         });
       });

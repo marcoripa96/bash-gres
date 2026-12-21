@@ -101,6 +101,11 @@ export class FsStateBase {
   protected cachedVersionId: number | null = null;
   protected cachedVersionRootId: number | null = null;
   /**
+   * For a `versioned()` handle: its root as the parent handle's user named
+   * it, for errors (its own user paths start at that root, `/`).
+   */
+  protected versionRootUserPath: string | null = null;
+  /**
    * Optimistic visible-node count for `validateNodeCount`. Avoids running a
    * `COUNT(*)` over the COW-resolved view of the whole workspace on every
    * write while there's still comfortable headroom under `maxFiles`. May
@@ -541,6 +546,7 @@ export class FsStateBase {
     facade.txClient = sqlTx;
     facade.cachedVersionId = this.cachedVersionId;
     facade.cachedVersionRootId = this.cachedVersionRootId;
+    facade.versionRootUserPath = this.versionRootUserPath;
     facade.postCommitHooks = postCommitHooks;
     facade.originInstance = this;
     return facade;

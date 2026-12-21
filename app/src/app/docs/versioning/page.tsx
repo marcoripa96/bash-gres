@@ -491,9 +491,10 @@ await draft.promoteTo("live")`}
                   Open a scoped facade for a versioned directory, by{" "}
                   <code className="font-mono">version</code> label or,
                   read-only, by exact{" "}
-                  <code className="font-mono">versionId</code>. Throws{" "}
-                  <code className="font-mono">ENOTVERSIONED</code> for normal
-                  directories.
+                  <code className="font-mono">versionId</code>. Makes no query:
+                  the handle looks its root up with its first call, which throws{" "}
+                  <code className="font-mono">ENOTVERSIONED</code> for a normal
+                  directory.
                 </td>
               </tr>
               <tr className="border-border/30 border-b">

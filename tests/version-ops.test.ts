@@ -366,7 +366,9 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
         const rm = await counted("main", counter, { cold });
         await rm.rm("/vr", { recursive: true, deleteVersionRoot: true });
         expect(counter).toEqual({ statements: 5, transactions: 1 });
-        await expect(m.versioned("/vr")).rejects.toThrow(/not a versioned/u);
+        await expect((await m.versioned("/vr")).readdir("/")).rejects.toThrow(
+          /not a versioned/u
+        );
       });
 
       it(`sweepHistory and compactHistory: a count that does not grow with the versions (${kind})`, async () => {
