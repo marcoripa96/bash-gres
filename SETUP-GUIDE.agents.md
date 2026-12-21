@@ -40,7 +40,7 @@ Record the answers; several later steps branch on them.
 ## Step 1 — Install dependencies
 
 ```sh
-npm install bash-gres just-bash
+npm install bash-gres just-bash   # just-bash 3.6 or later
 
 # plus exactly one driver stack:
 npm install drizzle-orm@^1.0.0-rc.6 postgres   # Path A (Drizzle over postgres.js)
@@ -205,7 +205,10 @@ await fs.init()
 import pg from "pg"
 import { setup, PgFileSystem } from "bash-gres/node-postgres"
 
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL! })
+const pool = new pg.Pool({
+  connectionString: process.env.DATABASE_URL!,
+  pipeline: true, // pg 8.23+: one round trip per call
+})
 await setup(pool)
 
 const fs = new PgFileSystem({ db: pool, workspaceId: "workspace-1" })
@@ -265,7 +268,10 @@ const result = await bash.exec('echo "hi" > /notes.txt && cat /notes.txt')
 no network/python/shell-out surface, and
 DiD's AsyncLocalStorage wrapping trips on unrelated concurrent Postgres activity
 in the same async context. Copy this setting; rely on just-bash's
-`maxOutputSize` for output truncation.
+`maxOutputSize` for output truncation. A host that keeps defense in depth on
+must pass `runIo: trustedIo` (from `bash-gres/just-bash`) to every
+`PgFileSystem` the `Bash` uses: under Bun it otherwise blocks the database
+driver mid-script.
 
 Typical LLM tool surface (Vercel AI SDK `tool()` pattern):
 

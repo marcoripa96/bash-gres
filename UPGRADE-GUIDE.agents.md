@@ -5,8 +5,46 @@ version and the target, oldest first.
 
 ---
 
-# 4.2 → next (unreleased)
+# 4.2 → 5.0
 
+Breaking: a UTF-8 database is required, bytes that are text are now stored
+as text, and the just-bash adapter needs just-bash 3.6 or later. No schema
+migration: `setup()` and the Drizzle schema add only the opt-in trigram
+index below, and every existing row keeps working. Most calls now cost one
+round trip (writes, version ops, merges, grep, history, diffs), with the
+same results; nothing to change for that beyond the `pg` and wrapper notes.
+
+- just-bash 3.6 or later is required (peer dependency `>=3.6.0`; 2.x and
+  3.0 to 3.4 fail the adapter's tests). Upgrade it with bash-gres.
+- With just-bash 3 under Bun, defense in depth (on by default) blocks the
+  database driver while a script runs. Either keep `new Bash({ fs,
+  defenseInDepth: false })`, or pass `runIo: trustedIo` (from
+  `bash-gres/just-bash`) to every `PgFileSystem` a `Bash` uses. Without
+  either, a command fails with "a sandbox blocked the database driver".
+  `createGrepCommand` and `createReadCommands` take `{ fs }`, the session's
+  filesystem: with defense in depth on, commands see it through a wrapper.
+- node-postgres: the `pg` peer dependency is now `>=8.23.0`. Create the pool
+  with `new pg.Pool({ ..., pipeline: true })` so a call sends its
+  transaction, settings, query and commit in one round trip; without it the
+  pool still works, at up to three round trips per call.
+- Custom `SqlClient` adapters and wrappers (tracing, metrics) keep working:
+  the new `queryWithSettings` method is optional. A wrapper that does not
+  forward it makes every read take the slower `transaction()` path, so
+  forward it with all four arguments, `plan` included, and return its
+  result unchanged (`settingsRow` included). A wrapper that forwards it but
+  drops `plan` now fails writes with an error instead of running them
+  without their locks.
+- New: `fs.grep(pattern, options)`, `fs.grepCount()` and `fs.grepFiles()`,
+  GNU grep semantics (`-G`/`-E`/`-F`, `-i -w -x -v -o -b`, context, `-m`) in
+  one statement; a malformed pattern throws `GrepPatternError` (exported).
+  `createGrepCommand({ fs })` from `bash-gres/just-bash` replaces the
+  session's `grep` with it (README "Grep").
+- Optional: `setup(client, { enableTrigramSearch: true })` (Drizzle:
+  `createSchema({ enableTrigramSearch: true })` and the same option to
+  `preMigrationSQL()`) creates the `pg_trgm` and `btree_gin` extensions and
+  a GIN index on `fs_blobs (workspace_id, content)`, which grep starts from
+  when a pattern holds three letters or digits in a row. Without it grep
+  reads the files in scope.
 - bash-gres needs a UTF-8 database: `setup()` and the Drizzle
   `preMigrationSQL()` now refuse any other server encoding, before they
   create anything. Check with `SHOW server_encoding;`; a database in
@@ -70,6 +108,12 @@ version and the target, oldest first.
   unchanged.
 - `stat` of a symlink now looks each hop up the way `stat` looks up its
   path, so the hops of concurrent `stat` calls share a query. Same results.
+- `realpath` looks its path up the way `stat` does: with `statCacheMs` a
+  path in a cached listing costs no query, and only a symlink reads
+  further. Same results.
+- `appendFile` with a `Uint8Array` that is valid UTF-8 (shell redirects:
+  `echo x >> f`) appends in one statement, as a string does; a character
+  split across two appends still reads back whole. Same results.
 
 ---
 

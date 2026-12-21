@@ -679,6 +679,8 @@ await bash.exec("grep -rn -C1 'TODO' src docs")
 
 - PostgreSQL 15+ with the `ltree` extension, in a UTF-8 database (`setup()` refuses any other encoding)
 - Node.js 18+ or Bun
+- For bash sessions: `just-bash` 3.6+
+- With node-postgres: `pg` 8.23+
 - Optional: `pg_textsearch` for BM25 full-text search
 - Optional: `pgvector` for semantic/hybrid search
 - Optional: `pg_trgm` and `btree_gin` for indexed grep

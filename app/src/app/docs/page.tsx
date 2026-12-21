@@ -143,9 +143,17 @@ export default async function DocsOverview() {
           <li>
             PostgreSQL 15+ with the{" "}
             <code className="text-foreground/80 font-mono">ltree</code>{" "}
-            extension
+            extension, in a UTF-8 database
           </li>
-          <li>Node.js 18+</li>
+          <li>Node.js 18+ or Bun</li>
+          <li>
+            For bash sessions:{" "}
+            <code className="text-foreground/80 font-mono">just-bash</code> 3.6+
+          </li>
+          <li>
+            With node-postgres:{" "}
+            <code className="text-foreground/80 font-mono">pg</code> 8.23+
+          </li>
           <li>
             Optional:{" "}
             <code className="text-foreground/80 font-mono">pg_textsearch</code>{" "}
@@ -155,6 +163,12 @@ export default async function DocsOverview() {
             Optional:{" "}
             <code className="text-foreground/80 font-mono">pgvector</code> for
             semantic/hybrid search
+          </li>
+          <li>
+            Optional:{" "}
+            <code className="text-foreground/80 font-mono">pg_trgm</code> and{" "}
+            <code className="text-foreground/80 font-mono">btree_gin</code> for
+            indexed grep
           </li>
         </ul>
       </section>

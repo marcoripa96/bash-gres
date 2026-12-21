@@ -11,7 +11,7 @@
         "@types/pg": "^8.23.1",
         "drizzle-kit": "^1.0.0-rc.6",
         "drizzle-orm": "^1.0.0-rc.6",
-        "just-bash": "3.6.4",
+        "just-bash": "^3.6.4",
         "oxfmt": "0.76.0",
         "oxlint": "1.91.0",
         "pg": "^8.23.1",
@@ -22,7 +22,7 @@
       },
       "peerDependencies": {
         "drizzle-orm": ">=1.0.0-rc.6",
-        "just-bash": ">=2.0.0",
+        "just-bash": ">=3.6.0",
         "pg": ">=8.23.0",
         "postgres": ">=3.0.0",
       },

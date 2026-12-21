@@ -1,6 +1,6 @@
 {
   "name": "bash-gres",
-  "version": "4.2.0",
+  "version": "5.0.0",
   "description": "PostgreSQL-backed virtual filesystem with bash command interface",
   "keywords": [
     "ai-agent",
@@ -79,7 +79,7 @@
   },
   "peerDependencies": {
     "drizzle-orm": ">=1.0.0-rc.6",
-    "just-bash": ">=2.0.0",
+    "just-bash": ">=3.6.0",
     "pg": ">=8.23.0",
     "postgres": ">=3.0.0"
   },
