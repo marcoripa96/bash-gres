@@ -8,7 +8,10 @@ version and the target, oldest first.
 # 4.2 → 5.0
 
 Breaking: a UTF-8 database is required, bytes that are text are now stored
-as text, and the just-bash adapter needs just-bash 3.6 or later. No schema
+as text, the just-bash adapter needs just-bash 3.6 or later,
+`versioned(path)` no longer throws for a path that is not a version root
+(the handle's first call does), and `merge` / `writeFileWithBase`
+resolvers run unlocked and may be called twice. No schema
 migration: `setup()` and the Drizzle schema add only the opt-in trigram
 index below, and every existing row keeps working. Most calls now cost one
 round trip (writes, version ops, merges, grep, history, diffs), with the
@@ -34,6 +37,16 @@ same results; nothing to change for that beyond the `pg` and wrapper notes.
   result unchanged (`settingsRow` included). A wrapper that forwards it but
   drops `plan` now fails writes with an error instead of running them
   without their locks.
+- Custom `SqlClient` adapters, wrappers and `runIo`: a transaction now
+  sends some statements without waiting for the one before (its first
+  statements behind its settings statement; `mkdir` with `versioned`,
+  `rm` with `deleteVersionRoot`). The server runs them in the order they
+  were sent, so the transaction client must accept a `query` while an
+  earlier one is pending and send them in call order (postgres.js, `pg`,
+  Bun SQL and Drizzle do: `pg` queues them). A custom `runIo` must call
+  `io` in the order calls arrive, synchronously, as `trustedIo` does; one
+  that queues calls with uneven delays (a semaphore, a rate limiter) can
+  reorder them.
 - New: `fs.grep(pattern, options)`, `fs.grepCount()` and `fs.grepFiles()`,
   GNU grep semantics (`-G`/`-E`/`-F`, `-i -w -x -v -o -b`, context, `-m`) in
   one statement; a malformed pattern throws `GrepPatternError` (exported).
@@ -135,6 +148,25 @@ same results; nothing to change for that beyond the `pg` and wrapper notes.
 - `appendFile` with a `Uint8Array` that is valid UTF-8 (shell redirects:
   `echo x >> f`) appends in one statement, as a string does; a character
   split across two appends still reads back whole. Same results.
+- Fix: `diffStream` skipped or repeated rows when paths sort differently
+  as text than as ltree (`/a-c` and `/ab`, `/B` and `/a`): batches now page
+  in ltree order. `diffStream` and `versionDiffStream` also no longer end
+  with an empty batch (one statement fewer when the last batch is full).
+  The full diff and the order within a batch are unchanged.
+- `backfillChunks()` no longer runs in one transaction: one statement reads
+  the blobs to chunk (a re-run with nothing to do is one round trip) and
+  one more inserts their rows; rows past one insert (4000 chunks or
+  16 MiB) still go in one transaction. A blob deleted between the two is
+  skipped, and the returned `blobs` / `chunks` count what the read found.
+- Fix: on node-postgres and Bun SQL, `backfillChunks()` and
+  `indexChunkEmbeddings()` could resolve before their insert committed,
+  so a search right after could miss the rows. They now resolve after
+  COMMIT.
+- Fewer round trips, same results: `promoteTo` under `"discard"` (1
+  statement; with `dropPrevious`, one transaction), `compactHistory` (2
+  statements in its transaction), `sweepHistory` (3), `mkdir` with
+  `versioned: true`, `rm` with `deleteVersionRoot`, and every
+  `transaction()` on a pipelining driver.
 
 ---
 

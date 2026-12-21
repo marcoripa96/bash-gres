@@ -326,7 +326,8 @@ await draft.revert("live", { paths: ["/config.json"] })`}
           code={`import { textMergeResolver } from "bash-gres"
 
 const result = await chat.merge("main", {
-  // Called per conflicting file, inside the merge transaction.
+  // Called per conflicting file, with nothing locked; asked again if a
+  // write changes the conflict meanwhile, so it must be safe to call twice.
   resolve: (c) =>
     c.path.endsWith(".md")
       ? { content: myMarkdownMerge(c.base?.content, c.ours?.content, c.theirs?.content) }
