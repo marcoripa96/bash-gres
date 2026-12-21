@@ -65,8 +65,8 @@ function defaultEstimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
-const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
-const FENCE_RE = /^(```|~~~)/;
+const HEADING_RE = /^(?<level>#{1,6})\s+(?<text>.+?)\s*#*\s*$/u;
+const FENCE_RE = /^(?<mark>```|~~~)/u;
 
 /** One contiguous run of source lines (0-based, inclusive). */
 interface Span {
@@ -101,23 +101,26 @@ function unquote(raw: string): string {
 function stripFrontmatterKeys(
   lines: string[],
   close: number,
-  keys: string[],
+  keys: string[]
 ): string {
   const kept: string[] = [];
   let skipping = false;
   for (let i = 0; i <= close; i++) {
     const line = lines[i]!;
     if (i === 0 || i === close) {
-      kept.push(line); // the --- fences
+      // the --- fences
+      kept.push(line);
       continue;
     }
-    const key = /^([^\s:][^:]*)\s*:/.exec(line);
+    const key = /^(?<key>[^\s:][^:]*)\s*:/u.exec(line);
     if (key) {
       skipping = keys.includes(key[1]!.trim());
-    } else if (!/^[ \t]/.test(line)) {
+    } else if (!/^[ \t]/u.test(line)) {
       skipping = false;
     }
-    if (!skipping) kept.push(line);
+    if (!skipping) {
+      kept.push(line);
+    }
   }
   return kept.join("\n");
 }
@@ -125,8 +128,12 @@ function stripFrontmatterKeys(
 /** Trim blank edge lines off a span; null when nothing remains. */
 function trimSpan(lines: string[], span: Span): Span | null {
   let { start, end } = span;
-  while (start <= end && lines[start]!.trim() === "") start++;
-  while (end >= start && lines[end]!.trim() === "") end--;
+  while (start <= end && lines[start]!.trim() === "") {
+    start++;
+  }
+  while (end >= start && lines[end]!.trim() === "") {
+    end--;
+  }
   return start > end ? null : { start, end };
 }
 
@@ -160,7 +167,9 @@ function splitBlocks(lines: string[], span: Span): Span[] {
       start = i;
     }
   }
-  if (start !== -1) blocks.push({ start, end: span.end });
+  if (start !== -1) {
+    blocks.push({ start, end: span.end });
+  }
   return blocks;
 }
 
@@ -170,16 +179,20 @@ function splitBlocks(lines: string[], span: Span): Span[] {
  */
 export function chunkMarkdown(
   text: string,
-  options: ChunkingOptions = {},
+  options: ChunkingOptions = {}
 ): MarkdownChunk[] {
   const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
   const estimate = options.estimateTokens ?? defaultEstimateTokens;
-  if (text.trim() === "") return [];
+  if (text.trim() === "") {
+    return [];
+  }
 
   const lines = text.split("\n");
   // A trailing newline produces a final empty element that is not a source
   // line; drop it so line ranges match what readFileLines() reports.
-  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  if (lines.length > 1 && lines.at(-1) === "") {
+    lines.pop();
+  }
 
   const chunks: MarkdownChunk[] = [];
   const slice = (span: Span) =>
@@ -210,7 +223,7 @@ export function chunkMarkdown(
     }
     if (close !== -1) {
       for (let i = 1; i < close; i++) {
-        const m = /^title\s*:\s*(.+)$/.exec(lines[i]!);
+        const m = /^title\s*:\s*(?<title>.+)$/u.exec(lines[i]!);
         if (m) {
           title = unquote(m[1]!);
           break;
@@ -221,11 +234,7 @@ export function chunkMarkdown(
       push({ start: 0, end: close }, []);
       const volatile = options.volatileFrontmatterKeys;
       if (volatile && volatile.length > 0) {
-        chunks[chunks.length - 1]!.content = stripFrontmatterKeys(
-          lines,
-          close,
-          volatile,
-        );
+        chunks.at(-1)!.content = stripFrontmatterKeys(lines, close, volatile);
       }
       bodyStart = close + 1;
     }
@@ -234,10 +243,7 @@ export function chunkMarkdown(
   // -- Body → heading-bounded sections ----------------------------------------
   const sections: Section[] = [];
   const stack: { level: number; text: string }[] = [];
-  const crumbs = () => [
-    ...(title ? [title] : []),
-    ...stack.map((h) => h.text),
-  ];
+  const crumbs = () => [...(title ? [title] : []), ...stack.map((h) => h.text)];
   let current: Section | null = null;
   let inFence = false;
   let fenceMark = "";
@@ -254,9 +260,11 @@ export function chunkMarkdown(
     }
     const heading = inFence ? null : HEADING_RE.exec(line);
     if (heading) {
-      if (current) sections.push(current);
+      if (current) {
+        sections.push(current);
+      }
       const level = heading[1]!.length;
-      while (stack.length > 0 && stack[stack.length - 1]!.level >= level) {
+      while (stack.length > 0 && stack.at(-1)!.level >= level) {
         stack.pop();
       }
       stack.push({ level, text: heading[2]! });
@@ -270,12 +278,16 @@ export function chunkMarkdown(
       current = { crumbs: crumbs(), span: { start: i, end: i } };
     }
   }
-  if (current) sections.push(current);
+  if (current) {
+    sections.push(current);
+  }
 
   // -- Sections → chunks within the token budget ------------------------------
   for (const section of sections) {
     const span = trimSpan(lines, section.span);
-    if (!span) continue;
+    if (!span) {
+      continue;
+    }
     const prefix =
       section.crumbs.length > 0 ? `${section.crumbs.join(" > ")}\n\n` : "";
     const budget = Math.max(1, maxTokens - estimate(prefix));
@@ -288,7 +300,9 @@ export function chunkMarkdown(
     const flushInto: Span[] = [];
     let acc: Span | null = null;
     const flush = () => {
-      if (acc) flushInto.push(acc);
+      if (acc) {
+        flushInto.push(acc);
+      }
       acc = null;
     };
     const fits = (candidate: Span) => estimate(slice(candidate)) <= budget;
@@ -319,12 +333,16 @@ export function chunkMarkdown(
           lineAcc = grown;
         }
       }
-      if (lineAcc) flushInto.push(lineAcc);
+      if (lineAcc) {
+        flushInto.push(lineAcc);
+      }
     }
     flush();
     for (const piece of flushInto) {
       const trimmed = trimSpan(lines, piece);
-      if (trimmed) push(trimmed, section.crumbs);
+      if (trimmed) {
+        push(trimmed, section.crumbs);
+      }
     }
   }
 

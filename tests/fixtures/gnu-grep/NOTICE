@@ -1,0 +1,23 @@
+spencer1.tests, bre.tests and ere.tests come unchanged from the test suite
+of GNU grep 3.11 (https://ftp.gnu.org/gnu/grep/grep-3.11.tar.xz, tests/).
+Each line is `exit status@pattern@input`; a fourth field marks a case GNU
+grep does not conform to, which tests/grep-conformance.test.ts skips.
+spencer1.tests and ere.tests run as `grep -E`, bre.tests as `grep -G`.
+
+The suite states, for the files that drive these cases:
+
+  Copyright (C) 1988 Henry Spencer.
+  Copyright (C) 2001, 2006, 2009-2023 Free Software Foundation, Inc.
+
+  Copying and distribution of this file, with or without modification,
+  are permitted in any medium without royalty provided the copyright
+  notice and this notice are preserved.
+
+foad1.jsonl holds the cases of GNU grep 3.11's tests/foad1 (by Charles
+Levert), extracted by sourcing the script with its grep_test function
+replaced: one JSON object per case, { input, args, lc }, where input uses
+"/" for newline as in the script. tests/grep-gnu-ported.test.ts also ports
+the cases of tests/yesno, context-0, max-count-vs-context, two-files,
+empty, empty-line, status, options, include-exclude, word-multi-file,
+r-dot, match-lines, backref-word, multiple-begin-or-end-line and
+max-count-overread, written out in the test file; same notice as above.

@@ -1,8 +1,7 @@
-import { describe, it, expect } from "vitest";
-import {
-  chunkMarkdown,
-  type MarkdownChunk,
-} from "../lib/core/chunking.js";
+import { describe, it, expect } from "bun:test";
+
+import { chunkMarkdown } from "../lib/core/chunking.js";
+import type { MarkdownChunk } from "../lib/core/chunking.js";
 
 /** Re-slice the source by a chunk's line range — must equal its body. */
 function hydrate(text: string, chunk: MarkdownChunk): string {
@@ -19,13 +18,13 @@ function expectExactSlices(text: string, chunks: MarkdownChunk[]): void {
 }
 
 function expectOrderedNonOverlapping(chunks: MarkdownChunk[]): void {
-  chunks.forEach((chunk, i) => {
+  for (const [i, chunk] of chunks.entries()) {
     expect(chunk.index).toBe(i);
     expect(chunk.endLine).toBeGreaterThanOrEqual(chunk.startLine);
     if (i > 0) {
       expect(chunk.startLine).toBeGreaterThan(chunks[i - 1]!.endLine);
     }
-  });
+  }
 }
 
 describe("chunkMarkdown", () => {
@@ -74,12 +73,11 @@ describe("chunkMarkdown", () => {
     expect(fm.body).toContain("summary:");
 
     expect(preamble.headingPath).toBe("Widget Co — About");
-    expect(preamble.content).toBe(
-      "Widget Co — About\n\nWe build widgets.",
-    );
+    expect(preamble.content).toBe("Widget Co — About\n\nWe build widgets.");
 
     expect(team.headingPath).toBe("Widget Co — About > Team");
-    expect(team.startLine).toBe(8); // the heading line belongs to its section
+    // the heading line belongs to its section
+    expect(team.startLine).toBe(8);
     expect(team.body).toContain("## Team");
     expect(team.content.startsWith("Widget Co — About > Team\n\n")).toBe(true);
 
@@ -103,7 +101,8 @@ describe("chunkMarkdown", () => {
       "Doc",
       "Doc > Alpha",
       "Doc > Alpha > Deep",
-      "Doc > Beta", // Deep popped when the H2 arrived
+      // Deep popped when the H2 arrived
+      "Doc > Beta",
     ]);
   });
 
@@ -126,7 +125,7 @@ describe("chunkMarkdown", () => {
   it("splits an oversized section at paragraph boundaries, never mid-line", () => {
     const paragraphs = Array.from(
       { length: 6 },
-      (_, i) => `Paragraph ${i} ${"x".repeat(80)}.`,
+      (_, i) => `Paragraph ${i} ${"x".repeat(80)}.`
     );
     const text = `## Long\n\n${paragraphs.join("\n\n")}`;
     // Char-exact estimator with a budget that fits ~2 paragraphs + prefix.
@@ -143,11 +142,16 @@ describe("chunkMarkdown", () => {
     expectOrderedNonOverlapping(chunks);
     // Every paragraph must survive in exactly one chunk.
     const joined = chunks.map((c) => c.body).join("\n");
-    for (const p of paragraphs) expect(joined).toContain(p);
+    for (const p of paragraphs) {
+      expect(joined).toContain(p);
+    }
   });
 
   it("degrades to line packing for a single over-budget paragraph", () => {
-    const lines = Array.from({ length: 8 }, (_, i) => `line ${i} ${"y".repeat(40)}`);
+    const lines = Array.from(
+      { length: 8 },
+      (_, i) => `line ${i} ${"y".repeat(40)}`
+    );
     const text = `## Table\n\n${lines.join("\n")}`;
     const chunks = chunkMarkdown(text, {
       maxTokens: 120,
@@ -192,7 +196,7 @@ describe("chunkMarkdown", () => {
 
   it("keeps fenced code atomic when packing paragraphs", () => {
     const fence = ["```js", "const a = 1;", "", "const b = 2;", "```"].join(
-      "\n",
+      "\n"
     );
     const text = `## Code\n\nintro paragraph\n\n${fence}\n\nafter`;
     const chunks = chunkMarkdown(text, {
@@ -229,7 +233,8 @@ describe("chunkMarkdown", () => {
     });
     expect(fm!.content).not.toContain("fetchedAt");
     expect(fm!.content).toContain("Widget Co");
-    expect(fm!.content).toContain("- shipping"); // other keys untouched
+    // other keys untouched
+    expect(fm!.content).toContain("- shipping");
     // The body and line range still address the exact source slice.
     expect(fm!.body).toContain("fetchedAt");
     expect(fm!).toMatchObject({ startLine: 1, endLine: 7 });

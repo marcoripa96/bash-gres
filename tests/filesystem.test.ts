@@ -1,7 +1,16 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { queryWithSettings } from "../lib/core/tx-settings.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 function countTransactions(inner: SqlClient): {
@@ -12,6 +21,9 @@ function countTransactions(inner: SqlClient): {
   return {
     client: {
       query: (text, params) => inner.query(text, params),
+      // A read with its settings: one exchange, not a transaction of ours.
+      queryWithSettings: (settings, text, params, plan) =>
+        queryWithSettings(inner, settings, text, params, plan),
       transaction: async (fn) => {
         transactions++;
         return inner.transaction(fn);
@@ -29,8 +41,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
   });
 
   afterAll(async () => {
@@ -74,7 +85,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
       await fs.writeFile("/a", "file");
 
       await expect(fs.writeFile("/a/b/c/file.txt", "deep")).rejects.toThrow(
-        "ENOTDIR",
+        "ENOTDIR"
       );
       expect(await fs.exists("/a/b/c/file.txt")).toBe(false);
     });
@@ -87,18 +98,19 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
         workspaceId: "write-fast-path-workspace",
       });
 
+      // A new workspace is created in one statement, outside a transaction.
       await fastFs.init();
-      expect(counted.transactions()).toBe(1);
+      expect(counted.transactions()).toBe(0);
 
       await fastFs.writeFile("/first.txt", "first");
-      expect(counted.transactions()).toBe(1);
+      expect(counted.transactions()).toBe(0);
 
       await fastFs.writeFile("/second.txt", "second");
-      expect(counted.transactions()).toBe(1);
+      expect(counted.transactions()).toBe(0);
       expect(await fastFs.readFile("/second.txt")).toBe("second");
     });
 
-    it("falls back to transactional missing-parent recovery after a fast-path miss", async () => {
+    it("writes into a missing parent without a transaction", async () => {
       await resetWorkspace(client, "write-fast-path-mkdir-workspace");
       const counted = countTransactions(client);
       const fastFs = new PgFileSystem({
@@ -108,10 +120,12 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
 
       await fastFs.init();
       await fastFs.writeFile("/warm.txt", "warm");
-      expect(counted.transactions()).toBe(1);
+      expect(counted.transactions()).toBe(0);
 
       await fastFs.writeFile("/a/b/file.txt", "deep");
-      expect(counted.transactions()).toBe(2);
+      expect(counted.transactions()).toBe(0);
+      expect((await fastFs.stat("/a")).isDirectory).toBe(true);
+      expect((await fastFs.stat("/a/b")).mode).toBe(0o755);
       expect(await fastFs.readFile("/a/b/file.txt")).toBe("deep");
     });
 
@@ -119,16 +133,17 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
       await fs.writeFile("/target.txt", "abcdef");
       await fs.symlink("/target.txt", "/link.txt");
 
-      expect(await fs.readFileRange("/link.txt", { offset: 1, limit: 3 })).toBe("bcd");
+      expect(await fs.readFileRange("/link.txt", { offset: 1, limit: 3 })).toBe(
+        "bcd"
+      );
     });
 
     it("reads ranged slices from binary-backed files", async () => {
-      await fs.writeFile(
-        "/bytes.bin",
-        new TextEncoder().encode("abcdef"),
-      );
+      await fs.writeFile("/bytes.bin", new TextEncoder().encode("abcdef"));
 
-      expect(await fs.readFileRange("/bytes.bin", { offset: 2, limit: 2 })).toBe("cd");
+      expect(
+        await fs.readFileRange("/bytes.bin", { offset: 2, limit: 2 })
+      ).toBe("cd");
     });
   });
 
@@ -150,7 +165,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
     it("slices via offset + limit (1-indexed, inclusive)", async () => {
       await fs.writeFile(
         "/long.md",
-        Array.from({ length: 10 }, (_, i) => `line${i + 1}`).join("\n"),
+        Array.from({ length: 10 }, (_, i) => `line${i + 1}`).join("\n")
       );
       const r = await fs.readFileLines("/long.md", { offset: 3, limit: 4 });
       expect(r.content).toBe("line3\nline4\nline5\nline6");
@@ -212,16 +227,16 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
 
     it("rejects offset < 1", async () => {
       await fs.writeFile("/a.md", "x");
-      await expect(
-        fs.readFileLines("/a.md", { offset: 0 }),
-      ).rejects.toThrow("EINVAL");
+      await expect(fs.readFileLines("/a.md", { offset: 0 })).rejects.toThrow(
+        "EINVAL"
+      );
     });
 
     it("rejects limit < 1", async () => {
       await fs.writeFile("/a.md", "x");
-      await expect(
-        fs.readFileLines("/a.md", { limit: 0 }),
-      ).rejects.toThrow("EINVAL");
+      await expect(fs.readFileLines("/a.md", { limit: 0 })).rejects.toThrow(
+        "EINVAL"
+      );
     });
   });
 
@@ -345,10 +360,10 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
       await fs.writeFile("/plain.txt", "x");
       await expect(fs.readdir("/plain.txt")).rejects.toThrow("ENOTDIR");
       await expect(fs.readdirWithFileTypes("/plain.txt")).rejects.toThrow(
-        "ENOTDIR",
+        "ENOTDIR"
       );
       await expect(fs.readdirWithStats("/plain.txt")).rejects.toThrow(
-        "ENOTDIR",
+        "ENOTDIR"
       );
     });
 
@@ -420,7 +435,9 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
       await child.rm("/gone", { recursive: true });
       await expect(child.walk("/gone")).rejects.toThrow("ENOENT");
       expect((await child.walk("/")).map((e) => e.path)).not.toContain("/gone");
-      expect((await fs.walk("/gone")).map((e) => e.path)).toEqual(["/gone/deep"]);
+      expect((await fs.walk("/gone")).map((e) => e.path)).toEqual([
+        "/gone/deep",
+      ]);
     });
   });
 
@@ -489,7 +506,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
       await fs.mkdir("/srcdir");
       await fs.writeFile("/srcdir/a.txt", "a");
       await expect(
-        fs.cp("/srcdir", "/srcdir/sub", { recursive: true }),
+        fs.cp("/srcdir", "/srcdir/sub", { recursive: true })
       ).rejects.toThrow("EINVAL");
     });
   });
@@ -628,17 +645,20 @@ describe.each(TEST_ADAPTERS)("PgFileSystem [%s]", (_name, factory) => {
       await fs.utimes("/link.txt", targetTime, targetTime);
 
       expect((await fs.stat("/target.txt")).mtime.getTime()).toBe(
-        targetTime.getTime(),
+        targetTime.getTime()
       );
       expect((await fs.lstat("/link.txt")).mtime.getTime()).toBe(
-        linkBefore.mtime.getTime(),
+        linkBefore.mtime.getTime()
       );
     });
   });
 
   describe("workspace isolation", () => {
     it("different workspaces see different files", async () => {
-      const fs2 = new PgFileSystem({ db: client, workspaceId: "other-workspace" });
+      const fs2 = new PgFileSystem({
+        db: client,
+        workspaceId: "other-workspace",
+      });
       await fs2.init();
 
       await fs.writeFile("/shared-name.txt", "workspace1");

@@ -1,3 +1,14 @@
+import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
+import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
+import { setup as coreSetup } from "../../core/setup.js";
+import {
+  firstRow,
+  awaitsCommit,
+  beginWithSettingsRow,
+  beginWithSettingsSql,
+  settledValues,
+  settingsStatements,
+} from "../../core/tx-settings.js";
 import type {
   SqlClient,
   QueryResult,
@@ -6,11 +17,10 @@ import type {
   PgFileSystemOptions,
   DropWorkspaceOptions,
   DropWorkspaceResult,
+  TxPlan,
+  TxSettings,
 } from "../../core/types.js";
 import { SqlError } from "../../core/types.js";
-import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
-import { setup as coreSetup } from "../../core/setup.js";
-import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
 
 export {
   FsQuotaError,
@@ -32,18 +42,26 @@ export type {
  * Keeps `pg` as a peer dep: no direct import required.
  */
 export interface NodePgPoolClient {
-  query(text: string, values?: unknown[]): Promise<{
+  query(
+    text: string,
+    values?: unknown[]
+  ): Promise<{
     rows: Record<string, unknown>[];
     rowCount: number | null;
   }>;
   release(err?: Error | boolean): void;
+  /** pg >= 8.23: true when the client pipelines queued queries. */
+  pipeline?: boolean;
 }
 
 /**
  * Structural interface matching `pg.Pool`.
  */
 export interface NodePgPool {
-  query(text: string, values?: unknown[]): Promise<{
+  query(
+    text: string,
+    values?: unknown[]
+  ): Promise<{
     rows: Record<string, unknown>[];
     rowCount: number | null;
   }>;
@@ -62,16 +80,16 @@ function wrapPoolClient(poolClient: NodePgPoolClient): SqlClient {
   return {
     async query<T = Record<string, unknown>>(
       text: string,
-      params: SqlParam[] = [],
+      params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       try {
-        const result = await poolClient.query(text, params as unknown[]);
+        const result = await poolClient.query(text, params);
         return {
           rows: result.rows as T[],
           rowCount: result.rowCount,
         };
-      } catch (e: unknown) {
-        throw wrapError(e);
+      } catch (error: unknown) {
+        throw wrapError(error);
       }
     },
 
@@ -82,13 +100,13 @@ function wrapPoolClient(poolClient: NodePgPoolClient): SqlClient {
         const result = await fn(wrapPoolClient(poolClient));
         await poolClient.query(`RELEASE SAVEPOINT ${sp}`);
         return result;
-      } catch (e: unknown) {
+      } catch (error: unknown) {
         try {
           await poolClient.query(`ROLLBACK TO SAVEPOINT ${sp}`);
         } catch {
           // ignore rollback errors
         }
-        throw e;
+        throw error;
       }
     },
   };
@@ -107,19 +125,24 @@ function wrapPoolClient(poolClient: NodePgPoolClient): SqlClient {
  * ```
  */
 export function createNodePgClient(pool: NodePgPool): SqlClient {
+  // Only a real pool gets the pipelined path: a single `pg.Client` (maybe
+  // inside the caller's transaction) has no `totalCount`, and its reads take
+  // the core fallback, a savepoint in whatever transaction it is in.
+  const isPool =
+    typeof (pool as { totalCount?: unknown }).totalCount === "number";
   return {
     async query<T = Record<string, unknown>>(
       text: string,
-      params: SqlParam[] = [],
+      params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       try {
-        const result = await pool.query(text, params as unknown[]);
+        const result = await pool.query(text, params);
         return {
           rows: result.rows as T[],
           rowCount: result.rowCount,
         };
-      } catch (e: unknown) {
-        throw wrapError(e);
+      } catch (error: unknown) {
+        throw wrapError(error);
       }
     },
 
@@ -130,18 +153,108 @@ export function createNodePgClient(pool: NodePgPool): SqlClient {
         const result = await fn(wrapPoolClient(poolClient));
         await poolClient.query("COMMIT");
         return result;
-      } catch (e: unknown) {
+      } catch (error: unknown) {
         try {
           await poolClient.query("ROLLBACK");
         } catch {
           // ignore rollback errors
         }
-        throw e;
+        throw error;
       } finally {
         poolClient.release();
       }
     },
+
+    ...(isPool
+      ? {
+          async queryWithSettings<T = Record<string, unknown>>(
+            settings: TxSettings,
+            text: string,
+            params: SqlParam[] = [],
+            plan?: TxPlan
+          ): Promise<QueryResult<T>> {
+            try {
+              const result = await nodePgQueryWithSettings(
+                pool,
+                settings,
+                plan,
+                text,
+                params
+              );
+              return {
+                rows: result.rows as T[],
+                rowCount: result.rowCount,
+                settingsRow: result.settingsRow,
+              };
+            } catch (error: unknown) {
+              throw wrapError(error);
+            }
+          },
+        }
+      : {}),
   };
+}
+
+interface PgResult {
+  rows: Record<string, unknown>[];
+  rowCount: number | null;
+}
+
+/**
+ * [settings][query] as one transaction on a pooled client.
+ * Pipelining client (pg >= 8.23, `pipeline: true`): BEGIN, settings (and
+ * the version statement, `TxPlan.version`), query and COMMIT leave in one
+ * write; the version statement's row comes back as `settingsRow`.
+ * Otherwise: `BEGIN; settings[; version]` as one simple-protocol message,
+ * the query, then COMMIT behind the result. A write (`awaitsCommit(plan)`)
+ * resolves after its COMMIT, so a read on another connection sees it and a
+ * failed COMMIT is reported; with the pipeline its reply comes in the same
+ * round trip.
+ */
+export async function nodePgQueryWithSettings(
+  pool: NodePgPool,
+  settings: TxSettings,
+  plan: TxPlan | undefined,
+  text: string,
+  params: SqlParam[]
+): Promise<PgResult & { settingsRow: Record<string, unknown> | null }> {
+  const c = await pool.connect();
+  const release = (): void => c.release();
+  const drop = (e: Error): void => c.release(e);
+  if (c.pipeline === true) {
+    const head = [
+      c.query("BEGIN"),
+      ...settingsStatements(settings, plan).map((s) =>
+        c.query(s.text, s.params)
+      ),
+    ];
+    const query = c.query(text, params);
+    const commit = c.query("COMMIT");
+    void commit.then(release, drop);
+    const values = settledValues(await Promise.allSettled([...head, query]));
+    if (awaitsCommit(plan)) {
+      await commit;
+    }
+    const [lastHead, result] = values.slice(-2);
+    return { ...result!, settingsRow: firstRow(lastHead!.rows) };
+  }
+  let result: PgResult;
+  let settingsRow: Record<string, unknown> | null;
+  try {
+    settingsRow = beginWithSettingsRow(
+      await c.query(beginWithSettingsSql(settings, plan))
+    );
+    result = await c.query(text, params);
+  } catch (error: unknown) {
+    void c.query("ROLLBACK").then(release, drop);
+    throw error;
+  }
+  const commit = c.query("COMMIT");
+  void commit.then(release, drop);
+  if (awaitsCommit(plan)) {
+    await commit;
+  }
+  return { ...result, settingsRow };
 }
 
 // -- setup (node-postgres-native) ---------------------------------------------
@@ -169,7 +282,7 @@ export function setup(pool: NodePgPool, options?: SetupOptions): Promise<void> {
 export function dropWorkspace(
   pool: NodePgPool,
   workspaceId: string,
-  options?: DropWorkspaceOptions,
+  options?: DropWorkspaceOptions
 ): Promise<DropWorkspaceResult> {
   return coreDropWorkspace(createNodePgClient(pool), workspaceId, options);
 }
@@ -210,16 +323,15 @@ interface PgErrorShape extends Error {
 }
 
 function isPgError(e: unknown): e is PgErrorShape {
-  return (
-    e instanceof Error &&
-    "code" in e && typeof e.code === "string"
-  );
+  return e instanceof Error && "code" in e && typeof e.code === "string";
 }
 
 function wrapError(e: unknown): Error {
   if (isPgError(e)) {
     return new SqlError(e.message, e.code, e.detail, e.constraint, e);
   }
-  if (e instanceof Error) return e;
+  if (e instanceof Error) {
+    return e;
+  }
   return new Error(String(e));
 }

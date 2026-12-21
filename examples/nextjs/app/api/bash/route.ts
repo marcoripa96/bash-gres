@@ -1,5 +1,6 @@
-import { Bash } from "just-bash";
 import { PgFileSystem } from "bash-gres/drizzle";
+import { Bash } from "just-bash";
+
 import { db } from "@/src/db";
 
 const WORKSPACE_ID = "demo";

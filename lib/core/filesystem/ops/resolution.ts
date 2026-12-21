@@ -10,18 +10,23 @@ import type { MergeResolution } from "../../types.js";
 export function checkResolution(
   resolution: MergeResolution | null | undefined,
   opName: string,
-  path: string,
+  path: string
 ): MergeResolution | null {
-  if (resolution === null || resolution === undefined) return null;
+  if (resolution === null || resolution === undefined) {
+    return null;
+  }
   if ("remove" in resolution && resolution.remove === true) {
     return { remove: true };
   }
   if (
     !("content" in resolution) ||
-    !(typeof resolution.content === "string" || resolution.content instanceof Uint8Array)
+    !(
+      typeof resolution.content === "string" ||
+      resolution.content instanceof Uint8Array
+    )
   ) {
     throw new Error(
-      `${opName}: resolver for '${path}' must return { content: string | Uint8Array }, { remove: true }, or undefined`,
+      `${opName}: resolver for '${path}' must return { content: string | Uint8Array }, { remove: true }, or undefined`
     );
   }
   return { content: resolution.content };

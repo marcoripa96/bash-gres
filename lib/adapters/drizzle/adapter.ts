@@ -1,5 +1,18 @@
 import { sql, StringChunk } from "drizzle-orm";
 import type { SQL, SQLChunk, SQLWrapper } from "drizzle-orm";
+
+import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
+import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
+import { pgArrayLiteral } from "../../core/pg-array.js";
+import { setup as coreSetup } from "../../core/setup.js";
+import {
+  firstRow,
+  awaitsCommit,
+  beginWithSettingsRow,
+  beginWithSettingsSql,
+  settledValues,
+  settingsStatements,
+} from "../../core/tx-settings.js";
 import type {
   SqlClient,
   QueryResult,
@@ -8,11 +21,17 @@ import type {
   SetupOptions,
   DropWorkspaceOptions,
   DropWorkspaceResult,
+  TxPlan,
+  TxSettings,
 } from "../../core/types.js";
 import { SqlError } from "../../core/types.js";
-import { PgFileSystem as CorePgFileSystem } from "../../core/filesystem.js";
-import { setup as coreSetup } from "../../core/setup.js";
-import { dropWorkspace as coreDropWorkspace } from "../../core/drop-workspace.js";
+import {
+  isTopLevelSql,
+  MAX_PREPARED_PARAMS,
+  postgresJsQueryWithSettings,
+  warmPostgresJs,
+} from "../postgres/index.js";
+import type { PostgresJsLike } from "../postgres/index.js";
 
 /**
  * Structural interface for any Drizzle PG database or transaction: the two
@@ -25,32 +44,6 @@ export interface DrizzleDb {
 }
 
 // -- SQL builder --------------------------------------------------------------
-
-function pgArrayLiteral(arr: unknown[]): string {
-  return (
-    "{" +
-    arr
-      .map((v) => {
-        if (v === null || v === undefined) return "NULL";
-        const s = String(v);
-        if (
-          s === "" ||
-          s.includes(",") ||
-          s.includes('"') ||
-          s.includes("\\") ||
-          s.includes("{") ||
-          s.includes("}") ||
-          s.includes(" ") ||
-          s.toUpperCase() === "NULL"
-        ) {
-          return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
-        }
-        return s;
-      })
-      .join(",") +
-    "}"
-  );
-}
 
 /** A query text split at its `$n` placeholders: `strings[i]` precedes
  *  `params[slots[i] - 1]`, and the last string follows the last slot. */
@@ -69,19 +62,23 @@ const PARSED_TEXTS_MAX = 1000;
 
 function parseText(text: string): ParsedText {
   const cached = parsedTexts.get(text);
-  if (cached) return cached;
+  if (cached) {
+    return cached;
+  }
   const strings: StringChunk[] = [];
   const slots: number[] = [];
-  const placeholder = /\$(\d+)/g;
+  const placeholder = /\$(?<n>\d+)/gu;
   let last = 0;
   for (let m = placeholder.exec(text); m !== null; m = placeholder.exec(text)) {
     strings.push(new StringChunk(text.slice(last, m.index)));
-    slots.push(parseInt(m[1], 10));
+    slots.push(Number(m[1]));
     last = m.index + m[0].length;
   }
   strings.push(new StringChunk(text.slice(last)));
   const parsed = { strings, slots };
-  if (parsedTexts.size >= PARSED_TEXTS_MAX) parsedTexts.clear();
+  if (parsedTexts.size >= PARSED_TEXTS_MAX) {
+    parsedTexts.clear();
+  }
   parsedTexts.set(text, parsed);
   return parsed;
 }
@@ -91,8 +88,12 @@ function toDriverValue(value: SqlParam): unknown {
   // Bun 1.4.5) encodes a JS array as `a,b` without braces for types it does
   // not know, so the core's `$n::ltree[]` / `$n::lquery[]` casts fail with
   // 22P02 "malformed array literal"; the literal works on every driver.
-  if (Array.isArray(value)) return pgArrayLiteral(value);
-  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) {
+    return pgArrayLiteral(value);
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
   return value;
 }
 
@@ -102,7 +103,9 @@ function toDriverValue(value: SqlParam): unknown {
  * single pass and hands every value to the driver as one parameter.
  */
 function buildQuery(text: string, params: SqlParam[]): SQL {
-  if (params.length === 0) return sql.raw(text);
+  if (params.length === 0) {
+    return sql.raw(text);
+  }
   const { strings, slots } = parseText(text);
   const chunks: SQLChunk[] = [strings[0]];
   for (let i = 0; i < slots.length; i++) {
@@ -111,7 +114,7 @@ function buildQuery(text: string, params: SqlParam[]): SQL {
       idx >= 0 && idx < params.length
         ? sql.param(toDriverValue(params[idx]))
         : new StringChunk(`$${slots[i]}`),
-      strings[i + 1],
+      strings[i + 1]
     );
   }
   return sql.fromList(chunks);
@@ -153,9 +156,7 @@ interface PgErrorShape extends Error {
 }
 
 function isPgError(e: unknown): e is PgErrorShape {
-  return (
-    e instanceof Error && "code" in e && typeof e.code === "string"
-  );
+  return e instanceof Error && "code" in e && typeof e.code === "string";
 }
 
 /**
@@ -170,7 +171,9 @@ function isPgError(e: unknown): e is PgErrorShape {
  * regardless of which adapter the caller chose.
  */
 function findPgError(e: unknown): PgErrorShape | undefined {
-  if (isPgError(e)) return e;
+  if (isPgError(e)) {
+    return e;
+  }
   const cause = (e as { cause?: unknown } | null)?.cause;
   return isPgError(cause) ? cause : undefined;
 }
@@ -192,11 +195,88 @@ function wrapError(e: unknown): Error {
       sqlStateOf(pg),
       pg.detail,
       pg.constraint,
-      pg,
+      pg
     );
   }
-  if (e instanceof Error) return e;
+  if (e instanceof Error) {
+    return e;
+  }
   return new Error(String(e));
+}
+
+// -- queryWithSettings ---------------------------------------------------------
+
+interface BunQuery extends PromiseLike<unknown> {
+  execute(): BunQuery;
+}
+interface BunSqlLike {
+  (strings: TemplateStringsArray, ...values: unknown[]): BunQuery;
+  unsafe(text: string, params?: unknown[]): BunQuery;
+  reserve(): Promise<BunSqlLike & { release(): void }>;
+  options?: { prepare?: boolean };
+}
+
+function isBunSql(raw: unknown): raw is BunSqlLike {
+  const bun = (globalThis as { Bun?: { SQL?: unknown } }).Bun;
+  return (
+    typeof bun?.SQL === "function" &&
+    raw instanceof (bun.SQL as new () => object)
+  );
+}
+
+function isPostgresJs(
+  raw: unknown
+): raw is PostgresJsLike & { options?: { prepare?: boolean } } {
+  return isTopLevelSql(raw);
+}
+
+/**
+ * [settings][query] as one transaction on Bun SQL: a reserved connection,
+ * BEGIN .. COMMIT started back to back with `.execute()` (queries are lazy,
+ * and the first `.then()` would otherwise decide the wire order).
+ * With prepared statements (Bun's default) BEGIN and COMMIT go as tagged
+ * queries, which Bun pipelines with the statements between them (settings,
+ * the version statement when the plan has one, query): one round trip.
+ * `unsafe("BEGIN")` is a simple-protocol message, which Bun does not
+ * pipeline. A write (`awaitsCommit(plan)`) resolves after its COMMIT, so a
+ * read on another connection sees it and a failed COMMIT is reported; its
+ * reply comes in the same round trip.
+ */
+async function bunQueryWithSettings(
+  bunSql: BunSqlLike,
+  settings: TxSettings,
+  plan: TxPlan | undefined,
+  text: string,
+  values: unknown[]
+): Promise<{ value: unknown; settingsRow: Record<string, unknown> | null }> {
+  const r = await bunSql.reserve();
+  const run = (q: BunQuery): Promise<unknown> => Promise.resolve(q.execute());
+  const unprepared = bunSql.options?.prepare === false;
+  const head = unprepared
+    ? [run(r.unsafe(beginWithSettingsSql(settings, plan)))]
+    : [
+        run(r`BEGIN`),
+        ...settingsStatements(settings, plan).map((s) =>
+          run(r.unsafe(s.text, s.params))
+        ),
+      ];
+  const query = run(r.unsafe(text, values));
+  const commit = run(unprepared ? r.unsafe("COMMIT") : r`COMMIT`);
+  void commit.then(
+    () => r.release(),
+    () => r.release()
+  );
+  const results = settledValues(await Promise.allSettled([...head, query]));
+  if (awaitsCommit(plan)) {
+    await commit;
+  }
+  const [lastHead, value] = results.slice(-2);
+  return {
+    value,
+    settingsRow: unprepared
+      ? beginWithSettingsRow(lastHead)
+      : firstRow(lastHead),
+  };
 }
 
 // -- Public -------------------------------------------------------------------
@@ -214,21 +294,83 @@ function wrapError(e: unknown): Error {
  * ```
  */
 export function createDrizzleClient(db: DrizzleDb): SqlClient {
+  // The driver under a top-level Drizzle db (a transaction has no `$client`,
+  // and must not get one: its reads belong on its own connection).
+  const raw: unknown = (db as { $client?: unknown }).$client;
+  const bunSql = isBunSql(raw) ? raw : null;
+  const postgresJs = bunSql === null && isPostgresJs(raw) ? raw : null;
+  // postgres.js under Drizzle: same one-time warm-up as createPostgresClient.
+  const ready = postgresJs ? warmPostgresJs(postgresJs) : Promise.resolve();
   return {
-    async query<T = Record<string, unknown>>(
+    async queryWithSettings<T = Record<string, unknown>>(
+      settings: TxSettings,
       text: string,
       params: SqlParam[] = [],
+      plan?: TxPlan
+    ): Promise<QueryResult<T>> {
+      try {
+        const values = params.map(toDriverValue);
+        if (bunSql) {
+          const { value, settingsRow } = await bunQueryWithSettings(
+            bunSql,
+            settings,
+            plan,
+            text,
+            values
+          );
+          return { ...normalizeResult<T>(value), settingsRow };
+        }
+        if (postgresJs) {
+          const { result, settingsRow } = await postgresJsQueryWithSettings(
+            postgresJs,
+            settings,
+            plan,
+            text,
+            values,
+            postgresJs.options?.prepare !== false &&
+              values.length <= MAX_PREPARED_PARAMS
+          );
+          return {
+            rows: [...result] as T[],
+            rowCount: result.count,
+            settingsRow,
+          };
+        }
+        // Any other driver: one Drizzle transaction, both statements started
+        // before either is awaited (pipelined where the driver does that).
+        const [lastHead, result] = await db.transaction(async (tx) => {
+          const head = settingsStatements(settings, plan).map((s) =>
+            Promise.resolve(tx.execute(buildQuery(s.text, s.params)))
+          );
+          const query = Promise.resolve(tx.execute(buildQuery(text, params)));
+          return settledValues(
+            await Promise.allSettled([...head, query])
+          ).slice(-2);
+        });
+        return {
+          ...normalizeResult<T>(result),
+          settingsRow: firstRow(normalizeResult(lastHead).rows),
+        };
+      } catch (error: unknown) {
+        throw wrapError(error);
+      }
+    },
+
+    async query<T = Record<string, unknown>>(
+      text: string,
+      params: SqlParam[] = []
     ): Promise<QueryResult<T>> {
       try {
         const query = buildQuery(text, params);
         const result: unknown = await db.execute(query);
         return normalizeResult<T>(result);
-      } catch (e: unknown) {
-        throw wrapError(e);
+      } catch (error: unknown) {
+        throw wrapError(error);
       }
     },
 
     async transaction<U>(fn: (client: SqlClient) => Promise<U>): Promise<U> {
+      await ready;
       return db.transaction((tx) => fn(createDrizzleClient(tx)));
     },
   };
@@ -272,7 +414,7 @@ export function setup(db: DrizzleDb, options?: SetupOptions): Promise<void> {
 export function dropWorkspace(
   db: DrizzleDb,
   workspaceId: string,
-  options?: DropWorkspaceOptions,
+  options?: DropWorkspaceOptions
 ): Promise<DropWorkspaceResult> {
   return coreDropWorkspace(createDrizzleClient(db), workspaceId, options);
 }

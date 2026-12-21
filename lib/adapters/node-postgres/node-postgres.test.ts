@@ -1,17 +1,23 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import pg from "pg";
-import { createNodePgClient } from "./index.js";
-import { setup } from "../../core/setup.js";
-import { PgFileSystem } from "../../core/filesystem.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
 
-const TEST_DB_URL =
-  process.env["TEST_DATABASE_URL"] ??
-  "postgres://postgres:postgres@localhost:5433/bashgres_test";
+import { Pool } from "pg";
+
+import { TEST_DB_URL } from "../../../tests/test-db.js";
+import { PgFileSystem } from "../../core/filesystem.js";
+import { setup } from "../../core/setup.js";
+import { createNodePgClient } from "./index.js";
 
 const WORKSPACE_ID = "node-pg-adapter-test";
 
 describe("node-postgres adapter", () => {
-  const pool = new pg.Pool({ connectionString: TEST_DB_URL });
+  const pool = new Pool({ connectionString: TEST_DB_URL });
   const client = createNodePgClient(pool);
 
   beforeAll(async () => {
@@ -27,10 +33,18 @@ describe("node-postgres adapter", () => {
   });
 
   beforeEach(async () => {
-    await pool.query("DELETE FROM fs_entries WHERE workspace_id = $1", [WORKSPACE_ID]);
-    await pool.query("DELETE FROM version_ancestors WHERE workspace_id = $1", [WORKSPACE_ID]);
-    await pool.query("DELETE FROM fs_versions WHERE workspace_id = $1", [WORKSPACE_ID]);
-    await pool.query("DELETE FROM fs_blobs WHERE workspace_id = $1", [WORKSPACE_ID]);
+    await pool.query("DELETE FROM fs_entries WHERE workspace_id = $1", [
+      WORKSPACE_ID,
+    ]);
+    await pool.query("DELETE FROM version_ancestors WHERE workspace_id = $1", [
+      WORKSPACE_ID,
+    ]);
+    await pool.query("DELETE FROM fs_versions WHERE workspace_id = $1", [
+      WORKSPACE_ID,
+    ]);
+    await pool.query("DELETE FROM fs_blobs WHERE workspace_id = $1", [
+      WORKSPACE_ID,
+    ]);
   });
 
   it("initializes PgFileSystem with node-postgres client", async () => {

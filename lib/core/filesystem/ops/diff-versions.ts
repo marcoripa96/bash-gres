@@ -1,16 +1,8 @@
-import type {
-  SqlClient,
-  VersionDiffEntry,
-  VersionDiffOptions,
-} from "../../types.js";
 import { pathToLtree, normalizePath } from "../../path-encoding.js";
-import { op, type FilesystemOpsContext } from "./context.js";
-import { fetchDiff } from "./fetch-diff.js";
+import type { VersionDiffEntry, VersionDiffOptions } from "../../types.js";
 import { diffContentMode } from "../internals/entry-shapes.js";
-
-interface IdRow {
-  id: number | string;
-}
+import { op } from "./context.js";
+import { fetchDiff } from "./fetch-diff.js";
 
 /**
  * Compare the visible trees of two versions of this version root, both
@@ -30,13 +22,17 @@ interface IdRow {
  * and its descendants. Tombstones in either version present as `null` for
  * that side.
  */
-export const diffVersions = op(async (
-  ctx,
-  from: number,
-  to: number,
-  opts?: VersionDiffOptions,
-): Promise<VersionDiffEntry[]> => {
-    for (const [name, id] of [["from", from], ["to", to]] as const) {
+export const diffVersions = op(
+  async (
+    ctx,
+    from: number,
+    to: number,
+    opts?: VersionDiffOptions
+  ): Promise<VersionDiffEntry[]> => {
+    for (const [name, id] of [
+      ["from", from],
+      ["to", to],
+    ] as const) {
       if (!Number.isInteger(id) || id <= 0) {
         throw new Error(`diffVersions: ${name} must be a positive integer`);
       }
@@ -46,9 +42,9 @@ export const diffVersions = op(async (
     const internalScope = ctx.toInternalPath(scopeUser);
 
     return ctx.withReadOnlyWorkspace(async (tx) => {
-      await requireVersionsInRoot(ctx, tx, [from, to]);
       const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
-      const { entries } = await fetchDiff(
+      // One statement: both ids are checked against the root in it.
+      const { entries, missingIds } = await fetchDiff(
         ctx,
         tx,
         from,
@@ -56,28 +52,19 @@ export const diffVersions = op(async (
         scopeLtree,
         null,
         diffContentMode(opts),
+        await ctx.versionRootIdParam(tx)
       );
+      const [missing] = missingIds;
+      if (missing !== undefined) {
+        throw notFound(missing);
+      }
       return entries;
     });
-  });
-
-async function requireVersionsInRoot<TFs>(
-  ctx: FilesystemOpsContext<TFs>,
-  tx: SqlClient,
-  ids: number[],
-): Promise<void> {
-  const versionRootId = await ctx.getVersionRootId(tx);
-  const r = await tx.query<IdRow>(
-    `SELECT id FROM fs_versions
-      WHERE workspace_id = $1 AND version_root_id = $2 AND id = ANY($3::bigint[])`,
-    [ctx.workspaceId, versionRootId, ids],
-  );
-  const found = new Set(r.rows.map((row) => Number(row.id)));
-  for (const id of ids) {
-    if (!found.has(id)) {
-      throw new Error(
-        `diffVersions: version id ${id} not found in this version root`,
-      );
-    }
   }
+);
+
+function notFound(id: number): Error {
+  return new Error(
+    `diffVersions: version id ${id} not found in this version root`
+  );
 }

@@ -1,7 +1,15 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "promote-test";
@@ -9,11 +17,11 @@ const WS = "promote-test";
 async function getVersionId(
   client: SqlClient,
   workspaceId: string,
-  label: string,
+  label: string
 ): Promise<number | null> {
   const r = await client.query<{ id: number }>(
     `SELECT id FROM fs_versions WHERE workspace_id = $1 AND label = $2`,
-    [workspaceId, label],
+    [workspaceId, label]
   );
   return r.rows.length > 0 ? Number(r.rows[0]!.id) : null;
 }
@@ -27,8 +35,7 @@ describe.each(TEST_ADAPTERS)(
     beforeAll(async () => {
       await ensureSetup();
       const test = factory();
-      client = test.client;
-      teardown = test.teardown;
+      ({ client, teardown } = test);
     });
 
     afterAll(async () => {
@@ -90,7 +97,7 @@ describe.each(TEST_ADAPTERS)(
         const child = await fs.fork("exp");
 
         await expect(child.renameVersion("main")).rejects.toThrow(
-          /already used by another version/,
+          /already used by another version/u
         );
         // No mutation happened.
         expect(child.version).toBe("exp");
@@ -117,9 +124,7 @@ describe.each(TEST_ADAPTERS)(
 
         expect(result.label).toBe("main");
         expect(result.displacedLabel).toBeDefined();
-        expect(result.displacedLabel).toMatch(
-          /^main-prev-\d{14}-\d+$/,
-        );
+        expect(result.displacedLabel).toMatch(/^main-prev-\d{14}-\d+$/u);
         expect(child.version).toBe("main");
 
         // ID for "exp" is now the displaced label; child's original ID is now "main".
@@ -127,14 +132,14 @@ describe.each(TEST_ADAPTERS)(
         const displacedId = await getVersionId(
           client,
           WS,
-          result.displacedLabel!,
+          result.displacedLabel!
         );
         expect(nowMainId).toBe(oldExpId);
         expect(displacedId).toBe(oldMainId);
 
         const labels = await fs.listVersions();
         expect(labels).toContain("main");
-        expect(labels).toContain(result.displacedLabel);
+        expect(labels).toContain(result.displacedLabel!);
       });
 
       it("rolling back transaction() leaves the outer instance label unchanged", async () => {
@@ -152,8 +157,8 @@ describe.each(TEST_ADAPTERS)(
             // writes target the right version.
             expect(tx.version).toBe("renamed");
             throw new Error("rollback");
-          }),
-        ).rejects.toThrow(/rollback/);
+          })
+        ).rejects.toThrow(/rollback/u);
 
         // Outer instance's label is untouched after rollback.
         expect(fs.version).toBe("main");
@@ -186,9 +191,7 @@ describe.each(TEST_ADAPTERS)(
           version: "main",
         });
         await fs.init();
-        await expect(fs.renameVersion("")).rejects.toThrow(
-          /non-empty/,
-        );
+        await expect(fs.renameVersion("")).rejects.toThrow(/non-empty/u);
       });
     });
 
@@ -219,10 +222,12 @@ describe.each(TEST_ADAPTERS)(
         const mainId = await getVersionId(client, WS, "main");
         expect(mainId).toBe(expId);
 
-        const parentRow = await client.query<{ parent_version_id: number | null }>(
+        const parentRow = await client.query<{
+          parent_version_id: number | null;
+        }>(
           `SELECT parent_version_id FROM fs_versions
            WHERE workspace_id = $1 AND id = $2`,
-          [WS, mainId],
+          [WS, mainId]
         );
         expect(parentRow.rows[0]!.parent_version_id).toBeNull();
 
@@ -232,7 +237,7 @@ describe.each(TEST_ADAPTERS)(
 
         // The displaced previous main still exists.
         const labels = await fs.listVersions();
-        expect(labels).toContain(result.displacedLabel);
+        expect(labels).toContain(result.displacedLabel!);
       });
 
       it("dropPrevious: true hides the displaced label but keeps git-like history", async () => {
@@ -257,12 +262,13 @@ describe.each(TEST_ADAPTERS)(
         const labels = await exp.listVersions();
         expect(labels).toEqual(["main"]);
 
-        const history = (await exp.listHistory({ includeChanges: true })).entries;
+        const history = (await exp.listHistory({ includeChanges: true }))
+          .entries;
         expect(history[0]!.version).toBe("main");
-        expect(history[0]!.parentVersion).toMatch(/^main-prev-\d{14}-\d+$/);
-        expect(history[0]!.changes.map((entry) => `${entry.change}:${entry.path}`)).toEqual([
-          "added:/extra.txt",
-        ]);
+        expect(history[0]!.parentVersion).toMatch(/^main-prev-\d{14}-\d+$/u);
+        expect(
+          history[0]!.changes.map((entry) => `${entry.change}:${entry.path}`)
+        ).toEqual(["added:/extra.txt"]);
         expect(history[1]!.deletedAt).toBeInstanceOf(Date);
 
         // Promoted version still has every file it had before.
@@ -294,8 +300,11 @@ describe.each(TEST_ADAPTERS)(
         expect(exp.version).toBe("main");
         expect(await fs.listVersions()).toEqual(["main", "sibling"]);
 
-        const history = (await exp.listHistory({ includeChanges: true })).entries;
-        expect(history[0]!.changes.some((entry) => entry.path === "/extra.txt")).toBe(true);
+        const history = (await exp.listHistory({ includeChanges: true }))
+          .entries;
+        expect(
+          history[0]!.changes.some((entry) => entry.path === "/extra.txt")
+        ).toBe(true);
         expect(history.some((entry) => entry.deletedAt !== null)).toBe(true);
       });
 
@@ -322,6 +331,113 @@ describe.each(TEST_ADAPTERS)(
         expect(await exp.readFile("/extra.txt")).toBe("from-exp");
       });
 
+      describe("under discard: detach, swap and freeze in one statement", () => {
+        const open = async () => {
+          const fs = new PgFileSystem({
+            db: client,
+            workspaceId: WS,
+            version: "main",
+            historyRetention: "discard",
+          });
+          await fs.init();
+          await fs.writeFile("/shared.txt", "from-main");
+          await fs.writeFile("/gone.txt", "removed in exp");
+          return fs;
+        };
+        const row = async (id: number | null) =>
+          (
+            await client.query<{
+              parent_version_id: number | null;
+              frozen_at: Date | null;
+              tombstones: number | string;
+            }>(
+              `SELECT v.parent_version_id, v.frozen_at,
+                      (SELECT count(*) FROM fs_entries e
+                       WHERE e.workspace_id = v.workspace_id
+                         AND e.version_id = v.id
+                         AND e.node_type = 'tombstone') AS tombstones
+               FROM fs_versions v WHERE v.workspace_id = $1 AND v.id = $2`,
+              [WS, id]
+            )
+          ).rows[0]!;
+
+        it("freeze: detached, frozen, its tombstones dropped, contents kept", async () => {
+          const fs = await open();
+          const exp = await fs.fork("exp");
+          await exp.rm("/gone.txt");
+          await exp.writeFile("/extra.txt", "from-exp");
+          const id = await getVersionId(client, WS, "exp");
+          const r = await exp.promoteTo("main", { freeze: true });
+          expect(r.label).toBe("main");
+          expect(r.displacedLabel).toBeDefined();
+          const v = await row(id);
+          expect(v.parent_version_id).toBeNull();
+          expect(v.frozen_at).not.toBeNull();
+          expect(Number(v.tombstones)).toBe(0);
+          expect(await exp.readFile("/shared.txt")).toBe("from-main");
+          expect(await exp.exists("/gone.txt")).toBe(false);
+          await expect(exp.writeFile("/x.txt", "x")).rejects.toMatchObject({
+            code: "EPERM",
+          });
+        });
+
+        it("a frozen version is promoted and detached", async () => {
+          const fs = await open();
+          const exp = await fs.fork("exp");
+          await exp.writeFile("/extra.txt", "from-exp");
+          await exp.freeze();
+          const id = await getVersionId(client, WS, "exp");
+          await exp.promoteTo("main");
+          expect(await getVersionId(client, WS, "main")).toBe(id);
+          expect((await row(id)).parent_version_id).toBeNull();
+          expect(await exp.readFile("/shared.txt")).toBe("from-main");
+          expect(await exp.readFile("/extra.txt")).toBe("from-exp");
+        });
+
+        it("promoting to its own label still detaches", async () => {
+          const fs = await open();
+          const exp = await fs.fork("exp");
+          const id = await getVersionId(client, WS, "exp");
+          const r = await exp.promoteTo("exp");
+          expect(r).toEqual({
+            label: "exp",
+            displacedLabel: undefined,
+            droppedPrevious: false,
+          });
+          expect((await row(id)).parent_version_id).toBeNull();
+          expect(await exp.readFile("/shared.txt")).toBe("from-main");
+        });
+
+        it("a dropped version throws and changes no label", async () => {
+          const fs = await open();
+          const exp = await fs.fork("exp");
+          await exp.exists("/");
+          await fs.deleteVersion("exp");
+          await expect(exp.promoteTo("main")).rejects.toThrow(
+            "Version 'exp' does not exist"
+          );
+          expect(await fs.listVersions()).toEqual(["main"]);
+          expect(await fs.readFile("/shared.txt")).toBe("from-main");
+        });
+
+        it("inside transaction(): rolled back with it", async () => {
+          const fs = await open();
+          const exp = await fs.fork("exp");
+          const id = await getVersionId(client, WS, "exp");
+          await expect(
+            exp.transaction(async (tx) => {
+              await tx.promoteTo("main", { freeze: true });
+              throw new Error("abort");
+            })
+          ).rejects.toThrow("abort");
+          expect(exp.version).toBe("exp");
+          expect(await getVersionId(client, WS, "main")).not.toBe(id);
+          const v = await row(id);
+          expect(v.parent_version_id).not.toBeNull();
+          expect(v.frozen_at).toBeNull();
+        });
+      });
+
       it("descendants of the promoted version keep their visible contents", async () => {
         const fs = new PgFileSystem({
           db: client,
@@ -346,5 +462,5 @@ describe.each(TEST_ADAPTERS)(
         expect(await grand.readFile("/g.txt")).toBe("G");
       });
     });
-  },
+  }
 );

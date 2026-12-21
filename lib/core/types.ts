@@ -13,50 +13,175 @@ export type SqlParam =
 export interface QueryResult<T> {
   rows: T[];
   rowCount: number | null;
+  /**
+   * `queryWithSettings` only: the first row (null: none) of the last
+   * statement sent ahead of the query
+   * (`settingsStatements(settings, plan).at(-1)`). The core reads a new
+   * handle's version ids from it (`TxPlan.version`), so an adapter that
+   * implements `queryWithSettings` must set it, and a wrapper must return
+   * it unchanged.
+   */
+  settingsRow?: Record<string, unknown> | null;
 }
 
 export interface SqlClient {
   query<T = Record<string, unknown>>(
     text: string,
-    params?: SqlParam[],
+    params?: SqlParam[]
   ): Promise<QueryResult<T>>;
 
   transaction<T>(fn: (client: SqlClient) => Promise<T>): Promise<T>;
+
+  /**
+   * Optional. Runs `text` alone in a transaction of its own, after the
+   * statements that set `settings` transaction-locally and carry out
+   * `plan` (locks, the version statement). Must give what the core's
+   * fallback gives (`queryWithSettings` in `tx-settings.ts`: in
+   * `transaction()`, each of `settingsStatements(settings, plan)`, then
+   * `text`); an adapter implements it to send the exchange in fewer round
+   * trips. Absent, the core runs that transaction. The statements may also
+   * be sent as `settingsLiteralSql(settings, plan)`. The result carries the
+   * first row of the last one as `settingsRow`. When `awaitsCommit(plan)`,
+   * it resolves after COMMIT. An implementation or a wrapper must pass
+   * `plan` on: without it no version row is locked and a new handle's
+   * version is not resolved.
+   */
+  queryWithSettings?<T = Record<string, unknown>>(
+    settings: TxSettings,
+    text: string,
+    params?: SqlParam[],
+    plan?: TxPlan
+  ): Promise<QueryResult<T>>;
 }
 
+/** Transaction-local settings: `[name, value]` for `set_config(name, value, true)`. */
+export type TxSettings = readonly (readonly [name: string, value: string])[];
+
+/**
+ * What the statements sent ahead of a `queryWithSettings` query do besides
+ * setting `settings` (`settingsStatements`). Every lock is on the workspace
+ * the settings name in `app.workspace_id` and lasts until the transaction
+ * ends. Lock order, that of the transactional writes: blob guard, quota
+ * lock (both in the settings statement), version row (the version
+ * statement after it).
+ */
+export interface TxPlan {
+  /**
+   * The workspace's blob guard, taken in the settings statement.
+   * `"shared"`: in its FROM (`pg_advisory_xact_lock_shared`), so it is held
+   * before the query takes its snapshot, which a `_ws` CTE inside the query
+   * cannot do (the snapshot comes first). One-statement writes that copy a
+   * blob hash from an entry they read (cp, mv) need that. `"try"`: tried
+   * exclusive (`pg_try_advisory_xact_lock`, never waits), the outcome
+   * ('true' / 'false') put in BLOB_GUARD_HELD_SETTING. A query that deletes
+   * blobs reads it: when 'true', no other write transaction in the
+   * workspace is open and none can start before it ends, so its snapshot
+   * sees every entry that could reference a blob.
+   */
+  blobGuard?: "shared" | "try";
+  /**
+   * Take the workspace byte quota lock exclusive (the lock
+   * `lockWorkspaceQuota` takes), after the blob guard, before the version
+   * row.
+   */
+  quota?: boolean;
+  /**
+   * A function signature (`fs_grep_probe(...)`) whose existence every
+   * statement sent ahead of the query reports, as the column `probe_fn`
+   * (`to_regprocedure(...) IS NOT NULL`): it comes back in `settingsRow`
+   * with the query's own round trip.
+   */
+  probe?: string;
+  /**
+   * The version statement: a statement of its own after the settings
+   * statement (RLS reads `app.workspace_id`) and before the query.
+   */
+  version?: TxVersionStatement;
+  /**
+   * A write that locks no version row (`fork`, `freeze`, `renameVersion`,
+   * ...): the adapter resolves it after its COMMIT, as it does a plan that
+   * locks a version row (`awaitsCommit`), so a read on another connection
+   * sees what it wrote.
+   */
+  write?: boolean;
+}
+
+/**
+ * `TxPlan.version`.
+ *
+ * `lock`: lock the `fs_versions` row of `versionId` FOR NO KEY UPDATE. The
+ * query's snapshot then comes after every write to the version that
+ * committed before the lock was granted, and no other write to it commits
+ * until the transaction ends: the one-statement mutations
+ * (`FsFusedWritesBase`) never decide from a stale row.
+ *
+ * `label` / `id`, for a handle that has not resolved its version: look the
+ * version root up by path (`root`, ltree text) and the version under it by
+ * live label or by id; set VERSION_ID_SETTING and VERSION_ROOT_ID_SETTING
+ * transaction-locally (empty when not found) and return `root_id`,
+ * `version_id` and `label` (NULL where nothing was found) as the
+ * statement's one row, the result's `settingsRow`. The query names its
+ * version through `versionIdSql`. With `lock`, the version row is also
+ * locked FOR NO KEY UPDATE, as `kind: "lock"` does for a known id: a
+ * one-statement write on such a handle.
+ */
+export type TxVersionStatement =
+  | { kind: "lock"; versionId: number }
+  | { kind: "label"; root: string; label: string; lock: boolean }
+  | { kind: "id"; root: string; versionId: number; lock: boolean };
+
 export class SqlError extends Error {
+  readonly code: string;
+  readonly detail?: string;
+  readonly constraint?: string;
+  readonly cause?: Error;
+
   constructor(
     message: string,
-    public readonly code: string,
-    public readonly detail?: string,
-    public readonly constraint?: string,
-    public readonly cause?: Error,
+    code: string,
+    detail?: string,
+    constraint?: string,
+    cause?: Error
   ) {
     super(message);
+    this.code = code;
+    this.detail = detail;
+    this.constraint = constraint;
+    this.cause = cause;
     this.name = "SqlError";
   }
 }
 
 export class FsError extends Error {
-  constructor(
-    public readonly code: string,
-    public readonly op: string,
-    public readonly path: string,
-  ) {
+  readonly code: string;
+  readonly op: string;
+  readonly path: string;
+
+  constructor(code: string, op: string, path: string) {
     super(`${code}: ${op}, '${path}'`);
+    this.code = code;
+    this.op = op;
+    this.path = path;
     this.name = "FsError";
   }
 }
 
 export class FsQuotaError extends FsError {
+  readonly limit: number;
+  readonly current: number;
+  readonly attemptedDelta: number;
+
   constructor(
     op: string,
     path: string,
-    public readonly limit: number,
-    public readonly current: number,
-    public readonly attemptedDelta: number,
+    limit: number,
+    current: number,
+    attemptedDelta: number
   ) {
     super("ENOSPC", op, path);
+    this.limit = limit;
+    this.current = current;
+    this.attemptedDelta = attemptedDelta;
     this.name = "FsQuotaError";
   }
 }
@@ -67,26 +192,33 @@ export class FsQuotaError extends FsError {
  * Nothing was written.
  */
 export class FsWriteConflictError extends FsError {
+  /**
+   * `"no-resolver"`: no `resolve` option. `"declined"`: the resolver
+   * returned `null`/`undefined`. `"not-a-file"`: the path is a directory or
+   * a symlink.
+   */
+  readonly reason: "no-resolver" | "declined" | "not-a-file";
+  /** Hex sha256 of the stored file; `null` when absent or not a file. */
+  readonly currentHash: string | null;
+  /** What is stored at the path; `null` when nothing is. */
+  readonly currentType: NodeType | null;
+
   constructor(
     path: string,
-    /**
-     * `"no-resolver"`: no `resolve` option. `"declined"`: the resolver
-     * returned `null`/`undefined`. `"not-a-file"`: the path is a directory or
-     * a symlink.
-     */
-    public readonly reason: "no-resolver" | "declined" | "not-a-file",
-    /** Hex sha256 of the stored file; `null` when absent or not a file. */
-    public readonly currentHash: string | null,
-    /** What is stored at the path; `null` when nothing is. */
-    public readonly currentType: NodeType | null,
+    reason: "no-resolver" | "declined" | "not-a-file",
+    currentHash: string | null,
+    currentType: NodeType | null
   ) {
     super(
       "ECONFLICT",
       reason === "not-a-file"
         ? "not a regular file, write"
         : "file changed since base, write",
-      path,
+      path
     );
+    this.reason = reason;
+    this.currentHash = currentHash;
+    this.currentType = currentType;
     this.name = "FsWriteConflictError";
   }
 }
@@ -97,12 +229,12 @@ export class FsWriteConflictError extends FsError {
  * `{ base: { content } }`. Nothing was written.
  */
 export class FsBaseUnavailableError extends FsError {
-  constructor(
-    path: string,
-    /** The hex sha256 the caller named as its base. */
-    public readonly baseHash: string,
-  ) {
+  /** The hex sha256 the caller named as its base. */
+  readonly baseHash: string;
+
+  constructor(path: string, baseHash: string) {
     super("ENOBASE", "base content no longer stored, write", path);
+    this.baseHash = baseHash;
     this.name = "FsBaseUnavailableError";
   }
 }
@@ -114,6 +246,15 @@ export interface FsStat {
   mode: number;
   size: number;
   mtime: Date;
+  /**
+   * Which file this is: equal for two paths only when they name the same
+   * file (just-bash's `cp` and `mv` compare it before overwriting). An
+   * entry is its workspace, the handle's version and its path: a hard
+   * link shares the blob, not the file, as a later write to one path
+   * leaves the other unchanged. Absent when the handle has not resolved
+   * its version.
+   */
+  identity?: string;
 }
 
 export interface DirentEntry {
@@ -133,6 +274,80 @@ export interface DirentStatEntry extends DirentEntry {
 export interface WalkEntry extends DirentStatEntry {
   path: string;
   depth: number;
+}
+
+/**
+ * Options of `grep()`, `grepCount()` and `grepFiles()`: which files, how
+ * the pattern reads, which lines are selected.
+ */
+export interface GrepOptions {
+  /**
+   * Where to search: directories (recursively) and files, one or several.
+   * Default `/`. A file under two of them is searched once.
+   */
+  path?: string | readonly string[];
+  /**
+   * How the pattern reads, as grep's `-G` (`"basic"`), `-E` (`"extended"`)
+   * and `-F` (`"fixed"`). Default `"extended"`. Regexes are GNU grep's
+   * dialect, run as Postgres regexes (`\d`, `\w`, `\s` work).
+   */
+  syntax?: "basic" | "extended" | "fixed";
+  /** `-i`. */
+  ignoreCase?: boolean;
+  /** `-w`: the match is bounded by non-word characters or line ends. */
+  wordMatch?: boolean;
+  /** `-x`: the match is the whole line. */
+  lineMatch?: boolean;
+  /** `-v`: select the lines that do not match. */
+  invert?: boolean;
+  /** `-m`: selected lines per file at most. */
+  maxPerFile?: number;
+}
+
+/** Options of `grep()`. */
+export interface GrepLinesOptions extends GrepOptions {
+  /** `-B`: context lines before each selected line. */
+  before?: number;
+  /** `-A`: context lines after each selected line. */
+  after?: number;
+  /** `-o`: also return each output line's matching parts (`GrepMatch.parts`). */
+  onlyMatching?: boolean;
+  /** `-b`: also return byte offsets (`GrepMatch.byteOffset`). */
+  byteOffsets?: boolean;
+  /** Lines returned at most, context lines included. Default 1000, max 100000. */
+  limit?: number;
+}
+
+/** One output line of `grep()`: a selected line, or a context line. */
+export interface GrepMatch {
+  path: string;
+  /** 1-indexed. */
+  line: number;
+  /** The line, without its newline. */
+  text: string;
+  /** A context line (`before` / `after`), not a selected one. */
+  context: boolean;
+  /** Byte offset of the line in its file; only with `byteOffsets`. */
+  byteOffset?: number;
+  /**
+   * The line's non-empty matching parts, in order; only with
+   * `onlyMatching`. Empty for a selected line under `invert`, as for a
+   * context line with no match.
+   */
+  parts?: { text: string; byteOffset?: number }[];
+}
+
+/** One file of `grepCount()`. */
+export interface GrepCount {
+  path: string;
+  /** Selected lines, at most `maxPerFile`. */
+  count: number;
+}
+
+/** Options of `grepFiles()`. */
+export interface GrepFilesOptions extends GrepOptions {
+  /** `false` (`-L`): the files with no selected line. Default true (`-l`). */
+  withMatch?: boolean;
 }
 
 /** Options accepted by textSearch / semanticSearch / hybridSearch. */
@@ -196,6 +411,13 @@ export interface SetupOptions {
   enableFullTextSearch?: boolean;
   enableVectorSearch?: boolean;
   embeddingDimensions?: number;
+  /**
+   * Create the `pg_trgm` and `btree_gin` extensions and a trigram index on
+   * file contents, which `grep()` uses on large scopes. Default false:
+   * `grep()` works without it, by scanning the files in scope. Building it
+   * on an existing database reads every blob and blocks writes meanwhile.
+   */
+  enableTrigramSearch?: boolean;
   skipExtensions?: boolean;
 }
 
@@ -410,7 +632,7 @@ export type MergeResolution =
  * merge.
  */
 export type MergeResolver = (
-  conflict: MergeConflictInput,
+  conflict: MergeConflictInput
 ) =>
   | MergeResolution
   | null
@@ -431,10 +653,14 @@ export interface WriteFileWithBaseOptions {
   base: WriteBase;
   /**
    * Settles a change made since `base`. Called with `base` (what the caller
-   * started from), `ours` (what is stored now) and `theirs` (the incoming
-   * content), inside the write's transaction with the version row locked:
-   * keep it quick, and do not write through another handle (it would wait on
-   * the lock this call holds). `textMergeResolver` works here.
+   * started from), `ours` (what is stored) and `theirs` (the incoming
+   * content). Usually with nothing locked: the write lands only if the file
+   * still holds `ours`. If another write landed meanwhile, it is called again
+   * with the newer `ours`, that time with the version row locked (as it
+   * always is with `chunking`, `maxWorkspaceBytes`, a `null` base, or a new
+   * handle inside `transaction()`): there, keep it quick and do not write
+   * through another handle (it would wait on that lock). A resolver must be
+   * safe to call more than once. `textMergeResolver` works here.
    */
   resolve?: MergeResolver;
 }
@@ -648,6 +874,29 @@ export interface PgFileSystemOptions {
   maxCpNodes?: number;
   statementTimeoutMs?: number;
   /**
+   * `false`: `/bin`, `/usr/bin` and every path under them do not exist for
+   * this handle. Reads answer `ENOENT` (`exists` false) without a query,
+   * writes there fail with `ENOENT`. just-bash looks every command up in
+   * those directories before running it, a round trip each, and runs its
+   * built-in command when `/usr/bin` does not exist: this saves 2 to 3 round
+   * trips per command. Files already stored there stay in listings and
+   * searches of their parents. Default: `true`.
+   */
+  commandDirs?: boolean;
+  /**
+   * Milliseconds that a directory listing (`readdir`,
+   * `readdirWithFileTypes`, `readdirWithStats`) also answers
+   * `exists` / `stat` / `lstat` of its children, and an `exists` / `stat` /
+   * `lstat` answer is reused, without a query. A shell lists a directory,
+   * then stats what it found (`du`, `ls *.ts`, `cp -r`), and stats the same
+   * path twice (`cp`, `mv`): this turns one round trip per entry into none. Any write to the
+   * workspace through a `PgFileSystem` in this process (or `dropWorkspace`)
+   * drops the cached answers at once; a write from elsewhere (another process, raw SQL) is
+   * seen once they expire. Not used inside `transaction()`. `0` (the
+   * default) turns it off; at most 1000.
+   */
+  statCacheMs?: number;
+  /**
    * The embedder: receives a batch of texts, returns one vector per text,
    * in order. Every embedding flows through it — the chunk-index pass
    * (`indexChunkEmbeddings()`, batches of 64) and query embeddings for
@@ -675,6 +924,18 @@ export interface PgFileSystemOptions {
    * the query path, so keep it cheap and non-throwing.
    */
   trace?: (event: TraceEvent) => void;
+  /**
+   * Runs each piece of driver I/O: every query, transaction and
+   * `queryWithSettings` call, and every `embed()` call. Default: called
+   * directly. Inside a just-bash `Bash`, pass `trustedIo` from
+   * `bash-gres/just-bash`: just-bash blocks timers and `process.env` while
+   * a script runs, and database drivers use both. Inherited by forks,
+   * `versioned()` children and `transaction()` facades. Call `io` in the
+   * order the calls arrive (synchronously, as `trustedIo` does): a
+   * transaction's first statements are sent without waiting for its
+   * settings statement, so reordering them would run one ahead of it.
+   */
+  runIo?: <T>(io: () => Promise<T>) => Promise<T>;
 }
 
 /** The public filesystem call a traced query ran under. */
@@ -764,6 +1025,20 @@ export interface BackfillChunksResult {
   blobs: number;
   /** Chunk rows written for them. */
   chunks: number;
+}
+
+/** Options of `convertTextBlobs()`. */
+export interface ConvertTextBlobsOptions {
+  /** Blobs read per transaction at most (default 1000; also bounded to 16 MiB). */
+  batchSize?: number;
+}
+
+/** What `convertTextBlobs()` did, across the workspace. */
+export interface ConvertTextBlobsResult {
+  /** Binary blobs whose bytes are text, now stored as text. */
+  blobs: number;
+  /** Their total size in bytes. */
+  bytes: number;
 }
 
 /** What `indexChunkEmbeddings()` did, at the handle's current version.

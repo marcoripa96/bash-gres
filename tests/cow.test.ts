@@ -1,7 +1,15 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "cow-test";
@@ -14,12 +22,12 @@ interface CountRow {
 async function countEntries(
   client: SqlClient,
   workspaceId: string,
-  versionLabel?: string,
+  versionLabel?: string
 ): Promise<number> {
   if (versionLabel === undefined) {
     const r = await client.query<CountRow>(
       `SELECT COUNT(*)::int AS count FROM fs_entries WHERE workspace_id = $1`,
-      [workspaceId],
+      [workspaceId]
     );
     return Number(r.rows[0]?.count ?? 0);
   }
@@ -28,40 +36,40 @@ async function countEntries(
      FROM fs_entries e
      JOIN fs_versions v ON v.id = e.version_id
      WHERE e.workspace_id = $1 AND v.label = $2`,
-    [workspaceId, versionLabel],
+    [workspaceId, versionLabel]
   );
   return Number(r.rows[0]?.count ?? 0);
 }
 
 async function countBlobs(
   client: SqlClient,
-  workspaceId: string,
+  workspaceId: string
 ): Promise<number> {
   const r = await client.query<CountRow>(
     `SELECT COUNT(*)::int AS count FROM fs_blobs WHERE workspace_id = $1`,
-    [workspaceId],
+    [workspaceId]
   );
   return Number(r.rows[0]?.count ?? 0);
 }
 
 async function countAncestors(
   client: SqlClient,
-  workspaceId: string,
+  workspaceId: string
 ): Promise<number> {
   const r = await client.query<CountRow>(
     `SELECT COUNT(*)::int AS count FROM version_ancestors WHERE workspace_id = $1`,
-    [workspaceId],
+    [workspaceId]
   );
   return Number(r.rows[0]?.count ?? 0);
 }
 
 async function countVersions(
   client: SqlClient,
-  workspaceId: string,
+  workspaceId: string
 ): Promise<number> {
   const r = await client.query<CountRow>(
     `SELECT COUNT(*)::int AS count FROM fs_versions WHERE workspace_id = $1`,
-    [workspaceId],
+    [workspaceId]
   );
   return Number(r.rows[0]?.count ?? 0);
 }
@@ -73,8 +81,7 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
   });
 
   afterAll(async () => {
@@ -122,7 +129,11 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       // After fork v2, closure has v1's 1 row + v2's 2 rows (self + parent at depth 1) = 3 total.
       // After fork v3 from v2, closure has v1(1) + v2(2) + v3(3) = 6 total.
       await v1.fork("v2");
-      const v2 = new PgFileSystem({ db: client, workspaceId: WS, version: "v2" });
+      const v2 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v2",
+      });
       await v2.fork("v3");
 
       expect(await countAncestors(client, WS)).toBe(6);
@@ -398,7 +409,8 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       // v2 inherits /shared.txt from v1; no v2 entry exists for it.
 
       const v3 = await v1.fork("v3");
-      await v3.writeFile("/another.txt", "still-needed"); // same blob hash
+      // same blob hash
+      await v3.writeFile("/another.txt", "still-needed");
 
       // Delete v3's active label. Its entries remain as retained history.
       await v1.deleteVersion("v3");
@@ -462,14 +474,19 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       const first = await fs.listHistory({ limit: 2, includeChanges: false });
       expect(first.entries.map((entry) => entry.version)).toEqual(["v5", "v4"]);
       expect(first.nextCursor).not.toBeNull();
-      expect(first.entries.every((entry) => entry.changes.length === 0)).toBe(true);
+      expect(first.entries.every((entry) => entry.changes.length === 0)).toBe(
+        true
+      );
 
       const second = await fs.listHistory({
         limit: 2,
         cursor: first.nextCursor!,
         includeChanges: false,
       });
-      expect(second.entries.map((entry) => entry.version)).toEqual(["v3", "v2"]);
+      expect(second.entries.map((entry) => entry.version)).toEqual([
+        "v3",
+        "v2",
+      ]);
       expect(second.nextCursor).not.toBeNull();
 
       const third = await fs.listHistory({
@@ -482,9 +499,15 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
     });
 
     it("rejects invalid cursors", async () => {
-      const fs = new PgFileSystem({ db: client, workspaceId: WS, version: "v0" });
+      const fs = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v0",
+      });
       await fs.init();
-      await expect(fs.listHistory({ cursor: "not-a-cursor" })).rejects.toThrow(/invalid cursor/);
+      await expect(fs.listHistory({ cursor: "not-a-cursor" })).rejects.toThrow(
+        /invalid cursor/u
+      );
     });
   });
 
@@ -501,9 +524,12 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       await fs.writeFile("/b.txt", "b0");
 
       fs = await fs.fork("v1");
-      await fs.writeFile("/a.txt", "a1");        // modified
-      await fs.writeFile("/c.txt", "c1");        // added
-      await fs.rm("/b.txt");                      // removed
+      // modified
+      await fs.writeFile("/a.txt", "a1");
+      // added
+      await fs.writeFile("/c.txt", "c1");
+      // removed
+      await fs.rm("/b.txt");
 
       const page = await fs.listHistory({ limit: 5, includeChanges: "paths" });
       const v1Entry = page.entries.find((e) => e.version === "v1")!;
@@ -523,7 +549,9 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
         .sort();
       expect(v0Files).toEqual(["/a.txt", "/b.txt"]);
       expect(v0Entry.changes.every((c) => c.change === "added")).toBe(true);
-      expect(v0Entry.changes.every((c) => c.before === null && c.after === null)).toBe(true);
+      expect(
+        v0Entry.changes.every((c) => c.before === null && c.after === null)
+      ).toBe(true);
     });
 
     it("scopes changes to opts.path", async () => {
@@ -600,7 +628,9 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
         .sort();
       expect(files).toEqual(["/a.txt", "/b.txt"]);
       expect(detail.every((c) => c.change === "added")).toBe(true);
-      expect(detail.every((c) => c.before === null && c.after !== null)).toBe(true);
+      expect(detail.every((c) => c.before === null && c.after !== null)).toBe(
+        true
+      );
     });
 
     it("works for deleted-but-retained versions", async () => {
@@ -652,9 +682,13 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
     });
 
     it("rejects unknown versionId", async () => {
-      const fs = new PgFileSystem({ db: client, workspaceId: WS, version: "v0" });
+      const fs = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v0",
+      });
       await fs.init();
-      await expect(fs.versionDiff(999_999)).rejects.toThrow(/not found/);
+      await expect(fs.versionDiff(999_999)).rejects.toThrow(/not found/u);
     });
 
     describe("includeContent", () => {
@@ -697,7 +731,9 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
 
         const page = await fs.listHistory({ limit: 5 });
         const v1Entry = page.entries.find((e) => e.version === "v1")!;
-        const detail = await fs.versionDiff(v1Entry.versionId, { includeContent: true });
+        const detail = await fs.versionDiff(v1Entry.versionId, {
+          includeContent: true,
+        });
         const byPath = new Map(detail.map((c) => [c.path, c]));
 
         const modified = byPath.get("/keep.txt")!;
@@ -732,7 +768,9 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
 
         const page = await fs.listHistory({ limit: 5 });
         const v1Entry = page.entries.find((e) => e.version === "v1")!;
-        const detail = await fs.versionDiff(v1Entry.versionId, { includeContent: true });
+        const detail = await fs.versionDiff(v1Entry.versionId, {
+          includeContent: true,
+        });
         const byPath = new Map(detail.map((c) => [c.path, c]));
 
         const dir = byPath.get("/d")!;
@@ -756,7 +794,9 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
 
         const page = await fs.listHistory({ limit: 5 });
         const root = page.entries.find((e) => e.parentVersionId === null)!;
-        const detail = await fs.versionDiff(root.versionId, { includeContent: true });
+        const detail = await fs.versionDiff(root.versionId, {
+          includeContent: true,
+        });
         const a = detail.find((c) => c.path === "/a.txt")!;
         expect(a.change).toBe("added");
         expect(a.beforeContent).toBeNull();
@@ -785,7 +825,9 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       const v1Entry = page.entries.find((e) => e.version === "v1")!;
 
       const streamed: string[] = [];
-      for await (const c of fs.versionDiffStream(v1Entry.versionId, { batchSize: 2 })) {
+      for await (const c of fs.versionDiffStream(v1Entry.versionId, {
+        batchSize: 2,
+      })) {
         streamed.push(c.path);
       }
       const snapshot = await fs.versionDiff(v1Entry.versionId);
@@ -808,7 +850,9 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       const root = page.entries.find((e) => e.parentVersionId === null)!;
 
       const streamed: string[] = [];
-      for await (const c of fs.versionDiffStream(root.versionId, { batchSize: 1 })) {
+      for await (const c of fs.versionDiffStream(root.versionId, {
+        batchSize: 1,
+      })) {
         streamed.push(c.path);
       }
       const files = streamed.filter((p) => p !== "/").sort();
@@ -818,7 +862,11 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
 
   describe("discard history deleteVersion", () => {
     it("is the default deleteVersion behavior", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/keep.txt", "keep");
 
@@ -863,7 +911,7 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       const v2 = await v1.fork("v2");
       await v2.fork("v3");
 
-      await expect(v1.deleteVersion("v2")).rejects.toThrow(/descendants/);
+      await expect(v1.deleteVersion("v2")).rejects.toThrow(/descendants/u);
     });
   });
 
@@ -902,12 +950,97 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       expect(history).toHaveLength(1);
       expect(history[0]!.parentVersion).toBeNull();
       expect(history[0]!.changes.map((entry) => entry.path)).toEqual(
-        expect.arrayContaining(["/base.txt", "/exp.txt"]),
+        expect.arrayContaining(["/base.txt", "/exp.txt"])
       );
     });
 
+    it("keeps frozen and deleted-file state, drops merges and blobs only removed versions used", async () => {
+      const main = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "main",
+        historyRetention: "retain",
+      });
+      await main.init();
+      await main.writeFile("/keep.txt", "inherited from a removed version");
+      await main.writeFile("/gone.txt", "removed in the fork");
+      const exp = await main.fork("exp");
+      await exp.rm("/gone.txt");
+      await exp.writeFile("/exp.txt", "exp");
+      // A sibling of exp, frozen: a full merge of it records a merge parent.
+      const side = await main.fork("side");
+      await side.writeFile("/side.txt", "side");
+      await side.freeze();
+      await exp.merge("side");
+      await exp.freeze();
+      // main is replaced by a fork of the frozen exp; the old main, side
+      // and scratch are deleted (retained); one blob only scratch used.
+      const scratch = await exp.fork("scratch");
+      await scratch.writeFile("/only-scratch.txt", "only scratch");
+      const next = await exp.fork("next");
+      await next.promoteTo("main", { dropPrevious: true });
+      await next.deleteVersion("side");
+      await next.deleteVersion("scratch");
+      const stamp = async (label: string) =>
+        (
+          await client.query<{ t: string }>(
+            `SELECT last_write_at::text AS t FROM fs_versions
+             WHERE workspace_id = $1 AND label = $2 AND deleted_at IS NULL`,
+            [WS, label]
+          )
+        ).rows[0]!.t;
+      const frozenBefore = await stamp("exp");
+      const mainBefore = await stamp("main");
+      const mergeRows = async () =>
+        Number(
+          (
+            await client.query<CountRow>(
+              `SELECT COUNT(*)::int AS count FROM fs_version_merges
+               WHERE workspace_id = $1`,
+              [WS]
+            )
+          ).rows[0]!.count
+        );
+      expect(await mergeRows()).toBe(1);
+
+      const result = await next.sweepHistory();
+
+      expect(result.keptVersions).toBe(2);
+      expect(result.removedVersions).toBe(3);
+      // Scratch's file, and /gone.txt (only the old main had it).
+      expect(result.removedBlobs).toBe(2);
+      expect(await countVersions(client, WS)).toBe(2);
+      expect(await countAncestors(client, WS)).toBe(2);
+      expect(await mergeRows()).toBe(0);
+      const tombstones = await client.query<CountRow>(
+        `SELECT COUNT(*)::int AS count FROM fs_entries
+         WHERE workspace_id = $1 AND node_type = 'tombstone'`,
+        [WS]
+      );
+      expect(Number(tombstones.rows[0]!.count)).toBe(0);
+      // The frozen version is untouched but for its parent; main stamped.
+      expect(await stamp("exp")).toBe(frozenBefore);
+      expect(await stamp("main")).not.toBe(mainBefore);
+      for (const label of ["main", "exp"]) {
+        const fs = await main.versioned("/", { version: label });
+        expect(await fs.readFile("/keep.txt")).toBe(
+          "inherited from a removed version"
+        );
+        expect(await fs.readFile("/side.txt")).toBe("side");
+        expect(await fs.exists("/gone.txt")).toBe(false);
+        expect(await fs.exists("/only-scratch.txt")).toBe(false);
+        const history = (await fs.listHistory()).entries;
+        expect(history).toHaveLength(1);
+        expect(history[0]!.parentVersion).toBeNull();
+      }
+    });
+
     it("flattens multiple active labels and removes their shared ancestry", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/shared.txt", "from-v1");
 
@@ -950,10 +1083,18 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
 
   describe("listVersions", () => {
     it("returns labels for both forked and root versions", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.fork("v2");
-      const v3 = new PgFileSystem({ db: client, workspaceId: WS, version: "v3" });
+      const v3 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v3",
+      });
       await v3.init();
 
       const labels = await v1.listVersions();
@@ -963,7 +1104,11 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
 
   describe("live ancestor overlay (fork is not a snapshot)", () => {
     it("a parent write after fork is visible to the child for unshadowed paths", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/shared.txt", "before fork");
 
@@ -986,7 +1131,11 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
     });
 
     it("once the child writes a path, later parent writes do not change the child's view of it", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/config.txt", "v1 original");
 
@@ -1002,7 +1151,11 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
     });
 
     it("a tombstone in the child shields it from later parent writes at that path", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/will-delete.txt", "v1");
 
@@ -1027,43 +1180,47 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
 
     async function getParentId(
       workspaceId: string,
-      label: string,
+      label: string
     ): Promise<number | null> {
       const r = await client.query<ParentRow>(
         `SELECT parent_version_id FROM fs_versions
          WHERE workspace_id = $1 AND label = $2`,
-        [workspaceId, label],
+        [workspaceId, label]
       );
       const v = r.rows[0]?.parent_version_id;
-      return v == null ? null : Number(v);
+      return v === null || v === undefined ? null : Number(v);
     }
 
     async function getVersionId(
       workspaceId: string,
-      label: string,
+      label: string
     ): Promise<number> {
       const r = await client.query<IdRow>(
         `SELECT id FROM fs_versions WHERE workspace_id = $1 AND label = $2`,
-        [workspaceId, label],
+        [workspaceId, label]
       );
       return Number(r.rows[0]!.id);
     }
 
     async function ancestorIdsOf(
       workspaceId: string,
-      descendantId: number,
+      descendantId: number
     ): Promise<number[]> {
       const r = await client.query<{ ancestor_id: number }>(
         `SELECT ancestor_id FROM version_ancestors
          WHERE workspace_id = $1 AND descendant_id = $2
          ORDER BY ancestor_id`,
-        [workspaceId, descendantId],
+        [workspaceId, descendantId]
       );
       return r.rows.map((row) => Number(row.ancestor_id));
     }
 
     it("preserves the current version's visible contents byte-for-byte", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/a.txt", "AAA");
       await v1.writeFile("/dir/b.txt", "BBB");
@@ -1096,7 +1253,11 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
     });
 
     it("preserves descendants' visible contents and the effect of a current-version tombstone", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/from-v1.txt", "v1 wrote this");
       await v1.writeFile("/will-be-tombstoned.txt", "v1 wrote this too");
@@ -1128,10 +1289,14 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
     });
 
     it("clears parent_version_id on the current version and only on it", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       const v2 = await v1.fork("v2");
-      const v3 = await v2.fork("v3");
+      await v2.fork("v3");
 
       expect(await getParentId(WS, "v2")).toBe(await getVersionId(WS, "v1"));
       expect(await getParentId(WS, "v3")).toBe(await getVersionId(WS, "v2"));
@@ -1146,7 +1311,11 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
     });
 
     it("removes closure rows from the subtree to former outside ancestors and keeps inside rows", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       const v2 = await v1.fork("v2");
       await v2.fork("v3");
@@ -1156,20 +1325,30 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       const v3Id = await getVersionId(WS, "v3");
 
       // Pre-detach: v3's ancestors are { v3, v2, v1 }; v2's are { v2, v1 }.
-      expect(await ancestorIdsOf(WS, v3Id)).toEqual([v1Id, v2Id, v3Id].sort((a, b) => a - b));
-      expect(await ancestorIdsOf(WS, v2Id)).toEqual([v1Id, v2Id].sort((a, b) => a - b));
+      expect(await ancestorIdsOf(WS, v3Id)).toEqual(
+        [v1Id, v2Id, v3Id].sort((a, b) => a - b)
+      );
+      expect(await ancestorIdsOf(WS, v2Id)).toEqual(
+        [v1Id, v2Id].sort((a, b) => a - b)
+      );
 
       await v2.detach();
 
       // Inside-subtree rows kept, outside-subtree rows removed.
-      expect(await ancestorIdsOf(WS, v3Id)).toEqual([v2Id, v3Id].sort((a, b) => a - b));
+      expect(await ancestorIdsOf(WS, v3Id)).toEqual(
+        [v2Id, v3Id].sort((a, b) => a - b)
+      );
       expect(await ancestorIdsOf(WS, v2Id)).toEqual([v2Id]);
       // v1's own self-row is unaffected.
       expect(await ancestorIdsOf(WS, v1Id)).toEqual([v1Id]);
     });
 
     it("listVersions is unchanged across detach", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       const v2 = await v1.fork("v2");
       await v2.fork("v3");
@@ -1195,12 +1374,20 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
       expect((await v2.listVersions()).sort()).toEqual(["v2"]);
 
       const history = (await v2.listHistory()).entries;
-      expect(history.some((entry) => entry.version === "v1" && entry.deletedAt !== null)).toBe(true);
+      expect(
+        history.some(
+          (entry) => entry.version === "v1" && entry.deletedAt !== null
+        )
+      ).toBe(true);
       expect(await v2.readFile("/inherited.txt")).toBe("from v1");
     });
 
     it("keeps blob rows referenced by current visible files", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/keep-me.txt", "blob payload");
 
@@ -1215,7 +1402,11 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
     });
 
     it("blocks live overlay: parent writes after detach do not bleed into the detached version", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/shared.txt", "before fork");
 
@@ -1232,7 +1423,11 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
     });
 
     it("is idempotent on a root version", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/file.txt", "hi");
 
@@ -1247,7 +1442,11 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
     });
 
     it("detaching the middle of a chain materializes inherited content and severs only that link", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/a.txt", "from v1");
       const v2 = await v1.fork("v2");
@@ -1271,7 +1470,11 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
     });
 
     it("rolls back inside a transaction that throws", async () => {
-      const v1 = new PgFileSystem({ db: client, workspaceId: WS, version: "v1" });
+      const v1 = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "v1",
+      });
       await v1.init();
       await v1.writeFile("/a.txt", "from v1");
 
@@ -1285,8 +1488,8 @@ describe.each(TEST_ADAPTERS)("COW semantics [%s]", (_name, factory) => {
           await tx.detach();
           // Detach committed nothing yet; throw to roll back.
           throw new Error("boom");
-        }),
-      ).rejects.toThrow(/boom/);
+        })
+      ).rejects.toThrow(/boom/u);
 
       // Graph fully restored.
       expect(await getParentId(WS, "v2")).toBe(parentBefore);

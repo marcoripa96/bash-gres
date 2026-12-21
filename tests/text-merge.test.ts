@@ -1,10 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect } from "bun:test";
+
 import {
   createUnifiedDiff,
   mergeText,
   textMergeResolver,
-  type MergeSide,
 } from "../lib/core/index.js";
+import type { MergeSide } from "../lib/core/index.js";
 
 const lines = (...xs: string[]) => xs.map((x) => `${x}\n`).join("");
 
@@ -30,7 +31,7 @@ describe("createUnifiedDiff", () => {
         " 7",
         " 8",
         "",
-      ].join("\n"),
+      ].join("\n")
     );
   });
 
@@ -38,36 +39,52 @@ describe("createUnifiedDiff", () => {
     const before = lines(...Array.from({ length: 20 }, (_, i) => `l${i + 1}`));
     const after = before.replace("l2\n", "L2\n").replace("l19\n", "L19\n");
     const patch = createUnifiedDiff(before, after, { path: "/f", context: 1 });
-    expect(patch.match(/^@@/gm)).toHaveLength(2);
+    expect(patch.match(/^@@/gmu)).toHaveLength(2);
     expect(patch).toContain("@@ -1,3 +1,3 @@\n l1\n-l2\n+L2\n l3\n");
     expect(patch).toContain("@@ -18,3 +18,3 @@\n l18\n-l19\n+L19\n l20\n");
   });
 
   it("uses /dev/null for added and removed files", () => {
     expect(createUnifiedDiff(null, "x\n", { path: "/new" })).toBe(
-      "--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+x\n",
+      "--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+x\n"
     );
     expect(createUnifiedDiff("x\ny\n", null, { path: "/old" })).toBe(
-      "--- a/old\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n",
+      "--- a/old\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n"
     );
   });
 
   it("marks a missing final newline", () => {
     expect(createUnifiedDiff("a\nb", "a\nb\n", { path: "/f" })).toBe(
-      "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n",
+      "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n"
     );
   });
 });
 
 describe("mergeText", () => {
-  const base = lines("select", "  a,", "  b,", "  c", "from t", "where x", "order by a");
+  const base = lines(
+    "select",
+    "  a,",
+    "  b,",
+    "  c",
+    "from t",
+    "where x",
+    "order by a"
+  );
 
   it("merges changes to different lines", () => {
     const ours = base.replace("  a,", "  a1,");
     const theirs = base.replace("order by a", "order by c");
     expect(mergeText(base, ours, theirs)).toEqual({
       clean: true,
-      content: lines("select", "  a1,", "  b,", "  c", "from t", "where x", "order by c"),
+      content: lines(
+        "select",
+        "  a1,",
+        "  b,",
+        "  c",
+        "from t",
+        "where x",
+        "order by c"
+      ),
     });
   });
 
@@ -78,11 +95,19 @@ describe("mergeText", () => {
 
   it("keeps one-sided insertions and deletions", () => {
     const ours = base.replace("  b,\n", "");
-    const theirs = base + "limit 10\n";
+    const theirs = `${base}limit 10\n`;
     const r = mergeText(base, ours, theirs);
     expect(r).toEqual({
       clean: true,
-      content: lines("select", "  a,", "  c", "from t", "where x", "order by a", "limit 10"),
+      content: lines(
+        "select",
+        "  a,",
+        "  c",
+        "from t",
+        "where x",
+        "order by a",
+        "limit 10"
+      ),
     });
   });
 
@@ -91,10 +116,12 @@ describe("mergeText", () => {
     const theirs = base.replace("from t", "from theirs");
     const r = mergeText(base, ours, theirs);
     expect(r.clean).toBe(false);
-    if (r.clean) return;
+    if (r.clean) {
+      return;
+    }
     expect(r.conflicts).toBe(1);
     expect(r.content).toContain(
-      "<<<<<<< ours\nfrom ours\n=======\nfrom theirs\n>>>>>>> theirs\n",
+      "<<<<<<< ours\nfrom ours\n=======\nfrom theirs\n>>>>>>> theirs\n"
     );
   });
 
@@ -123,7 +150,9 @@ describe("mergeText", () => {
   });
 
   it("uses custom labels", () => {
-    const r = mergeText("a\n", "b\n", "c\n", { labels: { ours: "chat", theirs: "main" } });
+    const r = mergeText("a\n", "b\n", "c\n", {
+      labels: { ours: "chat", theirs: "main" },
+    });
     expect(r.content).toBe("<<<<<<< chat\nb\n=======\nc\n>>>>>>> main\n");
   });
 });
@@ -146,7 +175,7 @@ describe("textMergeResolver", () => {
         base: side("a\nb\nc\n"),
         ours: side("A\nb\nc\n"),
         theirs: side("a\nb\nC\n"),
-      }),
+      })
     ).toEqual({ content: "A\nb\nC\n" });
   });
 

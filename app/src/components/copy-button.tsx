@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
 import { Copy, Check } from "@phosphor-icons/react";
+import { useState } from "react";
 
 export function CopyButton({ text, label }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
@@ -16,7 +16,7 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
     return (
       <button
         onClick={copy}
-        className="inline-flex items-center gap-1.5 text-xs font-mono text-muted-foreground hover:text-foreground transition-colors border border-border/60 rounded-full px-3 py-1.5 active:scale-[0.98]"
+        className="text-muted-foreground hover:text-foreground border-border/60 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono text-xs transition-colors active:scale-[0.98]"
         aria-label={label}
       >
         {copied ? (
@@ -32,7 +32,7 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
   return (
     <button
       onClick={copy}
-      className="text-muted hover:text-foreground transition-colors p-1 active:scale-[0.95]"
+      className="text-muted hover:text-foreground p-1 transition-colors active:scale-[0.95]"
       aria-label="Copy to clipboard"
     >
       {copied ? (

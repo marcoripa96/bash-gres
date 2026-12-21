@@ -1,9 +1,17 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
-import { setup } from "../lib/core/setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { setup } from "../lib/core/setup.js";
 import { SqlError } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "text-search-workspace";
@@ -41,10 +49,7 @@ function missingChunkTableClient(real: SqlClient): SqlClient {
   return {
     query(text, params) {
       if (text.includes("fs_blob_chunks")) {
-        throw new SqlError(
-          'relation "fs_blob_chunks" does not exist',
-          "42P01",
-        );
+        throw new SqlError('relation "fs_blob_chunks" does not exist', "42P01");
       }
       return real.query(text, params);
     },
@@ -62,8 +67,7 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
     // The global setup runs with FTS off; layer the bm25 indexes on top
     // (idempotent — this is exactly the documented migration path).
     await setup(client, { enableRLS: false, enableFullTextSearch: true });
@@ -104,7 +108,7 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
   it("returns one hit per matching section of the same file", async () => {
     await fs.writeFile(
       "/a.md",
-      "# Doc\n\n## Alpha\n\npricing details here\n\n## Beta\n\nmore pricing details",
+      "# Doc\n\n## Alpha\n\npricing details here\n\n## Beta\n\nmore pricing details"
     );
     const hits = await fs.textSearch("pricing");
     const ranges = hits
@@ -156,18 +160,18 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
       workspaceId: WS,
       exclude: ["secret.md"],
     });
-    expect(
-      (await excluded.textSearch("pricing")).map((h) => h.path),
-    ).toEqual(["/content/a.md"]);
+    expect((await excluded.textSearch("pricing")).map((h) => h.path)).toEqual([
+      "/content/a.md",
+    ]);
 
     const mounted = new PgFileSystem({
       db: client,
       workspaceId: WS,
       mount: [{ path: "/content" }],
     });
-    expect(
-      (await mounted.textSearch("pricing")).map((h) => h.path),
-    ).toEqual(["/content/a.md"]);
+    expect((await mounted.textSearch("pricing")).map((h) => h.path)).toEqual([
+      "/content/a.md",
+    ]);
   });
 
   describe("ranks only what the handle can see", () => {
@@ -175,22 +179,33 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
     // reachable hit must not be crowded out of the candidate window.
     const writeCrowd = async (target: PgFileSystem) => {
       for (let i = 0; i < 10; i++) {
-        await target.writeFile(`/docs/d${i}.md`, `# D${i}\n\npricing pricing pricing`);
+        await target.writeFile(
+          `/docs/d${i}.md`,
+          `# D${i}\n\npricing pricing pricing`
+        );
       }
     };
-    const WEAK = "# A\n\npricing, among many other unrelated words in this section";
+    const WEAK =
+      "# A\n\npricing, among many other unrelated words in this section";
 
     it("outside the search path", async () => {
       await writeCrowd(fs);
       await fs.writeFile("/content/a.md", WEAK);
-      const hits = await fs.textSearch("pricing", { path: "/content", limit: 1 });
+      const hits = await fs.textSearch("pricing", {
+        path: "/content",
+        limit: 1,
+      });
       expect(hits.map((h) => h.path)).toEqual(["/content/a.md"]);
     });
 
     it("excluded", async () => {
       await writeCrowd(fs);
       await fs.writeFile("/content/a.md", WEAK);
-      const excluded = new PgFileSystem({ db: client, workspaceId: WS, exclude: ["docs"] });
+      const excluded = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        exclude: ["docs"],
+      });
       const hits = await excluded.textSearch("pricing", { limit: 1 });
       expect(hits.map((h) => h.path)).toEqual(["/content/a.md"]);
     });
@@ -230,13 +245,14 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
   });
 
   it("fails fast with the migration story when the table is missing", async () => {
-    await fs.writeFile("/a.md", ABOUT); // real init + content via the real client
+    // real init + content via the real client
+    await fs.writeFile("/a.md", ABOUT);
     const old = new PgFileSystem({
       db: missingChunkTableClient(client),
       workspaceId: WS,
     });
     await expect(old.textSearch("shipping")).rejects.toThrow(
-      /fs_blob_chunks table does not exist.*setup\(\)/s,
+      /fs_blob_chunks table does not exist.*setup\(\)/su
     );
   });
 
@@ -247,7 +263,7 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
         if (text.includes("to_bm25query")) {
           throw new SqlError(
             'index "idx_fs_blob_chunks_content_bm25" does not exist',
-            "42704",
+            "42704"
           );
         }
         return client.query(text, params);
@@ -258,14 +274,21 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
     };
     const old = new PgFileSystem({ db: noFts, workspaceId: WS });
     await expect(old.textSearch("shipping")).rejects.toThrow(
-      /enableFullTextSearch/,
+      /enableFullTextSearch/u
     );
   });
 
   it("never matches binary or empty files (nothing to chunk)", async () => {
-    await fs.writeFile("/bin.dat", new TextEncoder().encode("shipping bytes"));
+    // A NUL byte makes a file binary, as for GNU grep.
+    await fs.writeFile("/bin.dat", new TextEncoder().encode("shipping\0bytes"));
     await fs.writeFile("/empty.md", "");
     expect(await fs.textSearch("shipping")).toEqual([]);
+  });
+
+  it("matches text written as bytes", async () => {
+    await fs.writeFile("/bytes.md", new TextEncoder().encode("shipping bytes"));
+    const hits = await fs.textSearch("shipping");
+    expect(hits.map((h) => h.path)).toEqual(["/bytes.md"]);
   });
 
   it("caps hits per file (default 3, tunable via perFileCap)", async () => {
@@ -274,7 +297,7 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
       "",
       ...Array.from(
         { length: 5 },
-        (_, i) => `## Question ${i}\n\npricing details number ${i}\n`,
+        (_, i) => `## Question ${i}\n\npricing details number ${i}\n`
       ),
     ].join("\n");
     await fs.writeFile("/faq.md", faq);
@@ -282,7 +305,7 @@ describe.each(TEST_ADAPTERS)("textSearch [%s]", (_name, factory) => {
 
     const capped = await fs.textSearch("pricing");
     expect(
-      capped.filter((h) => h.path === "/faq.md").length,
+      capped.filter((h) => h.path === "/faq.md").length
     ).toBeLessThanOrEqual(3);
     expect(capped.some((h) => h.path === "/other.md")).toBe(true);
 

@@ -1,5 +1,6 @@
-import type { SqlClient, SetupOptions } from "./types.js";
 import { FROZEN_VERSION_DETAIL } from "./filesystem/internals/constants.js";
+import { GREP_TRGM_INDEX } from "./grep.js";
+import type { SqlClient, SetupOptions } from "./types.js";
 
 const TABLE_DDL = `
 CREATE TABLE IF NOT EXISTS fs_version_roots (
@@ -238,6 +239,16 @@ CREATE INDEX IF NOT EXISTS idx_fs_versions_parent
   ON fs_versions (workspace_id, version_root_id, parent_version_id);
 `;
 
+/**
+ * Trigram index for `grep()`: workspace first (btree_gin), so a lookup
+ * reads only the workspace's posting lists instead of every tenant's
+ * blobs that share the pattern's trigrams.
+ */
+export const TRGM_INDEX_DDL = `
+CREATE INDEX IF NOT EXISTS ${GREP_TRGM_INDEX}
+  ON fs_blobs USING gin (workspace_id, content gin_trgm_ops);
+`;
+
 const FTS_INDEX_DDL = `
 CREATE INDEX IF NOT EXISTS idx_fs_blob_chunks_content_bm25
   ON fs_blob_chunks USING bm25 (content)
@@ -312,13 +323,27 @@ CREATE INDEX IF NOT EXISTS idx_fs_chunk_embeddings_hnsw ON fs_chunk_embeddings
 const SETUP_LOCK_KEY = "4847322071985493";
 const SETUP_LOCK = `DO $$ BEGIN PERFORM pg_advisory_xact_lock(${SETUP_LOCK_KEY}); END $$;\n`;
 
+/**
+ * bash-gres needs a UTF-8 database: text blobs are UTF-8 (valid UTF-8 bytes
+ * are stored as text, `prepareBlob`), and grep and search read them as such.
+ * Elsewhere a write fails, or text is read in the wrong encoding.
+ */
+export const REQUIRE_UTF8_SQL = `DO $$ BEGIN
+  IF current_setting('server_encoding') <> 'UTF8' THEN
+    RAISE EXCEPTION 'bash-gres needs a UTF-8 database, this one is %',
+      current_setting('server_encoding')
+      USING HINT = 'Create the database with ENCODING ''UTF8''.';
+  END IF;
+END $$;
+`;
+
 async function ddl(client: SqlClient, text: string): Promise<void> {
   await client.query(SETUP_LOCK + text);
 }
 
 export async function setup(
   db: SqlClient,
-  options: SetupOptions = {},
+  options: SetupOptions = {}
 ): Promise<void> {
   const client = db;
   const {
@@ -326,32 +351,46 @@ export async function setup(
     enableFullTextSearch = true,
     enableVectorSearch = false,
     embeddingDimensions,
+    enableTrigramSearch = false,
     skipExtensions = false,
   } = options;
 
   if (enableVectorSearch && !embeddingDimensions) {
     throw new Error(
-      "embeddingDimensions is required when enableVectorSearch is true",
+      "embeddingDimensions is required when enableVectorSearch is true"
     );
   }
 
   if (!skipExtensions) {
-    await ddl(client, "CREATE EXTENSION IF NOT EXISTS ltree");
+    await ddl(
+      client,
+      `${REQUIRE_UTF8_SQL}CREATE EXTENSION IF NOT EXISTS ltree`
+    );
     if (enableFullTextSearch) {
       await ddl(client, "CREATE EXTENSION IF NOT EXISTS pg_textsearch");
     }
     if (enableVectorSearch) {
       await ddl(client, "CREATE EXTENSION IF NOT EXISTS vector");
     }
+    if (enableTrigramSearch) {
+      await ddl(
+        client,
+        "CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE EXTENSION IF NOT EXISTS btree_gin"
+      );
+    }
   }
 
-  await ddl(client, TABLE_DDL);
+  await ddl(client, skipExtensions ? REQUIRE_UTF8_SQL + TABLE_DDL : TABLE_DDL);
   await ddl(client, MIGRATIONS_DDL);
   await ddl(client, FREEZE_TRIGGER_DDL);
   await ddl(client, INDEXES_DDL);
 
   if (enableFullTextSearch) {
     await ddl(client, FTS_INDEX_DDL);
+  }
+
+  if (enableTrigramSearch) {
+    await ddl(client, TRGM_INDEX_DDL);
   }
 
   if (enableRLS) {

@@ -14,11 +14,15 @@
  *
  * Dispatch follows the handle: a `PgFileSystem` constructed with the `embed`
  * option searches hybrid (BM25 + vector, RRF-fused); without one it is
- * BM25-only — same query language, weaker recall, zero configuration. All
- * imports from just-bash are type-only, so the optional peer dependency
- * stays optional.
+ * BM25-only — same query language, weaker recall, zero configuration.
+ *
+ * `trustedIo` is the `runIo` to give a `PgFileSystem` used inside a
+ * `Bash`. This subpath imports just-bash (for `DefenseInDepthBox`): load it
+ * only where just-bash is installed.
  */
+import { DefenseInDepthBox } from "just-bash";
 import type { Command, CommandContext, ExecResult } from "just-bash";
+
 import type { PgFileSystem } from "../../core/filesystem.js";
 import type { ChunkSearchResult } from "../../core/types.js";
 
@@ -63,19 +67,22 @@ function snippet(hit: ChunkSearchResult): string {
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l.length > 0 && !l.startsWith("#") && l !== "---");
-  if (!line) return "";
-  return line.length > SNIPPET_MAX ? line.slice(0, SNIPPET_MAX - 1) + "…" : line;
+  if (!line) {
+    return "";
+  }
+  return line.length > SNIPPET_MAX
+    ? `${line.slice(0, SNIPPET_MAX - 1)}…`
+    : line;
 }
 
 function formatHit(hit: ChunkSearchResult): string {
   const location = `${hit.path}:${hit.startLine}-${hit.endLine}`;
   const rank = `[${hit.rank.toFixed(4)}]`;
   const text = snippet(hit);
-  const preview = hit.headingPath
-    ? text
-      ? `${hit.headingPath} — ${text}`
-      : hit.headingPath
-    : text;
+  let preview = text;
+  if (hit.headingPath) {
+    preview = text ? `${hit.headingPath} — ${text}` : hit.headingPath;
+  }
   return `${location}  ${rank}  ${preview}`;
 }
 
@@ -95,7 +102,7 @@ function parseArgs(args: string[]): ParsedArgs | { error: string } {
     const arg = args[i]!;
     if (!flagsDone && arg === "--") {
       flagsDone = true;
-    } else if (!flagsDone && (arg === "-k" || /^-k\d/.test(arg))) {
+    } else if (!flagsDone && (arg === "-k" || /^-k\d/u.test(arg))) {
       const raw = arg === "-k" ? args[++i] : arg.slice(2);
       const n = Number(raw);
       if (!raw || !Number.isInteger(n) || n < 1) {
@@ -109,7 +116,9 @@ function parseArgs(args: string[]): ParsedArgs | { error: string } {
     }
   }
 
-  if (positional.length === 0) return { error: `semgrep: missing query\n${USAGE}` };
+  if (positional.length === 0) {
+    return { error: `semgrep: missing query\n${USAGE}` };
+  }
   if (positional.length > 2) {
     return { error: `semgrep: too many arguments\n${USAGE}` };
   }
@@ -121,14 +130,16 @@ function parseArgs(args: string[]): ParsedArgs | { error: string } {
  * on the session: `new Bash({ fs, customCommands: [createSemgrepCommand({ fs })] })`.
  */
 export function createSemgrepCommand(
-  options: CreateSemgrepCommandOptions,
+  options: CreateSemgrepCommandOptions
 ): Command {
   const { fs } = options;
   return {
     name: "semgrep",
     async execute(args: string[], ctx: CommandContext): Promise<ExecResult> {
       const parsed = parseArgs(args);
-      if ("error" in parsed) return fail(2, parsed.error + "\n");
+      if ("error" in parsed) {
+        return fail(2, `${parsed.error}\n`);
+      }
 
       const path = parsed.path
         ? fs.resolvePath(ctx.cwd, parsed.path)
@@ -139,13 +150,42 @@ export function createSemgrepCommand(
         hits = fs.hasEmbedder
           ? await fs.hybridSearch(parsed.query, { path, limit: parsed.k })
           : await fs.textSearch(parsed.query, { path, limit: parsed.k });
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
         return fail(2, `semgrep: ${message}\n`);
       }
 
-      if (hits.length === 0) return fail(1);
-      return ok(hits.map(formatHit).join("\n") + "\n");
+      if (hits.length === 0) {
+        return fail(1);
+      }
+      return ok(`${hits.map(formatHit).join("\n")}\n`);
     },
   };
 }
+
+/**
+ * `PgFileSystemOptions.runIo` for a filesystem used inside a just-bash
+ * `Bash`: runs each database call as trusted host code
+ * (`DefenseInDepthBox.runTrustedAsync`). While a script runs, just-bash
+ * blocks timers and `process.env`, which the drivers (postgres.js, pg) use.
+ * Trust covers the script's execution while the call is pending, as for
+ * just-bash's own trusted commands.
+ *
+ *     const fs = new PgFileSystem({ db, runIo: trustedIo });
+ *     const bash = new Bash({ fs });
+ */
+export function trustedIo<T>(io: () => Promise<T>): Promise<T> {
+  return DefenseInDepthBox.runTrustedAsync(io);
+}
+
+export {
+  createGrepCommand,
+  runBuiltinGrep,
+  GREP_COMMAND_MAX_LINES,
+  type CreateGrepCommandOptions,
+} from "./grep-command.js";
+export {
+  createReadCommands,
+  READ_COMMAND_NAMES,
+  type CreateReadCommandsOptions,
+} from "./read-commands.js";

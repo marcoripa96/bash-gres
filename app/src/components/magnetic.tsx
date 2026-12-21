@@ -1,7 +1,7 @@
 "use client";
 
-import { useRef, useState } from "react";
 import { motion } from "framer-motion";
+import { useRef, useState } from "react";
 
 export function Magnetic({
   children,
@@ -17,7 +17,9 @@ export function Magnetic({
 
   function handleMouseMove(e: React.MouseEvent) {
     const el = ref.current;
-    if (!el) return;
+    if (!el) {
+      return;
+    }
     const rect = el.getBoundingClientRect();
     const x = (e.clientX - rect.left - rect.width / 2) * strength;
     const y = (e.clientY - rect.top - rect.height / 2) * strength;

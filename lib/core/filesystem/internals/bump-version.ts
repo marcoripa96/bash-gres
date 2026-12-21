@@ -1,3 +1,4 @@
+import { PLAN_APPLIED_SQL } from "../../tx-settings.js";
 import type { SqlClient } from "../../types.js";
 
 /**
@@ -15,12 +16,12 @@ import type { SqlClient } from "../../types.js";
 export async function bumpLastWriteAt(
   tx: SqlClient,
   workspaceId: string,
-  versionId: number,
+  versionId: number
 ): Promise<void> {
   await tx.query(
     `UPDATE fs_versions SET last_write_at = now()
      WHERE workspace_id = $1 AND id = $2`,
-    [workspaceId, versionId],
+    [workspaceId, versionId]
   );
 }
 
@@ -68,9 +69,15 @@ export function bumpLastWriteAtCte(opts: {
  * and the version row last. Ops that lock the version row first and write
  * entries afterwards (`merge`, `detach`, `materialize`, `sweepHistory`)
  * then deadlocked with any write to a path they also wrote.
+ *
+ * It also checks the statement's TxPlan was applied (PLAN_APPLIED_SQL, in
+ * the select list so it runs whether or not the bump hit a row): a
+ * statement sent without the version lock, quota lock or blob guard its
+ * client asked for fails before any of its inserts runs.
  */
 export const VERSION_LOCKED_CTE = `version_locked AS MATERIALIZED (
-    SELECT count(*) AS bumped FROM version_bump
+    SELECT CASE WHEN ${PLAN_APPLIED_SQL} THEN count(*) END AS bumped
+    FROM version_bump
   )`;
 
 /**
@@ -89,7 +96,10 @@ export interface BumpedRow {
  * write (a lazy CASE branch), so a refusal caused by a dropped version can
  * report that instead of the path error.
  */
-export function versionExistsColumn(wsParam: string, versionParam: string): string {
+export function versionExistsColumn(
+  wsParam: string,
+  versionParam: string
+): string {
   return `CASE WHEN validation.status = 'ok' THEN true
                      ELSE EXISTS (
                        SELECT 1 FROM fs_versions

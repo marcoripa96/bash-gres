@@ -1,6 +1,5 @@
 export { cherryPick } from "./cherry-pick.js";
-export { deleteVersion } from "./delete-version.js";
-export { deleteVersionById } from "./delete-version-by-id.js";
+export { deleteVersion, deleteVersionStatement } from "./delete-version.js";
 export { detach } from "./detach.js";
 export { diff } from "./diff.js";
 export { diffCount } from "./diff-count.js";
@@ -29,3 +28,6 @@ export { writeFileWithBase } from "./write-file-with-base.js";
 export { writeFiles } from "./write-files.js";
 export { readFiles, readFilesBuffer } from "./read-files.js";
 export { collectOrphanBlobs } from "./collect-orphan-blobs.js";
+export { backfillChunks } from "./backfill-chunks.js";
+export { convertTextBlobs } from "./convert-text-blobs.js";
+export { indexChunkEmbeddings } from "./index-chunk-embeddings.js";

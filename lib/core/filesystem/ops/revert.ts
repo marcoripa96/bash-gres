@@ -1,13 +1,7 @@
-import type { MergeResult } from "../../types.js";
 import { pathToLtree, normalizePath } from "../../path-encoding.js";
-import {
-  entryShapeEqual,
-  type InternalEntryShape,
-  sortByInternalPath,
-} from "../internals/entry-shapes.js";
+import type { MergeResult } from "../../types.js";
 import { op } from "./context.js";
-import { expandParentDirectories } from "./expand-parent-directories.js";
-import { validateBatchNodeCount } from "./validate-batch-node-count.js";
+import { pickChanges } from "./pick-changes.js";
 
 /**
  * Restore the current version's selected visible tree to match `target`.
@@ -22,17 +16,18 @@ import { validateBatchNodeCount } from "./validate-batch-node-count.js";
  * bring back a deleted subtree, so the scope is treated as a fetch boundary
  * and parent expansion materializes parents from target as needed.
  */
-export const revert = op(async (
-  ctx,
-  target: string,
-  opts?: { paths?: string[]; pathScope?: string },
-): Promise<MergeResult> => {
+export const revert = op(
+  async (
+    ctx,
+    target: string,
+    opts?: { paths?: string[]; pathScope?: string }
+  ): Promise<MergeResult> => {
     if (!target || target.length === 0) {
       throw new Error("revert: target must be a non-empty version label");
     }
     if (target === ctx.versionLabel) {
       throw new Error(
-        `revert: target must differ from current version '${ctx.versionLabel}'`,
+        `revert: target must differ from current version '${ctx.versionLabel}'`
       );
     }
 
@@ -48,76 +43,12 @@ export const revert = op(async (
       }
     }
 
-    return ctx.withWorkspace(async (tx) => {
-      const ourId = await ctx.getCurrentVersionId(tx);
-      const theirId = await ctx.requireVersionIdByLabel(tx, target);
-      const scopeLtree = pathToLtree(internalScope, ctx.workspaceId);
-
-      const oursMap = await ctx.fetchVisibleEntryMap(tx, ourId, scopeLtree);
-      const theirsMap = await ctx.fetchVisibleEntryMap(tx, theirId, scopeLtree);
-
-      const candidatePaths = new Set<string>();
-      for (const p of oursMap.keys()) candidatePaths.add(p);
-      for (const p of theirsMap.keys()) candidatePaths.add(p);
-
-      let candidates: string[];
-      if (pathFilters.length > 0) {
-        candidates = [...candidatePaths].filter((c) =>
-          pathFilters.some((f) =>
-            c === f ||
-            (f === "/" ? c.startsWith("/") : c.startsWith(f + "/")),
-          ),
-        );
-      } else {
-        candidates = [...candidatePaths];
-      }
-      candidates.sort();
-
-      const applied: string[] = [];
-      const skipped: string[] = [];
-      const writes: Array<{
-        internalPath: string;
-        shape: InternalEntryShape | null;
-      }> = [];
-      const writePathSet = new Set<string>();
-
-      for (const internalPath of candidates) {
-        const ours = oursMap.get(internalPath) ?? null;
-        const theirs = theirsMap.get(internalPath) ?? null;
-        const userPath = ctx.toUserPath(internalPath);
-
-        if (entryShapeEqual(ours, theirs)) {
-          skipped.push(userPath);
-          continue;
-        }
-        writes.push({ internalPath, shape: theirs });
-        writePathSet.add(internalPath);
-        applied.push(userPath);
-      }
-
-      expandParentDirectories(
-        ctx,
-        writes,
-        writePathSet,
-        applied,
-        oursMap,
-        [theirsMap, oursMap],
-        "revert",
-      );
-
-      await validateBatchNodeCount(ctx, tx, ourId, writes, oursMap);
-
-      applied.sort();
-      skipped.sort();
-
-      if (writes.length === 0) {
-        return { applied, conflicts: [], skipped, resolved: [] };
-      }
-
-      await ctx.lockVersions(tx, [ourId]);
-      sortByInternalPath(writes);
-      await ctx.writeEntryShapes(tx, ourId, writes);
-
-      return { applied, conflicts: [], skipped, resolved: [] };
-    });
-  });
+    return pickChanges(
+      ctx,
+      "revert",
+      target,
+      pathToLtree(internalScope, ctx.workspaceId),
+      pathFilters.map((f) => pathToLtree(f, ctx.workspaceId))
+    );
+  }
+);

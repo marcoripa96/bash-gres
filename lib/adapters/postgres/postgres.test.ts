@@ -1,16 +1,17 @@
-import { describe, it, expect, beforeAll, afterEach } from "vitest";
-import postgres from "postgres";
-import { createPostgresClient, PgFileSystem } from "./index.js";
-import { setup } from "../../core/setup.js";
+import { describe, it, expect, beforeAll, afterEach } from "bun:test";
 
-const TEST_DB_URL =
-  process.env["TEST_DATABASE_URL"] ??
-  "postgres://postgres:postgres@localhost:5433/bashgres_test";
+import postgres from "postgres";
+
+import { TEST_DB_URL } from "../../../tests/test-db.js";
+import { setup } from "../../core/setup.js";
+import { createPostgresClient, PgFileSystem } from "./index.js";
 
 const WORKSPACE_ID = "postgres-adapter-prepare-test";
 
 /** One connection, so pg_prepared_statements shows this client's statements. */
-function oneConnection(options: postgres.Options<{}> = {}): postgres.Sql {
+function oneConnection(
+  options: postgres.Options<Record<string, never>> = {}
+): postgres.Sql {
   return postgres(TEST_DB_URL, { onnotice: () => {}, max: 1, ...options });
 }
 
@@ -18,7 +19,7 @@ async function preparedStatements(sql: postgres.Sql): Promise<string[]> {
   // No params: runs over the simple protocol, so it isn't prepared itself.
   // postgres.js prepares its own array-type lookup on connect; skip it.
   const rows = await sql.unsafe<{ statement: string }[]>(
-    "SELECT statement FROM pg_prepared_statements",
+    "SELECT statement FROM pg_prepared_statements"
   );
   return rows
     .map((r) => r.statement)
@@ -27,7 +28,7 @@ async function preparedStatements(sql: postgres.Sql): Promise<string[]> {
 
 describe("postgres.js adapter: prepare option", () => {
   const open: postgres.Sql[] = [];
-  const connect = (options?: postgres.Options<{}>) => {
+  const connect = (options?: postgres.Options<Record<string, never>>) => {
     const sql = oneConnection(options);
     open.push(sql);
     return sql;
@@ -97,7 +98,7 @@ describe("postgres.js adapter: prepare option", () => {
     const list = params.map((_, i) => `($${i + 1}::int)`).join(", ");
     const r = await client.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM (VALUES ${list}) AS v(x)`,
-      params,
+      params
     );
     expect(r.rows[0]!.n).toBe(33);
     expect(await preparedStatements(sql)).toEqual([]);
@@ -121,7 +122,7 @@ describe("postgres.js adapter: prepare option", () => {
     const before = await preparedStatements(sql);
     await child.readdirWithFileTypes("/");
     expect((await preparedStatements(sql)).length).toBeGreaterThan(
-      before.length,
+      before.length
     );
     await fs.deleteVersion("prepare-child");
   });

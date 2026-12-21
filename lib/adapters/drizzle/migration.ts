@@ -4,20 +4,27 @@
 // (`drizzle-kit generate --custom`), one on each side of the schema:
 //
 // 1. `preMigrationSQL()`: the extensions the tables use (ltree columns, the
-//    bm25 and hnsw indexes). Must run before the tables are created.
+//    bm25, hnsw and trigram indexes). Must run before the tables are created.
 // 2. `postMigrationSQL()`: the frozen-version trigger, FORCE ROW LEVEL
 //    SECURITY, and fs_entries' fillfactor. Must run after.
 //
 // Both are idempotent.
 
-import { FREEZE_TRIGGER_DDL, RLS_TABLES } from "../../core/setup.js";
+import {
+  FREEZE_TRIGGER_DDL,
+  REQUIRE_UTF8_SQL,
+  RLS_TABLES,
+} from "../../core/setup.js";
 import type { SchemaOptions } from "./schema.js";
 
 /** The `createSchema()` options that change the custom migrations. Pass the
  *  same values given to `createSchema()`. */
 export type MigrationOptions = Pick<
   SchemaOptions,
-  "enableRLS" | "enableFullTextSearch" | "enableVectorSearch"
+  | "enableRLS"
+  | "enableFullTextSearch"
+  | "enableVectorSearch"
+  | "enableTrigramSearch"
 >;
 
 /**
@@ -33,12 +40,24 @@ export type MigrationOptions = Pick<
  * ```
  */
 export function preMigrationSQL(options: MigrationOptions = {}): string {
-  const { enableFullTextSearch = true, enableVectorSearch = false } = options;
-  const parts = ["CREATE EXTENSION IF NOT EXISTS ltree;"];
+  const {
+    enableFullTextSearch = true,
+    enableVectorSearch = false,
+    enableTrigramSearch = false,
+  } = options;
+  const parts = [REQUIRE_UTF8_SQL, "CREATE EXTENSION IF NOT EXISTS ltree;"];
+  if (enableTrigramSearch) {
+    parts.push(
+      "CREATE EXTENSION IF NOT EXISTS pg_trgm;",
+      "CREATE EXTENSION IF NOT EXISTS btree_gin;"
+    );
+  }
   if (enableFullTextSearch) {
     parts.push("CREATE EXTENSION IF NOT EXISTS pg_textsearch;");
   }
-  if (enableVectorSearch) parts.push("CREATE EXTENSION IF NOT EXISTS vector;");
+  if (enableVectorSearch) {
+    parts.push("CREATE EXTENSION IF NOT EXISTS vector;");
+  }
   return parts.join("\n");
 }
 

@@ -1,13 +1,18 @@
-import type { SqlClient, SqlParam, VersionDiffEntry } from "../../types.js";
 import { ltreeToPath } from "../../path-encoding.js";
+import type { SqlClient, SqlParam, VersionDiffEntry } from "../../types.js";
 import {
+  blobLookup,
   fillDiffContent,
   mapDiffSide,
   needsBlobContent,
   NO_DIFF_CONTENT,
-  type DiffContentMode,
 } from "../internals/entry-shapes.js";
-import { op, type FilesystemOpsContext } from "./context.js";
+import type { DiffContentMode } from "../internals/entry-shapes.js";
+import { versionRootIdSql } from "../internals/version-sql.js";
+import type { VersionIdParam } from "../internals/version-sql.js";
+import { op } from "./context.js";
+import type { FilesystemOpsContext } from "./context.js";
+import { changeKind } from "./fetch-page-changes.js";
 
 interface ChangeRow {
   path: string;
@@ -86,51 +91,119 @@ const FULL_P_CONTENT_COLS = `
  * scans. When `includeContent` is on (and `pathsOnly` is off), LEFT JOINs
  * `fs_blobs` on both sides and returns text content on each entry.
  */
-export const fetchVersionChanges = op(async <TFs>(
-  ctx: FilesystemOpsContext<TFs>,
-  tx: SqlClient,
-  versionId: number,
-  parentVersionId: number | null,
-  scopeLtree: string,
-  page: { cursor: string | null; limit: number } | null,
-  pathsOnly: boolean,
-  contentMode: DiffContentMode = NO_DIFF_CONTENT,
-): Promise<{ entries: VersionDiffEntry[]; lastLtree: string | null }> => {
-  const withContent = needsBlobContent(contentMode) && !pathsOnly;
-  const params: SqlParam[] = [ctx.workspaceId, versionId, scopeLtree];
-  let parentClause = "";
-  if (parentVersionId !== null) {
-    params.push(parentVersionId);
-    parentClause = `AND a.descendant_id = $${params.length}`;
-  }
-  const exc = ctx.buildExcludeClause("w.path", params.length + 1);
-  params.push(...exc.params);
-  const mnt = ctx.buildMountClause("w.path", params.length + 1);
-  params.push(...mnt.params);
-  let cursorClause = "";
-  let limitClause = "";
-  if (page) {
-    if (page.cursor !== null) {
-      params.push(page.cursor);
-      cursorClause = `AND w.path > $${params.length}::ltree`;
+/**
+ * `parent_visible`: the parent's visible entry (not a tombstone) at each
+ * written path, keyed by path. Set-based and statistics-proof: per
+ * ancestor of the parent (`parentClause` names it), one primary-key scan
+ * over the written paths (`path = ANY (paths)`, sorted keys), then the
+ * nearest per path. Cost follows the writes times the ancestor depth,
+ * never the parent's whole tree. As a semi-join on the writes, a low
+ * estimate of the workspace's entries reads the parent's whole tree.
+ */
+export function parentVisibleCte(parentClause: string, paths: string): string {
+  return `parent_visible AS MATERIALIZED (
+         SELECT * FROM (
+           SELECT DISTINCT ON (e.path)
+             e.path, e.node_type, e.blob_hash, e.symlink_target,
+             e.mode, e.size_bytes, e.mtime
+           FROM version_ancestors a
+           CROSS JOIN LATERAL (
+             SELECT e.* FROM fs_entries e
+             WHERE e.workspace_id = $1
+               AND e.version_id = a.ancestor_id
+               AND e.path = ANY (${paths})
+             OFFSET 0
+           ) e
+           WHERE a.workspace_id = $1
+             ${parentClause}
+           ORDER BY e.path, a.depth
+         ) nearest
+         WHERE nearest.node_type != 'tombstone'
+       )`;
+}
+
+/**
+ * Joins the writes to `parent_visible` as `pv`. FULL JOIN: a nested loop
+ * cannot run one, so it is hashed or merged whatever the estimates (both
+ * CTEs are estimated at about one row; a LEFT JOIN would rescan
+ * parent_visible per write). It returns what a LEFT JOIN would: every
+ * parent_visible path is a written path. Keep the WHERE above it
+ * non-strict for the writes (the cursor is applied inside v_writes), or
+ * Postgres reduces it to a LEFT JOIN.
+ */
+export const PARENT_VISIBLE_JOIN = "FULL JOIN parent_visible pv";
+
+export const fetchVersionChanges = op(
+  async <TFs>(
+    ctx: FilesystemOpsContext<TFs>,
+    tx: SqlClient,
+    versionId: number,
+    /**
+     * The parent's id (null for a root version), or `{ root }`: look the
+     * version up under that version root in the statement itself, its
+     * parent with it (`found` false when it is not there).
+     */
+    parentVersionId: number | null | { root: VersionIdParam },
+    scopeLtree: string,
+    page: { cursor: string | null; limit: number } | null,
+    pathsOnly: boolean,
+    contentMode: DiffContentMode = NO_DIFF_CONTENT
+  ): Promise<{
+    entries: VersionDiffEntry[];
+    /** Each entry's encoded path, in order: a keyset cursor. */
+    ltrees: string[];
+    found: boolean;
+  }> => {
+    const withContent = needsBlobContent(contentMode) && !pathsOnly;
+    const params: SqlParam[] = [ctx.workspaceId, versionId, scopeLtree];
+    let parentClause = "";
+    let lookup = "";
+    if (typeof parentVersionId === "number") {
+      params.push(parentVersionId);
+      parentClause = `AND a.descendant_id = $${params.length}`;
+    } else if (parentVersionId !== null) {
+      params.push(parentVersionId.root);
+      // One row: whether the version is under the root, and its parent
+      // (NULL for a root version: no ancestor matches, every write is
+      // added, as the parentless form below has it).
+      lookup = `head_v AS MATERIALIZED (
+         SELECT count(*) > 0 AS found, max(v.parent_version_id) AS parent
+         FROM fs_versions v
+         WHERE v.workspace_id = $1
+           AND v.version_root_id = ${versionRootIdSql(params.length)}
+           AND v.id = $2
+       ),`;
+      parentClause = "AND a.descendant_id = (SELECT parent FROM head_v)";
     }
-    params.push(page.limit);
-    limitClause = `LIMIT $${params.length}`;
-  }
+    const exc = ctx.buildExcludeClause("w.path", params.length + 1);
+    params.push(...exc.params);
+    const mnt = ctx.buildMountClause("w.path", params.length + 1);
+    params.push(...mnt.params);
+    let cursorClause = "";
+    let limitClause = "";
+    if (page) {
+      if (page.cursor !== null) {
+        params.push(page.cursor);
+        cursorClause = `AND w.path > $${params.length}::ltree`;
+      }
+      params.push(page.limit);
+      limitClause = `LIMIT $${params.length}`;
+    }
 
-  const oShapeCols = pathsOnly ? NULL_O_SHAPE_COLS : FULL_O_SHAPE_COLS;
-  const pShapeCols = pathsOnly ? NULL_P_SHAPE_COLS : FULL_P_SHAPE_COLS;
-  const oContentCols = withContent ? FULL_O_CONTENT_COLS : NULL_O_CONTENT_COLS;
-  const pContentCols = withContent ? FULL_P_CONTENT_COLS : NULL_P_CONTENT_COLS;
-  const oBlobJoin = withContent
-    ? `LEFT JOIN fs_blobs ob ON ob.workspace_id = $1 AND ob.hash = w.blob_hash`
-    : "";
-  const pBlobJoin = withContent
-    ? `LEFT JOIN fs_blobs pb ON pb.workspace_id = $1 AND pb.hash = pv.blob_hash`
-    : "";
+    const oShapeCols = pathsOnly ? NULL_O_SHAPE_COLS : FULL_O_SHAPE_COLS;
+    const pShapeCols = pathsOnly ? NULL_P_SHAPE_COLS : FULL_P_SHAPE_COLS;
+    const oContentCols = withContent
+      ? FULL_O_CONTENT_COLS
+      : NULL_O_CONTENT_COLS;
+    const pContentCols = withContent
+      ? FULL_P_CONTENT_COLS
+      : NULL_P_CONTENT_COLS;
+    const oBlobJoin = withContent ? blobLookup("ob", "w.blob_hash") : "";
+    const pBlobJoin = withContent ? blobLookup("pb", "pv.blob_hash") : "";
 
-  const sql = parentVersionId === null
-    ? `SELECT
+    const sql =
+      parentVersionId === null
+        ? `SELECT
          w.path::text AS path,
          w.node_type  AS o_type,
          ${oShapeCols},
@@ -149,7 +222,7 @@ export const fetchVersionChanges = op(async <TFs>(
           ${cursorClause}
         ORDER BY w.path
        ${limitClause}`
-    : `WITH v_writes AS (
+        : `WITH ${lookup} v_writes AS MATERIALIZED (
          SELECT w.path, w.node_type, w.blob_hash, w.symlink_target,
                 w.mode, w.size_bytes, w.mtime
          FROM fs_entries w
@@ -158,25 +231,10 @@ export const fetchVersionChanges = op(async <TFs>(
             AND w.path       <@ $3::ltree
             AND ${exc.sql}
             AND ${mnt.sql}
+            ${cursorClause}
         ),
-       parent_visible_raw AS (
-         SELECT DISTINCT ON (e.path)
-           e.path, e.node_type, e.blob_hash, e.symlink_target,
-           e.mode, e.size_bytes, e.mtime
-         FROM fs_entries e
-         JOIN version_ancestors a
-           ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
-         WHERE e.workspace_id = $1
-           ${parentClause}
-           AND e.path IN (SELECT path FROM v_writes)
-         ORDER BY e.path, a.depth ASC
-       ),
-       parent_visible AS (
-         SELECT path AS pv_path, node_type, blob_hash, symlink_target,
-                mode, size_bytes, mtime
-         FROM parent_visible_raw
-         WHERE node_type != 'tombstone'
-       )
+       ${parentVisibleCte(parentClause, "ARRAY(SELECT path FROM v_writes)")}
+       ${lookup === "" ? "" : "SELECT h.found, d.* FROM head_v h LEFT JOIN LATERAL ("}
        SELECT
          w.path::text AS path,
          (CASE WHEN w.node_type = 'tombstone' THEN NULL ELSE w.node_type END) AS o_type,
@@ -186,7 +244,7 @@ export const fetchVersionChanges = op(async <TFs>(
          ${pShapeCols},
          ${pContentCols}
        FROM v_writes w
-       LEFT JOIN parent_visible pv ON pv.pv_path = w.path
+       ${PARENT_VISIBLE_JOIN} ON pv.path = w.path
        ${oBlobJoin}
        ${pBlobJoin}
        WHERE (w.node_type != 'tombstone' OR pv.node_type IS NOT NULL)
@@ -198,45 +256,57 @@ export const fetchVersionChanges = op(async <TFs>(
            OR w.symlink_target IS DISTINCT FROM pv.symlink_target
            OR w.blob_hash IS DISTINCT FROM pv.blob_hash
          )
-         ${cursorClause}
        ORDER BY w.path
-       ${limitClause}`;
+       ${limitClause}${
+         // By lookup: one row at least, the changes (none when the version
+         // is not there) joined to it, in the same (ltree) order.
+         lookup === "" ? "" : ") d ON h.found ORDER BY d.path::ltree"
+       }`;
 
-  const result = await tx.query<ChangeRow>(sql, params);
-  const entries: VersionDiffEntry[] = result.rows.map((row) => {
-    const before = pathsOnly
-      ? null
-      : mapDiffSide(row.p_type, row.p_hash, row.p_link, row.p_mode, row.p_size,
-          row.p_mtime === null ? null : new Date(row.p_mtime));
-    const after = pathsOnly
-      ? null
-      : mapDiffSide(row.o_type, row.o_hash, row.o_link, row.o_mode, row.o_size,
-          row.o_mtime === null ? null : new Date(row.o_mtime));
-    const change: VersionDiffEntry["change"] =
-      row.p_type === null
-        ? "added"
-        : row.o_type === null
-          ? "removed"
-          : row.o_type !== row.p_type
-            ? "type-changed"
-            : "modified";
-    const entry: VersionDiffEntry = {
-      path: ctx.toUserPath(ltreeToPath(row.path)),
-      change,
-      before,
-      after,
-    };
-    if (withContent) {
-      fillDiffContent(
-        entry,
-        contentMode,
-        { content: row.p_content, binary: row.p_binary },
-        { content: row.o_content, binary: row.o_binary },
-      );
+    const result = await tx.query<ChangeRow & { found?: boolean }>(sql, params);
+    if (result.rows[0]?.found === false) {
+      return { entries: [], ltrees: [], found: false };
     }
-    return entry;
-  });
-  const lastLtree =
-    result.rows.length > 0 ? result.rows[result.rows.length - 1]!.path : null;
-  return { entries, lastLtree };
-});
+    const rows =
+      lookup === "" ? result.rows : result.rows.filter((r) => r.path !== null);
+    const entries: VersionDiffEntry[] = rows.map((row) => {
+      const before = pathsOnly
+        ? null
+        : mapDiffSide(
+            row.p_type,
+            row.p_hash,
+            row.p_link,
+            row.p_mode,
+            row.p_size,
+            row.p_mtime === null ? null : new Date(row.p_mtime)
+          );
+      const after = pathsOnly
+        ? null
+        : mapDiffSide(
+            row.o_type,
+            row.o_hash,
+            row.o_link,
+            row.o_mode,
+            row.o_size,
+            row.o_mtime === null ? null : new Date(row.o_mtime)
+          );
+      const change = changeKind(row.p_type, row.o_type);
+      const entry: VersionDiffEntry = {
+        path: ctx.toUserPath(ltreeToPath(row.path)),
+        change,
+        before,
+        after,
+      };
+      if (withContent) {
+        fillDiffContent(
+          entry,
+          contentMode,
+          { content: row.p_content, binary: row.p_binary },
+          { content: row.o_content, binary: row.o_binary }
+        );
+      }
+      return entry;
+    });
+    return { entries, ltrees: rows.map((r) => r.path), found: true };
+  }
+);

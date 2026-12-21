@@ -1,16 +1,12 @@
+import { emptyExcludes, excludeWhereSql } from "./exclude.js";
+import type { CompiledExcludes } from "./exclude.js";
+import { versionIdSql } from "./filesystem/internals/version-sql.js";
+import type { VersionIdParam } from "./filesystem/internals/version-sql.js";
+import { emptyMounts, mountWhereSql } from "./mounts.js";
+import type { CompiledMounts } from "./mounts.js";
+import { pathToLtree, ltreeToPath } from "./path-encoding.js";
 import type { SqlClient, ChunkSearchResult, SqlParam } from "./types.js";
 import { SqlError } from "./types.js";
-import { pathToLtree, ltreeToPath } from "./path-encoding.js";
-import {
-  emptyExcludes,
-  excludeWhereSql,
-  type CompiledExcludes,
-} from "./exclude.js";
-import {
-  emptyMounts,
-  mountWhereSql,
-  type CompiledMounts,
-} from "./mounts.js";
 
 const MAX_SEARCH_LIMIT = 100;
 const VISIBILITY_OVERSAMPLE = 4;
@@ -46,7 +42,7 @@ function rethrowMissingBm25Index(e: unknown): never {
   ) {
     throw new Error(
       "BM25 search requires the full-text-search setup — re-run setup() " +
-        "(idempotent) with enableFullTextSearch: true to create the bm25 index",
+        "(idempotent) with enableFullTextSearch: true to create the bm25 index"
     );
   }
   throw e;
@@ -54,26 +50,28 @@ function rethrowMissingBm25Index(e: unknown): never {
 
 function clampLimit(limit: number | undefined, fallback: number): number {
   const val = limit ?? fallback;
-  if (!Number.isFinite(val)) return fallback;
+  if (!Number.isFinite(val)) {
+    return fallback;
+  }
   return Math.min(Math.max(1, Math.floor(val)), MAX_SEARCH_LIMIT);
 }
 
 export function validateEmbedding(
   embedding: number[],
-  expectedDimensions?: number,
+  expectedDimensions?: number
 ): void {
   if (
     expectedDimensions !== undefined &&
     embedding.length !== expectedDimensions
   ) {
     throw new Error(
-      `Embedding dimension mismatch: expected ${expectedDimensions}, got ${embedding.length}`,
+      `Embedding dimension mismatch: expected ${expectedDimensions}, got ${embedding.length}`
     );
   }
   for (let i = 0; i < embedding.length; i++) {
     if (!Number.isFinite(embedding[i])) {
-      throw new Error(
-        `Embedding contains non-finite value at index ${i}: ${embedding[i]}`,
+      throw new TypeError(
+        `Embedding contains non-finite value at index ${i}: ${embedding[i]}`
       );
     }
   }
@@ -95,23 +93,23 @@ export interface ChunkSearchOpts {
  * paths never count), scoped to the $3 subtree and filtered by the
  * instance's excludes/mounts. Yields (path, blob_hash, node_type); callers
  * must still keep only `node_type = 'file'` rows. References $1
- * (workspace), $2 (version) and $3 (scope ltree); the exclude/mount params
+ * (workspace), $2 (version, a `VersionIdParam`) and $3 (scope ltree); the exclude/mount params
  * returned here are numbered from `paramStart`.
  */
 export function visibleEntriesSql(
   excludes: CompiledExcludes | undefined,
   mounts: CompiledMounts | undefined,
-  paramStart: number,
+  paramStart: number
 ): { sql: string; params: SqlParam[] } {
   const exc = excludeWhereSql(
     excludes ?? emptyExcludes(),
     "e.path",
-    paramStart,
+    paramStart
   );
   const mnt = mountWhereSql(
     mounts ?? emptyMounts(),
     "e.path",
-    paramStart + exc.params.length,
+    paramStart + exc.params.length
   );
   return {
     sql: `SELECT DISTINCT ON (e.path)
@@ -122,7 +120,7 @@ export function visibleEntriesSql(
        JOIN version_ancestors a
          ON a.workspace_id = e.workspace_id AND a.ancestor_id = e.version_id
        WHERE e.workspace_id = $1
-         AND a.descendant_id = $2
+         AND a.descendant_id = ${versionIdSql(2)}
          AND e.path <@ $3::ltree
          AND ${exc.sql}
          AND ${mnt.sql}
@@ -165,8 +163,8 @@ async function runChunkSearch(
   candidatesSql: string,
   signalParams: SqlParam[],
   workspaceId: string,
-  versionId: number,
-  opts: ChunkSearchOpts | undefined,
+  versionId: VersionIdParam,
+  opts: ChunkSearchOpts | undefined
 ): Promise<ChunkSearchResult[]> {
   const limit = clampLimit(opts?.limit, 20);
   const perFileCap = clampLimit(opts?.perFileCap, DEFAULT_PER_FILE_CAP);
@@ -185,7 +183,7 @@ async function runChunkSearch(
   const vis = visibleEntriesSql(
     opts?.excludes,
     opts?.mounts,
-    baseParams.length + 1,
+    baseParams.length + 1
   );
 
   let result;
@@ -219,10 +217,10 @@ async function runChunkSearch(
      WHERE file_rank <= $6
      ORDER BY rank DESC, path, start_line
      LIMIT $5`,
-      [...baseParams, ...vis.params],
+      [...baseParams, ...vis.params]
     );
-  } catch (e) {
-    rethrowMissingBm25Index(e);
+  } catch (error) {
+    rethrowMissingBm25Index(error);
   }
 
   return result.rows.map((r) => ({
@@ -259,9 +257,9 @@ const TEXT_SCORED = `text_scored AS MATERIALIZED (
 export async function chunkTextSearch(
   client: SqlClient,
   workspaceId: string,
-  versionId: number,
+  versionId: VersionIdParam,
   query: string,
-  opts?: ChunkSearchOpts,
+  opts?: ChunkSearchOpts
 ): Promise<ChunkSearchResult[]> {
   return runChunkSearch(
     client,
@@ -285,7 +283,7 @@ export async function chunkTextSearch(
     [query],
     workspaceId,
     versionId,
-    opts,
+    opts
   );
 }
 
@@ -299,9 +297,9 @@ export async function chunkTextSearch(
 export async function chunkSemanticSearch(
   client: SqlClient,
   workspaceId: string,
-  versionId: number,
+  versionId: VersionIdParam,
   embedding: number[],
-  opts?: ChunkSearchOpts,
+  opts?: ChunkSearchOpts
 ): Promise<ChunkSearchResult[]> {
   validateEmbedding(embedding);
   return runChunkSearch(
@@ -322,7 +320,7 @@ export async function chunkSemanticSearch(
     [`[${embedding.join(",")}]`],
     workspaceId,
     versionId,
-    opts,
+    opts
   );
 }
 
@@ -335,10 +333,10 @@ export async function chunkSemanticSearch(
 export async function chunkHybridSearch(
   client: SqlClient,
   workspaceId: string,
-  versionId: number,
+  versionId: VersionIdParam,
   query: string,
   embedding: number[],
-  opts?: ChunkSearchOpts,
+  opts?: ChunkSearchOpts
 ): Promise<ChunkSearchResult[]> {
   validateEmbedding(embedding);
   return runChunkSearch(
@@ -391,6 +389,6 @@ export async function chunkHybridSearch(
     [query, `[${embedding.join(",")}]`],
     workspaceId,
     versionId,
-    opts,
+    opts
   );
 }

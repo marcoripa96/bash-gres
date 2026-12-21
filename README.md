@@ -38,11 +38,12 @@ npm install drizzle-orm just-bash
 import postgres from "postgres"
 import { Bash } from "just-bash"
 import { setup, PgFileSystem } from "bash-gres/postgres"
+import { trustedIo } from "bash-gres/just-bash"
 
 const sql = postgres("postgres://localhost:5432/myapp")
 await setup(sql)
 
-const fs = new PgFileSystem({ db: sql, workspaceId: "workspace-1" })
+const fs = new PgFileSystem({ db: sql, workspaceId: "workspace-1", runIo: trustedIo })
 const bash = new Bash({ fs })
 
 await bash.exec("mkdir -p /project/src")
@@ -51,19 +52,86 @@ await bash.exec("cat /project/src/index.ts")
 // { exitCode: 0, stdout: "hello world\n", stderr: "" }
 ```
 
+**`runIo: trustedIo`** is needed whenever the filesystem runs inside a `Bash`.
+While a script runs, just-bash's defense in depth (on by default) blocks
+timers and `process.env`, and the database drivers use both; `trustedIo`
+runs each database call as trusted host code
+(`DefenseInDepthBox.runTrustedAsync`). Outside just-bash, leave it out.
+
+Two options cut the round trips a shell session makes:
+
+```ts
+const fs = new PgFileSystem({
+  db: sql,
+  workspaceId: "workspace-1",
+  runIo: trustedIo,
+  commandDirs: false, // no /bin, /usr/bin: just-bash skips its command lookup
+  statCacheMs: 100,   // a listing answers stat/exists of its children for 100 ms
+})
+```
+
+- **`commandDirs: false`**: just-bash looks every command up in `/usr/bin`
+  and `/bin` before running it, 2 to 3 queries per command. With this,
+  those paths do not exist for the handle, answered without a query, and
+  just-bash runs its built-in commands. Leave it on if you store files
+  there.
+- **`statCacheMs`**: `du`, `ls *.ts`, `cp -r` and globs list a directory,
+  then stat each entry, a query each; `cp` and `mv` stat each path twice.
+  With this, the listing answers those stats and a later `readdir` of the
+  same directory, and a path stat'ed again reuses its first answer. A walk
+  (`ls -R`, `find`, `du`) that lists a directory and then one of its
+  subdirectories fetches the first one's whole subtree in that statement
+  when it holds up to 2000 entry rows, so the rest of the walk needs no
+  query. Any write to the workspace through a `PgFileSystem` in the same
+  process drops the cache at once; a write from another process or raw SQL
+  is seen after at most `statCacheMs`. Memory is bounded per handle: at
+  most 4000 cached entries, dropped as a whole on the handle's next call
+  once they have expired (an idle handle keeps them until then), and file
+  content from `createReadCommands` only while its command runs.
+
+On a 40-file tree of 6 directories, on a new handle, `du -sh .` went from 70
+queries to 3, `ls -R` from 22 to 3, `find . -name '*.ts'` from 14 to 3,
+`pwd` from 3 to 0, `cp a b` from 9 to 5.
+
+`createReadCommands({ fs })` (`bash-gres/just-bash`) cuts the reads too:
+`cat a b c`, `wc -l *.ts` and `xargs cat` read their files one at a time.
+These commands (`cat head tail wc sort diff cut nl md5sum sha256sum`) hand
+their arguments to `fs.prefetchFiles(paths)` first, one statement for all
+of them (up to 1000 paths and 1 MiB; a file over 512 KiB is read on its own), freed when the command ends, then run just-bash's built-in, whose
+reads that answers under the `statCacheMs` rule. Output, options and errors
+are the built-in's. `cat src/*.ts` (8 files) went from 15 queries to 2,
+`find src -name '*.ts' | xargs cat` (24 files) from 41 to 4.
+
+```ts
+import { createGrepCommand, createReadCommands } from "bash-gres/just-bash"
+
+const bash = new Bash({
+  fs,
+  customCommands: [createGrepCommand({ fs }), ...createReadCommands({ fs })],
+})
+```
+
 ### With node-postgres (pg)
 
 ```ts
 import pg from "pg"
 import { Bash } from "just-bash"
 import { setup, PgFileSystem } from "bash-gres/node-postgres"
+import { trustedIo } from "bash-gres/just-bash"
 
-const pool = new pg.Pool({ connectionString: "postgres://localhost:5432/myapp" })
+const pool = new pg.Pool({
+  connectionString: "postgres://localhost:5432/myapp",
+  pipeline: true,
+})
 await setup(pool)
 
-const fs = new PgFileSystem({ db: pool, workspaceId: "workspace-1" })
+const fs = new PgFileSystem({ db: pool, workspaceId: "workspace-1", runIo: trustedIo })
 const bash = new Bash({ fs })
 ```
+
+Needs `pg` 8.23 or later. With `pipeline: true` a call sends its statements
+(transaction, settings, locks, query, commit) in one round trip; without it
+the pool still works, at up to three round trips per call.
 
 ### With Drizzle ORM
 
@@ -77,6 +145,16 @@ const db = drizzle({ client: sql })
 
 await setup(db)
 
+const fs = new PgFileSystem({ db, workspaceId: "workspace-1" })
+```
+
+On Bun, `drizzle-orm/bun-sql` over Bun's own client works the same way:
+
+```ts
+import { SQL } from "bun"
+import { drizzle } from "drizzle-orm/bun-sql"
+
+const db = drizzle({ client: new SQL("postgres://localhost:5432/myapp") })
 const fs = new PgFileSystem({ db, workspaceId: "workspace-1" })
 ```
 
@@ -154,7 +232,7 @@ r.content // the stored content when "merged"
 - Stored == base: written as given. Stored == incoming: `"unchanged"`. Otherwise the resolver gets `base` (what the writer started from), `ours` (stored now) and `theirs` (incoming), `content: null` for non-UTF-8 sides, and returns `{ content }`, `{ remove: true }`, or `undefined`. With no resolver, or one that declines, nothing is written and it throws `FsWriteConflictError` (`code: "ECONFLICT"`, `reason`, `currentHash`, `currentType`).
 - A directory or symlink at the path is a conflict (`reason: "not-a-file"`). A frozen version is `EPERM` "version is frozen".
 - A base given by hash is read from stored blobs only when the resolver needs its text; if the blob is gone it throws `FsBaseUnavailableError` (`code: "ENOBASE"`): retry with the text.
-- The resolver runs inside the transaction with the version row locked: keep it quick and do not write through another handle from it.
+- The resolver usually runs with nothing locked; its result is written only if the file still holds `ours`. If another write landed meanwhile it is called again with the newer `ours`, then with the version row locked (as it always is with `chunking`, `maxWorkspaceBytes` or a `null` base): keep it quick, safe to call twice, and do not write through another handle from it.
 - Parents, size limit, node count and quota behave as `writeFile`'s; an overwrite keeps the file's mode. A matching base on a file the version owns is one statement, like `writeFile`. Works inside `fs.transaction()`, on handles built from a Drizzle transaction, and on `versioned(path)` handles.
 
 ## Workspace Usage
@@ -362,12 +440,14 @@ await chat.transaction(async (tx) => {
 callback gets each conflicting file's text at the base and on both sides
 (modify/modify, add/add, modify/delete; directory and symlink conflicts are
 not offered) and returns `{ content }`, `{ remove: true }`, or `undefined` to
-leave the conflict to `strategy`. It runs in path order inside the merge
-transaction, also under `dryRun`; settled paths are listed in `resolved`.
-The merge locks the destination first, so a concurrent write to it waits
-for the merge to commit, and the merge is never computed from a stale view
-of the destination. A write already in flight when the merge commits applies
-what it read before waiting, as between any two concurrent writes.
+leave the conflict to `strategy`. It runs in path order, also under
+`dryRun`, with nothing locked; settled paths are listed in `resolved`. The
+merge's statements lock the destination before reading it, and an answer is
+applied only while the conflict's sides are still the ones the resolver saw:
+a write that lands while the resolver runs is kept, and the resolver is asked
+again about any conflict it changed (so a resolver must be safe to call more
+than once). Inside `fs.transaction()` the destination stays locked from the
+merge's first statement to commit.
 
 Line diffs are exact for ordinary edits (up to about 2,000 changed lines per
 file); past that budget the remaining differing range is treated as wholly
@@ -545,12 +625,67 @@ error explaining exactly this; older bash-gres versions keep working against
 a migrated database (they simply never touch the table, and chunk rows are
 cleaned up by the FK cascade when blobs are deleted).
 
+## Grep
+
+Search does ranked sections; `grep()` does what grep does: substrings and
+regexes, line by line, every match. It runs GNU grep's dialects (`-G` basic,
+`-E` extended, `-F` fixed) over the files visible at the handle's version,
+in one statement whatever the number of files, and only the output lines
+leave the database.
+
+```ts
+await fs.grep("getUserBy")                       // substrings, inside words
+// [{ path: "/src/auth.ts", line: 4, text: "  const user = getUserById(token);", context: false }]
+await fs.grep("^export (function|const)", { path: ["/src", "/lib/util.ts"] })
+await fs.grep(["TODO", "FIXME"], { ignoreCase: true, wordMatch: true, maxPerFile: 5 })
+await fs.grep("TODO", { before: 2, after: 2 })    // context lines, marked context: true
+await fs.grep("v\\d+", { onlyMatching: true, byteOffsets: true }) // .parts, .byteOffset
+await fs.grep("debug", { invert: true, path: "/app.log" })        // -v
+await fs.grepCount("TODO", { path: "/src" })      // [{ path, count }] for every text file
+await fs.grepFiles("TODO")                        // -l; { withMatch: false } for -L
+```
+
+Results are in path order. Binary files are skipped. A malformed pattern
+throws `GrepPatternError`. `limit` caps the lines returned (default 1000).
+
+**Index.** Without one, grep reads the files in scope. With
+`setup(client, { enableTrigramSearch: true })` (extensions `pg_trgm` and
+`btree_gin`, a GIN index on `fs_blobs (workspace_id, content)`), a pattern
+holding three or more letters or digits in a row starts from the matching
+blobs instead: on 20,000 files, a pattern found in a few hundred of them
+returns in milliseconds rather than reading all of them. Past 5000 matching
+blobs, grep reads the scope in path order, which a common pattern ends
+early. The index does not serve a database role subject to row-level
+security (`LIKE` and `~` are not leakproof, so Postgres will not use them
+in an index scan under a policy): such a role greps by reading the scope.
+
+**In just-bash**, `createGrepCommand({ fs })` replaces the session's `grep` with
+one that runs on these calls: `-r`, named files and globs, `-c -l -L -o -v
+-n -b -h -H -m -q -s -w -x -i -A -B -C`, `-e`, `-E -F -G`, `--include`,
+`--exclude`, `--exclude-dir`. Output matches GNU grep's (the tests run
+GNU grep's own test cases against both). It hands anything else (stdin,
+`-P`, `-f`, `-z`, `--color=always`, paths on a non-PgFileSystem mount of a
+`MountableFs`) to just-bash's built-in grep. Give it the session's
+filesystem (the `PgFileSystem`, or the `MountableFs` over them): with
+just-bash's defense in depth on, commands see the filesystem through a
+wrapper that hides what it is.
+
+```ts
+import { createGrepCommand } from "bash-gres/just-bash"
+
+const bash = new Bash({ fs, customCommands: [createGrepCommand({ fs })] })
+await bash.exec("grep -rn -C1 'TODO' src docs")
+```
+
 ## Requirements
 
-- PostgreSQL 15+ with the `ltree` extension
-- Node.js 18+
+- PostgreSQL 15+ with the `ltree` extension, in a UTF-8 database (`setup()` refuses any other encoding)
+- Node.js 18+ or Bun
+- For bash sessions: `just-bash` 3.6+
+- With node-postgres: `pg` 8.23+
 - Optional: `pg_textsearch` for BM25 full-text search
 - Optional: `pgvector` for semantic/hybrid search
+- Optional: `pg_trgm` and `btree_gin` for indexed grep
 
 ## Subpath Exports
 
@@ -559,16 +694,18 @@ bash-gres                PgFileSystem, setup(), search, types
 bash-gres/postgres       postgres.js adapter (setup, PgFileSystem, createPostgresClient)
 bash-gres/node-postgres  node-postgres (pg) adapter (setup, PgFileSystem, createNodePgClient)
 bash-gres/drizzle        Drizzle adapter (setup, PgFileSystem, createDrizzleClient, createSchema)
-bash-gres/just-bash      createSemgrepCommand (semantic grep for just-bash sessions)
+bash-gres/just-bash      trustedIo, createGrepCommand, createReadCommands, createSemgrepCommand (just-bash sessions)
 ```
 
 ## Development
 
 ```sh
-docker compose up -d   # start postgres on localhost:5434
-TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5434/bashgres_test npm test
-npm run typecheck      # type check
-npm run build          # compile to dist/
+bun install
+bun run test:db        # in-memory Postgres for the tests (127.0.0.1:5435)
+bun run test           # every adapter, Drizzle over Bun SQL included
+bun run typecheck      # bun check
+bun run check          # lint + format check (bun run fix applies fixes)
+bun run build          # compile to dist/
 ```
 
 ## Docs

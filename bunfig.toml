@@ -1,0 +1,4 @@
+[test]
+# Test files only: the benches and dist are not tests.
+root = "."
+pathIgnorePatterns = ["dist/**", "dist-bench/**", "node_modules/**"]

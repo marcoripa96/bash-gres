@@ -1,23 +1,36 @@
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
+
 import type { ChunkingOptions } from "../../chunking.js";
-import type { PgFileSystemOptions, SqlClient, SqlParam } from "../../types.js";
-import { FsError, SqlError } from "../../types.js";
-import { isPlainRead, readonlySqlClient } from "../../readonly.js";
-import { traceMethods, traceSqlClient } from "../../trace.js";
-import { normalizePath } from "../../path-encoding.js";
-import {
-  compileExcludes,
-  excludeWhereSql,
-  isExcluded,
-  type CompiledExcludes,
-} from "../../exclude.js";
+import { compileExcludes, excludeWhereSql, isExcluded } from "../../exclude.js";
+import type { CompiledExcludes } from "../../exclude.js";
 import {
   compileMounts,
   mountVisible,
   mountWritable,
   mountWhereSql,
-  type CompiledMounts,
 } from "../../mounts.js";
+import type { CompiledMounts } from "../../mounts.js";
+import { normalizePath } from "../../path-encoding.js";
+import { readonlySqlClient } from "../../readonly.js";
+import { runIoSqlClient, sandboxHintSqlClient } from "../../run-io.js";
+import { traceMethods, traceSqlClient } from "../../trace.js";
+import {
+  guardsWrite,
+  isPlanDropped,
+  PLAN_DROPPED_MESSAGE,
+  planSettings,
+  queryWithSettings,
+} from "../../tx-settings.js";
+import type {
+  PgFileSystemOptions,
+  SqlClient,
+  SqlParam,
+  TxPlan,
+  TxSettings,
+} from "../../types.js";
+import { FsError, SqlError } from "../../types.js";
+import { wrapSqlClient } from "../../wrap-sql-client.js";
+import { blobGuardFrom } from "../internals/blob-guard.js";
 import {
   DEFAULT_MAX_CP_NODES,
   DEFAULT_MAX_DEPTH,
@@ -28,15 +41,19 @@ import {
   DEFAULT_VERSION,
   FROZEN_VERSION_DETAIL,
 } from "../internals/constants.js";
-import { blobGuardFrom } from "../internals/blob-guard.js";
+import {
+  STAT_CACHE_MAX_MS,
+  clockedSqlClient,
+} from "../internals/write-clock.js";
 
 export class FsStateBase {
   protected client: SqlClient;
   /**
    * The adapter's client before the read-only wrapper (tracing included).
    * Same as `client` on a writable instance. A read-only instance sends
-   * plain reads here (see `getReadOnlyClient`) and everything else through
-   * `client`, so writes still hit a READ ONLY transaction.
+   * single statements here, with their settings (see `statementClient`),
+   * and transactions through `client`, so they still hit a READ ONLY
+   * transaction.
    */
   private wireClient: SqlClient;
   /**
@@ -66,6 +83,10 @@ export class FsStateBase {
   protected maxSymlinkDepth: number;
   protected maxCpNodes: number;
   protected statementTimeoutMs: number;
+  /** `PgFileSystemOptions.commandDirs`. */
+  protected commandDirs: boolean;
+  /** `PgFileSystemOptions.statCacheMs`; 0 when off. */
+  protected statCacheMs: number;
   protected embed?: (texts: string[]) => Promise<number[][]>;
   protected embeddingDimensions?: number;
   /** Chunk-level index options; null when the `chunking` option is off. */
@@ -79,6 +100,11 @@ export class FsStateBase {
   protected requestedVersionId: number | null = null;
   protected cachedVersionId: number | null = null;
   protected cachedVersionRootId: number | null = null;
+  /**
+   * For a `versioned()` handle: its root as the parent handle's user named
+   * it, for errors (its own user paths start at that root, `/`).
+   */
+  protected versionRootUserPath: string | null = null;
   /**
    * Optimistic visible-node count for `validateNodeCount`. Avoids running a
    * `COUNT(*)` over the COW-resolved view of the whole workspace on every
@@ -101,21 +127,20 @@ export class FsStateBase {
    * transaction commits. Set on the facade by `transaction()`; never mutated on
    * a top-level instance.
    */
-  protected postCommitHooks: Array<() => void> | null = null;
+  protected postCommitHooks: (() => void)[] | null = null;
   /**
    * The instance that produced this facade via `createTxFacade()`. Used so that
    * post-commit hooks (such as label updates) can target the surviving outer
    * instance rather than the transient facade.
    */
   protected originInstance: this | null = null;
-  /**
-   * Lazily-built `SqlClient` that auto-injects `set_config('app.workspace_id',...)`
-   * and `set_config('statement_timeout',...)` as a CTE on every read query.
-   * Lets single-statement reads bypass the BEGIN/SET/COMMIT triplet — the
-   * `set_config(local=true)` calls take effect inside the implicit per-statement
-   * transaction so RLS and the timeout are still honored.
-   */
-  private cachedReadOnlyClient: SqlClient | null = null;
+  /** Lazily-built `statementClient()`. */
+  private cachedStatementClient: SqlClient | null = null;
+  private cachedLockedWriteClient: {
+    versionId: number;
+    quota: boolean;
+    client: SqlClient;
+  } | null = null;
 
   constructor(options: PgFileSystemOptions) {
     if (options.version !== undefined && options.versionId !== undefined) {
@@ -127,7 +152,10 @@ export class FsStateBase {
     ) {
       throw new Error("versionId must be a positive safe integer");
     }
-    if (options.versionId !== undefined && options.permissions?.write !== false) {
+    if (
+      options.versionId !== undefined &&
+      options.permissions?.write !== false
+    ) {
       throw new Error("versionId requires permissions.write to be false");
     }
     const perms = {
@@ -137,13 +165,22 @@ export class FsStateBase {
     this.permissions = perms;
     this.rawDb = options.db;
     // Trace below the read-only wrapper so its extra statements show up too.
+    // runIo (or the sandbox hint) sits under trace, so trace events and the
+    // trace sink run in the caller's context.
+    this.workspaceId = options.workspaceId ?? randomUUID();
+    const io = options.runIo
+      ? runIoSqlClient(options.db, options.runIo)
+      : sandboxHintSqlClient(options.db);
+    // Writable handles report their writes to the stat cache's write clock.
+    const clocked = perms.write ? clockedSqlClient(io, this.workspaceId) : io;
     const wire = options.trace
-      ? traceSqlClient(options.db, options.trace)
-      : options.db;
+      ? traceSqlClient(clocked, options.trace)
+      : clocked;
     this.client = perms.write ? wire : readonlySqlClient(wire);
     this.wireClient = wire;
-    if (options.trace) traceMethods(this, options.trace);
-    this.workspaceId = options.workspaceId ?? randomUUID();
+    if (options.trace) {
+      traceMethods(this, options.trace);
+    }
     this.versionLabel = options.version ?? DEFAULT_VERSION;
     this.requestedVersionId = options.versionId ?? null;
     if (this.versionLabel.length === 0) {
@@ -154,25 +191,34 @@ export class FsStateBase {
     this.maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
     this.maxWorkspaceBytes = options.maxWorkspaceBytes;
     this.maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
-    this.maxSymlinkDepth =
-      options.maxSymlinkDepth ?? DEFAULT_MAX_SYMLINK_DEPTH;
+    this.maxSymlinkDepth = options.maxSymlinkDepth ?? DEFAULT_MAX_SYMLINK_DEPTH;
     this.maxCpNodes = options.maxCpNodes ?? DEFAULT_MAX_CP_NODES;
     this.statementTimeoutMs =
       options.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS;
-    this.embed = options.embed;
+    this.commandDirs = options.commandDirs ?? true;
+    const statCacheMs = options.statCacheMs ?? 0;
+    if (
+      !Number.isFinite(statCacheMs) ||
+      statCacheMs < 0 ||
+      statCacheMs > STAT_CACHE_MAX_MS
+    ) {
+      throw new RangeError(
+        `statCacheMs must be between 0 and ${STAT_CACHE_MAX_MS}`
+      );
+    }
+    this.statCacheMs = statCacheMs;
+    const { embed } = options;
+    const { runIo } = options;
+    this.embed = embed && runIo ? (texts) => runIo(() => embed(texts)) : embed;
     this.embeddingDimensions = options.embeddingDimensions;
-    this.chunking = options.chunking
-      ? options.chunking === true
-        ? {}
-        : options.chunking
-      : null;
+    this.chunking = options.chunking === true ? {} : options.chunking || null;
     this.historyRetention = options.historyRetention ?? "discard";
     this.rootDir = normalizePath(options.rootDir ?? "/");
     this.versionRootPath = normalizePath(options.versionRoot ?? "/");
     this.excludes = compileExcludes(
       options.exclude,
       this.rootDir,
-      this.workspaceId,
+      this.workspaceId
     );
     this.mounts = compileMounts(options.mount, this.rootDir, this.workspaceId);
     this.baseOptions = {
@@ -204,43 +250,63 @@ export class FsStateBase {
    */
   protected runInWorkspace<T>(
     client: SqlClient,
-    fn: (tx: SqlClient) => Promise<T>,
-    opts: { blobGuard?: boolean } = {},
+    fn: (tx: SqlClient) => Promise<T>
   ): Promise<T> {
     // A writable handle's transaction holds the blob guard shared from its
     // first statement to commit (see BLOB_GUARD_LOCK_KEY): taken before the
     // transaction reads anything, so a blob hash it reads stays stored until
     // it commits. Same statement as the settings, so no extra round trip.
-    const guard = (opts.blobGuard ?? true) && this.permissions.write;
+    const guard = this.permissions.write;
     return client.transaction(async (tx) => {
-      await tx.query(
+      // A handle that has not resolved its version looks it up in the same
+      // statement, after the settings (RLS reads them).
+      const lookup = this.settingsVersionLookup(3);
+      const settings = tx.query<Record<string, unknown>>(
         `SELECT
            set_config('app.workspace_id', $1, true),
            set_config('statement_timeout', $2, true)${
-             guard ? `\n         FROM ${blobGuardFrom("$1")}` : ""
-           }`,
-        [this.workspaceId, String(this.statementTimeoutMs)],
+             lookup ? `,\n           ${lookup.columns}` : ""
+           }${guard ? `\n         FROM ${blobGuardFrom("$1")}` : ""}`,
+        [
+          this.workspaceId,
+          String(this.statementTimeoutMs),
+          ...(lookup?.params ?? []),
+        ]
       );
-      return fn(tx);
+      if (lookup) {
+        // fn's statements name the version ids the lookup returns.
+        const r = await settings;
+        lookup.apply(r.rows[0]);
+        return fn(tx);
+      }
+      return pipelinedAfter(settings, tx, fn);
     });
   }
 
   /**
-   * A workspace transaction without the shared blob guard, for
-   * `collectOrphanBlobs`, which takes the guard exclusive itself (holding it
-   * shared too would make two concurrent collectors exclude each other
-   * forever). Maps SQLSTATE 25006 like `withWorkspace`.
+   * `withReadOnlyWorkspace` with more transaction-local settings (planner
+   * knobs) on every statement `fn` sends. The settings go in a statement
+   * of their own, so the read is free to run in parallel workers, which
+   * inherit them. `plan` goes with them (`readClientWith`). In a
+   * transaction facade, `fn` runs in the open transaction as is.
    */
-  protected async withWorkspaceUnguarded<T>(
+  protected async withParallelRead<T>(
     fn: (tx: SqlClient) => Promise<T>,
+    settings: TxSettings,
+    plan?: TxPlan
   ): Promise<T> {
     try {
-      return await this.runInWorkspace(this.client, fn, { blobGuard: false });
-    } catch (e) {
-      if (e instanceof SqlError && e.code === "25006") {
-        throw readOnlyError(e);
+      if (this.txClient) {
+        return await fn(this.txClient);
       }
-      throw e;
+      // Each statement carries the extra settings with the workspace ones:
+      // one round trip, and the statement is free to run in parallel.
+      return await fn(this.resolvingClient(settings, plan));
+    } catch (error) {
+      if (error instanceof SqlError && error.code === "25006") {
+        throw readOnlyError(error);
+      }
+      throw error;
     }
   }
 
@@ -251,18 +317,18 @@ export class FsStateBase {
    * (SQLSTATE 25006) into the public `EPERM` `FsError`.
    */
   protected async withWorkspace<T>(
-    fn: (tx: SqlClient) => Promise<T>,
+    fn: (tx: SqlClient) => Promise<T>
   ): Promise<T> {
     try {
       if (this.txClient) {
         return await fn(this.txClient);
       }
       return await this.runInWorkspace(this.client, fn);
-    } catch (e) {
-      if (e instanceof SqlError && e.code === "25006") {
-        throw readOnlyError(e);
+    } catch (error) {
+      if (error instanceof SqlError && error.code === "25006") {
+        throw readOnlyError(error);
       }
-      throw e;
+      throw error;
     }
   }
 
@@ -276,54 +342,143 @@ export class FsStateBase {
    * calls either).
    */
   protected async withReadOnlyWorkspace<T>(
-    fn: (tx: SqlClient) => Promise<T>,
+    fn: (tx: SqlClient) => Promise<T>
   ): Promise<T> {
     try {
       if (this.txClient) {
         return await fn(this.txClient);
       }
-      return await fn(this.getReadOnlyClient());
-    } catch (e) {
-      if (e instanceof SqlError && e.code === "25006") {
-        throw readOnlyError(e);
+      return await fn(this.resolvingClient([]));
+    } catch (error) {
+      if (error instanceof SqlError && error.code === "25006") {
+        throw readOnlyError(error);
       }
-      throw e;
+      throw error;
     }
   }
 
-  private getReadOnlyClient(): SqlClient {
-    if (this.cachedReadOnlyClient) return this.cachedReadOnlyClient;
+  /**
+   * The client for a statement that runs alone, outside a transaction:
+   * each statement is a transaction of its own with the workspace and
+   * timeout settings sent ahead of it (`readClientWith`). Single-statement
+   * reads and the one-statement write fast paths use it.
+   */
+  protected statementClient(): SqlClient {
+    this.cachedStatementClient ??= this.readClientWith([]);
+    return this.cachedStatementClient;
+  }
+
+  /**
+   * The client for a one-statement write to `versionId` (the `tryFused*`
+   * mutations): its statements see current rows, because the version row is
+   * locked FOR NO KEY UPDATE before their snapshot and every write to the
+   * version bumps that row. Outside a transaction facade, a `statementClient`
+   * whose settings statement also takes the blob guard shared
+   * (`TxPlan.blobGuard`) and is followed by the row lock
+   * (`TxPlan.version`), all sent with the statement. In a facade (whose
+   * first statement took the blob guard), the lock as a statement of its own
+   * in the open transaction, then the statement. Writable handles only.
+   * `quota` also takes the workspace byte quota lock (`TxPlan.quota`)
+   * ahead of the row lock, as `lockWorkspaceQuota` does; not in a facade.
+   */
+  protected lockedWriteClient(versionId: number, quota = false): SqlClient {
+    const tx = this.txClient;
+    if (tx && quota) {
+      throw new Error("lockedWriteClient: quota lock in a transaction facade");
+    }
+    if (tx) {
+      const ws = this.workspaceId;
+      return {
+        query: async (text, params = []) => {
+          await tx.query(
+            `SELECT 1 FROM fs_versions
+             WHERE workspace_id = $1 AND id = $2
+             FOR NO KEY UPDATE`,
+            [ws, versionId]
+          );
+          return tx.query(text, params);
+        },
+        transaction: tx.transaction.bind(tx),
+      };
+    }
+    const cached = this.cachedLockedWriteClient;
+    if (cached?.versionId === versionId && cached.quota === quota) {
+      return cached.client;
+    }
+    const client = this.readClientWith([], {
+      blobGuard: "shared",
+      quota,
+      version: { kind: "lock", versionId },
+    });
+    this.cachedLockedWriteClient = { versionId, quota, client };
+    return client;
+  }
+
+  /**
+   * Columns a transaction's settings statement adds to look the handle's
+   * version up (parameters from `$firstParam`), and what to do with its
+   * row; null when there is nothing to look up (see `FsVersionBase`).
+   */
+  protected settingsVersionLookup(_firstParam: number): {
+    columns: string;
+    params: SqlParam[];
+    apply: (row: Record<string, unknown> | undefined) => void;
+  } | null {
+    return null;
+  }
+
+  /**
+   * The client for statements that run alone with `extra` settings
+   * (`statementClient`, `readClientWith`), made able to resolve the version
+   * inside its statements while the handle has not cached it (see
+   * `FsVersionBase`). The base class has nothing to resolve.
+   */
+  protected resolvingClient(extra: TxSettings, plan?: TxPlan): SqlClient {
+    return extra.length === 0 && plan === undefined
+      ? this.statementClient()
+      : this.readClientWith(extra, plan);
+  }
+
+  /**
+   * A client whose every statement is a transaction of its own: a settings
+   * statement (workspace, timeout, `extra`, and what `plan` asks for), then
+   * the statement, sent together (`queryWithSettings`). A read-only handle
+   * adds `transaction_read_only`, which is what `readonlySqlClient` sets.
+   * A plan that takes locks also sets PLAN_SETTING, which its statements
+   * test (`PLAN_APPLIED_SQL`): a wrapper that drops the plan makes them
+   * fail, with PLAN_DROPPED_MESSAGE, before they write anything.
+   */
+  protected readClientWith(extra: TxSettings, plan?: TxPlan): SqlClient {
     const guarded = this.client;
     const wire = this.wireClient;
-    // On a read-only instance `guarded` wraps every statement in BEGIN / SET
-    // TRANSACTION READ ONLY / COMMIT: four round-trips per read. A statement
-    // that can't write on its own doesn't need that fence (`isPlainRead`).
-    const clientFor = this.permissions.write
-      ? () => guarded
-      : (text: string) => (isPlainRead(text) ? wire : guarded);
-    const workspaceId = this.workspaceId;
-    const timeoutStr = String(this.statementTimeoutMs);
-    const wrap = (text: string, params: SqlParam[]): { sql: string; params: SqlParam[] } => {
-      const wsIdx = params.length + 1;
-      const toIdx = params.length + 2;
-      const setupCte = `_ws AS MATERIALIZED (SELECT set_config('app.workspace_id', $${wsIdx}, true) AS ws, set_config('statement_timeout', $${toIdx}, true) AS st)`;
-      const stripped = text.replace(/^[\s;]+/, "");
-      const withMatch = /^WITH(\s+RECURSIVE)?(\s+)/i.exec(stripped);
-      const wrappedText = withMatch
-        ? `WITH${withMatch[1] ?? ""}${withMatch[2]}${setupCte}, ${stripped.slice(withMatch[0].length)}`
-        : `WITH ${setupCte} ${stripped}`;
-      return { sql: wrappedText, params: [...params, workspaceId, timeoutStr] };
-    };
-    this.cachedReadOnlyClient = {
-      query: async (text, params = []) => {
-        // Classify the caller's text: the wrapper adds a set_config CTE.
-        const inner = clientFor(text);
-        const w = wrap(text, params);
-        return inner.query(w.sql, w.params);
+    const settings: TxSettings = [
+      ["app.workspace_id", this.workspaceId],
+      ["statement_timeout", String(this.statementTimeoutMs)],
+      ...(this.permissions.write
+        ? []
+        : ([["transaction_read_only", "on"]] as const)),
+      ...extra,
+      ...planSettings(plan),
+    ];
+    if (!guardsWrite(plan)) {
+      return {
+        query: (text, params = []) =>
+          queryWithSettings(wire, settings, text, params, plan),
+        transaction: guarded.transaction.bind(guarded),
+      };
+    }
+    return {
+      async query<T>(text: string, params: SqlParam[] = []) {
+        try {
+          return await queryWithSettings<T>(wire, settings, text, params, plan);
+        } catch (error) {
+          throw isPlanDropped(error)
+            ? new Error(PLAN_DROPPED_MESSAGE, { cause: error })
+            : error;
+        }
       },
       transaction: guarded.transaction.bind(guarded),
     };
-    return this.cachedReadOnlyClient;
   }
 
   /**
@@ -347,7 +502,7 @@ export class FsStateBase {
     if (this.txClient) {
       return fn(this);
     }
-    const hooks: Array<() => void> = [];
+    const hooks: (() => void)[] = [];
     try {
       const value = await this.runInWorkspace(this.client, async (sqlTx) => {
         const facade = this.createTxFacade(sqlTx, hooks);
@@ -356,13 +511,15 @@ export class FsStateBase {
       // Outer tx committed — apply queued post-commit state mutations on this
       // instance. If the tx threw, we skip these and the instance's state is
       // unchanged.
-      for (const hook of hooks) hook();
-      return value;
-    } catch (e) {
-      if (e instanceof SqlError && e.code === "25006") {
-        throw readOnlyError(e);
+      for (const hook of hooks) {
+        hook();
       }
-      throw e;
+      return value;
+    } catch (error) {
+      if (error instanceof SqlError && error.code === "25006") {
+        throw readOnlyError(error);
+      }
+      throw error;
     }
   }
 
@@ -372,7 +529,7 @@ export class FsStateBase {
    */
   protected createTxFacade(
     sqlTx: SqlClient,
-    postCommitHooks: Array<() => void>,
+    postCommitHooks: (() => void)[]
   ): this {
     const Ctor = this.constructor as new (opts: PgFileSystemOptions) => this;
     const facade = new Ctor({
@@ -383,13 +540,13 @@ export class FsStateBase {
       db: this.rawDb as SqlClient,
       // Use the live label, not the construction-time one, so a facade created
       // after a successful renameVersion() still points at the right version.
-      version:
-        this.requestedVersionId === null ? this.versionLabel : undefined,
+      version: this.requestedVersionId === null ? this.versionLabel : undefined,
       versionId: this.requestedVersionId ?? undefined,
     });
     facade.txClient = sqlTx;
     facade.cachedVersionId = this.cachedVersionId;
     facade.cachedVersionRootId = this.cachedVersionRootId;
+    facade.versionRootUserPath = this.versionRootUserPath;
     facade.postCommitHooks = postCommitHooks;
     facade.originInstance = this;
     return facade;
@@ -399,22 +556,32 @@ export class FsStateBase {
 
   protected toInternalPath(userPath: string): string {
     const p = normalizePath(userPath);
-    if (this.rootDir === "/") return p;
+    if (this.rootDir === "/") {
+      return p;
+    }
     return p === "/" ? this.rootDir : normalizePath(this.rootDir + p);
   }
 
   protected toUserPath(internalPath: string): string {
-    if (this.rootDir === "/") return internalPath;
-    if (internalPath === this.rootDir) return "/";
+    if (this.rootDir === "/") {
+      return internalPath;
+    }
+    if (internalPath === this.rootDir) {
+      return "/";
+    }
     return internalPath.slice(this.rootDir.length);
   }
 
   protected guardRead(userPath: string): string {
-    return this.toInternalPath(normalizePath(userPath));
+    const p = normalizePath(userPath);
+    this.guardCommandDirs(p, userPath);
+    return this.toInternalPath(p);
   }
 
   protected guardWrite(userPath: string): string {
-    const internal = this.toInternalPath(normalizePath(userPath));
+    const p = normalizePath(userPath);
+    this.guardCommandDirs(p, userPath);
+    const internal = this.toInternalPath(p);
     if (!this.mounts.empty) {
       // Out-of-scope writes look like the path doesn't exist; in-scope but
       // read-only (a readonly mount, or an ancestor passthrough dir) is a
@@ -430,6 +597,26 @@ export class FsStateBase {
   }
 
   /**
+   * True when `commandDirs: false` makes the normalized user path `p`
+   * (`/bin`, `/usr/bin` or below) not exist.
+   */
+  protected isCommandDirPath(p: string): boolean {
+    return (
+      !this.commandDirs &&
+      (p === "/bin" ||
+        p === "/usr/bin" ||
+        p.startsWith("/bin/") ||
+        p.startsWith("/usr/bin/"))
+    );
+  }
+
+  private guardCommandDirs(p: string, userPath: string): void {
+    if (this.isCommandDirPath(p)) {
+      throw new FsError("ENOENT", "no such file or directory", userPath);
+    }
+  }
+
+  /**
    * Build the SQL fragment that filters out excluded paths from a result set.
    * Returns `{ sql: "TRUE", params: [] }` when no patterns are configured.
    *
@@ -438,7 +625,7 @@ export class FsStateBase {
    */
   protected buildExcludeClause(
     pathExpr: string,
-    nextParamIdx: number,
+    nextParamIdx: number
   ): { sql: string; params: SqlParam[] } {
     return excludeWhereSql(this.excludes, pathExpr, nextParamIdx);
   }
@@ -451,7 +638,7 @@ export class FsStateBase {
    */
   protected buildMountClause(
     pathExpr: string,
-    nextParamIdx: number,
+    nextParamIdx: number
   ): { sql: string; params: SqlParam[] } {
     return mountWhereSql(this.mounts, pathExpr, nextParamIdx);
   }
@@ -464,9 +651,11 @@ export class FsStateBase {
   protected guardExcludedWrite(
     internalPath: string,
     op: string,
-    userPath: string,
+    userPath: string
   ): void {
-    if (this.excludes.empty) return;
+    if (this.excludes.empty) {
+      return;
+    }
     if (isExcluded(this.excludes, internalPath)) {
       throw new FsError("ENOENT", `no such file or directory, ${op}`, userPath);
     }
@@ -480,20 +669,22 @@ export class FsStateBase {
         throw new FsError(
           "EACCES",
           "symlink target outside mount boundary",
-          this.toUserPath(internalPath),
+          this.toUserPath(internalPath)
         );
       }
       return;
     }
-    if (this.rootDir === "/") return;
+    if (this.rootDir === "/") {
+      return;
+    }
     if (
       internalPath !== this.rootDir &&
-      !internalPath.startsWith(this.rootDir + "/")
+      !internalPath.startsWith(`${this.rootDir}/`)
     ) {
       throw new FsError(
         "EACCES",
         "symlink target outside root boundary",
-        this.toUserPath(internalPath),
+        this.toUserPath(internalPath)
       );
     }
   }
@@ -513,4 +704,74 @@ export function readOnlyError(e: SqlError): FsError {
 /** The EPERM every write to a frozen version gets. */
 export function frozenVersionError(): FsError {
   return new FsError("EPERM", "version is frozen", "/");
+}
+
+/**
+ * Run `fn` on `tx` while `settings` (already sent on it) is in flight: fn's
+ * first statements go out behind it without waiting for its reply, which a
+ * driver that pipelines on a transaction's connection (postgres.js, pg with
+ * `pipeline`, Bun SQL) sends in the same round trip. The server runs them in
+ * order, after the settings. Until the settings statement settles, each
+ * statement's result waits for it, and its error comes first: a failed
+ * settings statement aborts the transaction, so the statements behind it
+ * fail with 25P02, which would hide the cause. A savepoint, or fn ending
+ * before any statement, waits for it too.
+ */
+async function pipelinedAfter<T>(
+  settings: Promise<unknown>,
+  tx: SqlClient,
+  fn: (tx: SqlClient) => Promise<T>
+): Promise<T> {
+  let pending = true;
+  // Once it failed, later statements are not sent: they would only fail
+  // with 25P02 and hide the cause.
+  let failed: { error: unknown } | null = null;
+  const settled = (async () => {
+    try {
+      await settings;
+    } catch (error) {
+      failed = { error };
+      throw error;
+    } finally {
+      pending = false;
+    }
+  })();
+  // Its error is handled where it is awaited (each statement, a savepoint,
+  // fn's end); this keeps it from counting as unhandled meanwhile.
+  settled.catch(ignoreHere);
+  const result = await fn(
+    wrapSqlClient(tx, {
+      statement: async (send) => {
+        if (failed) {
+          throw failed.error;
+        }
+        if (!pending) {
+          return send();
+        }
+        const sent = send();
+        const [s, q] = await Promise.allSettled([settled, sent]);
+        if (s.status === "rejected") {
+          throw s.reason;
+        }
+        if (q.status === "rejected") {
+          throw q.reason;
+        }
+        return q.value;
+      },
+      transaction: async (run) => {
+        await settled;
+        return run();
+      },
+      inTransaction: null,
+    })
+  );
+  // fn resolved: the settings statement's failure, if any, is the error.
+  // (fn rejecting for a reason of its own keeps that reason.)
+  await settled;
+  return result;
+}
+
+/** A rejection observed elsewhere. */
+function ignoreHere(): undefined {
+  return undefined;
 }

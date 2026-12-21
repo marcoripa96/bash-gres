@@ -1,10 +1,20 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { Bash } from "just-bash";
+
+import { trustedIo } from "../lib/adapters/just-bash/index.js";
+import { PgFileSystem } from "../lib/core/filesystem.js";
+import type { TraceEvent } from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
-import { PgFileSystem } from "../lib/core/filesystem.js";
-import type { TraceEvent } from "../lib/core/types.js";
 
 describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
   let client: SqlClient;
@@ -16,8 +26,7 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
   });
 
   afterAll(async () => {
@@ -26,7 +35,11 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
 
   beforeEach(async () => {
     await resetWorkspace(client, wsId);
-    pgFs = new PgFileSystem({ db: client, workspaceId: wsId });
+    pgFs = new PgFileSystem({
+      runIo: trustedIo,
+      db: client,
+      workspaceId: wsId,
+    });
     await pgFs.init();
     bash = new Bash({ fs: pgFs });
   });
@@ -68,6 +81,41 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
 
     const b = await bash.exec("cat /tmp/b.txt");
     expect(b.exitCode).not.toBe(0);
+  });
+
+  it("cp and mv over an existing file, and refuse a file onto itself", async () => {
+    // just-bash 3 overwrites only when stat's identity proves the two
+    // paths are different files.
+    await pgFs.writeFile("/a.txt", "alpha");
+    await pgFs.writeFile("/b.txt", "beta");
+    await pgFs.link("/a.txt", "/hard.txt");
+    expect(
+      await bash.exec("cp /a.txt /b.txt; cp /a.txt /hard.txt")
+    ).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(await pgFs.readFile("/b.txt")).toBe("alpha");
+    await pgFs.writeFile("/c.txt", "gamma");
+    expect(await bash.exec("mv /c.txt /b.txt")).toMatchObject({
+      exitCode: 0,
+      stderr: "",
+    });
+    expect(await pgFs.readFile("/b.txt")).toBe("gamma");
+    const same = await bash.exec("cp /a.txt /a.txt");
+    expect(same.exitCode).toBe(1);
+    expect(same.stderr).toContain("are the same file");
+  });
+
+  it("stat identity: one per file and version", async () => {
+    await pgFs.writeFile("/f.txt", "x");
+    await pgFs.symlink("/f.txt", "/l.txt");
+    const id = (await pgFs.stat("/f.txt")).identity;
+    expect(id).toBeString();
+    expect((await pgFs.stat("/l.txt")).identity).toBe(id);
+    expect((await pgFs.lstat("/l.txt")).identity).not.toBe(id);
+    const other = new PgFileSystem({ db: client, workspaceId: wsId });
+    expect((await other.stat("/f.txt")).identity).toBe(id);
+    // The fork reads the same row, but a write there leaves this one.
+    const fork = await pgFs.fork("identity-fork");
+    expect((await fork.stat("/f.txt")).identity).not.toBe(id);
   });
 
   it("rm", async () => {
@@ -148,13 +196,14 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
     // to the filesystem.
     it("discards redirected output on a read-only instance", async () => {
       const ro = new PgFileSystem({
+        runIo: trustedIo,
         db: client,
         workspaceId: wsId,
         permissions: { read: true, write: false },
       });
       const roBash = new Bash({ fs: ro });
       const result = await roBash.exec(
-        "echo hi > /dev/null; echo more >> /dev/null; cat < /dev/null; echo ok",
+        "echo hi > /dev/null; echo more >> /dev/null; cat < /dev/null; echo ok"
       );
       expect(result).toMatchObject({ exitCode: 0, stdout: "ok\n", stderr: "" });
     });
@@ -167,6 +216,7 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
     it("is a character device that costs no queries", async () => {
       const events: TraceEvent[] = [];
       const ro = new PgFileSystem({
+        runIo: trustedIo,
         db: client,
         workspaceId: wsId,
         permissions: { read: true, write: false },
@@ -175,31 +225,55 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
       const roBash = new Bash({ fs: ro });
       await pgFs.writeFile("/a.txt", "alpha");
       const result = await roBash.exec(
-        "[ -e /dev/null ] && echo exists; echo hi > /dev/null; cp /a.txt /dev/null; echo ok",
+        "[ -e /dev/null ] && echo exists; echo hi > /dev/null; cp /a.txt /dev/null; echo ok"
       );
-      expect(result).toMatchObject({ exitCode: 0, stdout: "exists\nok\n", stderr: "" });
+      expect(result).toMatchObject({
+        exitCode: 0,
+        stdout: "exists\nok\n",
+        stderr: "",
+      });
       const devNullOps = events.filter(
-        (e) => e.type === "op" && e.args.includes("/dev/null"),
+        (e) => e.type === "op" && e.args.includes("/dev/null")
       );
       expect(devNullOps.length).toBeGreaterThan(0);
-      expect(devNullOps.every((e) => e.type === "op" && e.queries === 0)).toBe(true);
+      expect(devNullOps.every((e) => e.type === "op" && e.queries === 0)).toBe(
+        true
+      );
 
       expect(await ro.exists("/dev/null")).toBe(true);
-      for (const st of [await ro.stat("/dev/null"), await ro.lstat("/dev/null")]) {
-        expect(st).toMatchObject({ isFile: false, isDirectory: false, isSymbolicLink: false, size: 0 });
+      for (const st of [
+        await ro.stat("/dev/null"),
+        await ro.lstat("/dev/null"),
+      ]) {
+        expect(st).toMatchObject({
+          isFile: false,
+          isDirectory: false,
+          isSymbolicLink: false,
+          size: 0,
+        });
       }
     });
 
     it("cp to /dev/null still needs a source file", async () => {
       await pgFs.mkdir("/dir");
-      await expect(pgFs.cp("/missing", "/dev/null")).rejects.toMatchObject({ code: "ENOENT" });
-      await expect(pgFs.cp("/dir", "/dev/null", { recursive: true })).rejects.toMatchObject({ code: "EISDIR" });
+      await expect(pgFs.cp("/missing", "/dev/null")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await expect(
+        pgFs.cp("/dir", "/dev/null", { recursive: true })
+      ).rejects.toMatchObject({ code: "EISDIR" });
       expect(await pgFs.exists("/dev")).toBe(false);
     });
 
     it("is a sink for the fs API, under a rootDir and mounts too", async () => {
-      const scoped = new PgFileSystem({ db: client, workspaceId: wsId, rootDir: "/scoped" });
+      const scoped = new PgFileSystem({
+        runIo: trustedIo,
+        db: client,
+        workspaceId: wsId,
+        rootDir: "/scoped",
+      });
       const mounted = new PgFileSystem({
+        runIo: trustedIo,
         db: client,
         workspaceId: wsId,
         mount: [{ path: "/general", readonly: true }],
@@ -208,7 +282,9 @@ describe.each(TEST_ADAPTERS)("just-bash integration [%s]", (_name, factory) => {
         await fs.writeFile("/dev/null", "x");
         await fs.appendFile("/dev//null", "y");
         expect(await fs.readFile("/dev/null")).toBe("");
-        expect(await fs.readFileBuffer("/dev/../dev/null")).toEqual(new Uint8Array(0));
+        expect(await fs.readFileBuffer("/dev/../dev/null")).toEqual(
+          new Uint8Array(0)
+        );
       }
       expect(await pgFs.exists("/scoped/dev/null")).toBe(false);
     });

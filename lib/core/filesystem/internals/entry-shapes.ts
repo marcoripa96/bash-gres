@@ -1,3 +1,4 @@
+import { createUnifiedDiff } from "../../text-diff.js";
 import type {
   EntryShape,
   MergeSide,
@@ -5,7 +6,6 @@ import type {
   VersionDiffEntry,
   VersionDiffOptions,
 } from "../../types.js";
-import { createUnifiedDiff } from "../../text-diff.js";
 import { blobHashEqual } from "./hashes.js";
 
 /**
@@ -31,12 +31,12 @@ export interface InternalEntryShape {
  * order.
  */
 export function sortByInternalPath<T extends { internalPath: string }>(
-  writes: T[],
+  writes: T[]
 ): T[] {
   return writes.sort((a, b) =>
-    a.internalPath < b.internalPath ? -1
-    : a.internalPath > b.internalPath ? 1
-    : 0,
+    a.internalPath < b.internalPath
+      ? -1
+      : Number(a.internalPath > b.internalPath)
   );
 }
 
@@ -48,13 +48,23 @@ export function sortByInternalPath<T extends { internalPath: string }>(
  */
 export function entryShapeEqual(
   a: InternalEntryShape | null,
-  b: InternalEntryShape | null,
+  b: InternalEntryShape | null
 ): boolean {
-  if (a === null && b === null) return true;
-  if (a === null || b === null) return false;
-  if (a.type !== b.type) return false;
-  if (a.mode !== b.mode) return false;
-  if ((a.symlinkTarget ?? null) !== (b.symlinkTarget ?? null)) return false;
+  if (a === null && b === null) {
+    return true;
+  }
+  if (a === null || b === null) {
+    return false;
+  }
+  if (a.type !== b.type) {
+    return false;
+  }
+  if (a.mode !== b.mode) {
+    return false;
+  }
+  if ((a.symlinkTarget ?? null) !== (b.symlinkTarget ?? null)) {
+    return false;
+  }
   return blobHashEqual(a.blobHash, b.blobHash);
 }
 
@@ -64,9 +74,11 @@ export function entryShapeEqual(
  * `cherryPick()` / `revert()` conflict reports.
  */
 export function toPublicEntryShape(
-  s: InternalEntryShape | null,
+  s: InternalEntryShape | null
 ): EntryShape | null {
-  if (s === null) return null;
+  if (s === null) {
+    return null;
+  }
   return {
     type: s.type,
     blobHash: s.blobHash ? Buffer.from(s.blobHash).toString("hex") : null,
@@ -83,9 +95,11 @@ export function mapDiffSide(
   symlinkTarget: string | null,
   mode: number | null,
   size: number | string | null,
-  mtime: Date | null,
+  mtime: Date | null
 ): EntryShape | null {
-  if (type === null) return null;
+  if (type === null) {
+    return null;
+  }
   return {
     type: type as NodeType,
     blobHash: hash ? Buffer.from(hash).toString("hex") : null,
@@ -98,11 +112,17 @@ export function mapDiffSide(
 
 export function classifyDiffChange(
   before: EntryShape | null,
-  after: EntryShape | null,
+  after: EntryShape | null
 ): "added" | "removed" | "modified" | "type-changed" {
-  if (before === null) return "added";
-  if (after === null) return "removed";
-  if (before.type !== after.type) return "type-changed";
+  if (before === null) {
+    return "added";
+  }
+  if (after === null) {
+    return "removed";
+  }
+  if (before.type !== after.type) {
+    return "type-changed";
+  }
   return "modified";
 }
 
@@ -116,11 +136,17 @@ export function classifyDiffChange(
 export function decodeBlobContent(
   side: EntryShape | null,
   content: string | null,
-  binary: Uint8Array | null,
+  binary: Uint8Array | null
 ): string | null {
-  if (side === null || side.type !== "file") return null;
-  if (content !== null) return content;
-  if (binary !== null) return new TextDecoder().decode(binary);
+  if (side === null || side.type !== "file") {
+    return null;
+  }
+  if (content !== null) {
+    return content;
+  }
+  if (binary !== null) {
+    return new TextDecoder().decode(binary);
+  }
   return "";
 }
 
@@ -132,7 +158,10 @@ export interface DiffContentMode {
   unified: { context: number } | null;
 }
 
-export const NO_DIFF_CONTENT: DiffContentMode = { content: false, unified: null };
+export const NO_DIFF_CONTENT: DiffContentMode = {
+  content: false,
+  unified: null,
+};
 
 export function diffContentMode(opts?: VersionDiffOptions): DiffContentMode {
   const u = opts?.unifiedDiff;
@@ -150,7 +179,19 @@ export function needsBlobContent(mode: DiffContentMode): boolean {
   return mode.content || mode.unified !== null;
 }
 
-/** An `fs_blobs` row's two content columns. */
+/**
+ * `LEFT JOIN` of a blob's content as `alias`: a primary-key lookup per row
+ * (OFFSET 0). As a plain join, a low estimate of the workspace's blobs
+ * scans them all per row.
+ */
+export function blobLookup(alias: string, hash: string): string {
+  return `LEFT JOIN LATERAL (
+         SELECT b.content, b.binary_data FROM fs_blobs b
+         WHERE b.workspace_id = $1 AND b.hash = ${hash}
+         OFFSET 0
+       ) ${alias} ON true`;
+}
+
 /**
  * One side of a conflict as a `MergeResolver` receives it: the public shape
  * plus its text (`null` for non-files and non-UTF-8 blobs). Shared by
@@ -158,7 +199,7 @@ export function needsBlobContent(mode: DiffContentMode): boolean {
  */
 export function toMergeSide(
   s: InternalEntryShape | null,
-  content: string | null,
+  content: string | null
 ): MergeSide | null {
   const pub = toPublicEntryShape(s);
   return pub === null ? null : { ...pub, content };
@@ -178,8 +219,12 @@ const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
  * text is safe to merge or diff.
  */
 export function blobText(blob: BlobColumns): string | null {
-  if (blob.content !== null) return blob.content;
-  if (blob.binary === null) return "";
+  if (blob.content !== null) {
+    return blob.content;
+  }
+  if (blob.binary === null) {
+    return "";
+  }
   try {
     return strictUtf8.decode(blob.binary);
   } catch {
@@ -195,14 +240,24 @@ export function fillDiffContent(
   entry: VersionDiffEntry,
   mode: DiffContentMode,
   beforeBlob: BlobColumns,
-  afterBlob: BlobColumns,
+  afterBlob: BlobColumns
 ): void {
   const { before, after } = entry;
   if (mode.content) {
-    entry.beforeContent = decodeBlobContent(before, beforeBlob.content, beforeBlob.binary);
-    entry.afterContent = decodeBlobContent(after, afterBlob.content, afterBlob.binary);
+    entry.beforeContent = decodeBlobContent(
+      before,
+      beforeBlob.content,
+      beforeBlob.binary
+    );
+    entry.afterContent = decodeBlobContent(
+      after,
+      afterBlob.content,
+      afterBlob.binary
+    );
   }
-  if (mode.unified === null) return;
+  if (mode.unified === null) {
+    return;
+  }
   const nonFile = (s: EntryShape | null) => s !== null && s.type !== "file";
   if (nonFile(before) || nonFile(after)) {
     entry.unifiedDiff = null;

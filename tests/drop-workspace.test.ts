@@ -1,12 +1,27 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { drizzle } from "drizzle-orm/postgres-js";
-import { TEST_ADAPTERS, createTestSql, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
-import { setup } from "../lib/core/setup.js";
-import { PgFileSystem } from "../lib/core/filesystem.js";
-import { dropWorkspace, FsError, type SqlClient } from "../lib/core/index.js";
-import { createPostgresClient } from "../lib/adapters/postgres/index.js";
+
 import { dropWorkspace as drizzleDropWorkspace } from "../lib/adapters/drizzle/index.js";
+import { createPostgresClient } from "../lib/adapters/postgres/index.js";
+import { PgFileSystem } from "../lib/core/filesystem.js";
+import { dropWorkspace, FsError } from "../lib/core/index.js";
+import type { SqlClient } from "../lib/core/index.js";
+import { setup } from "../lib/core/setup.js";
+import { ensureSetup } from "./global-setup.js";
+import {
+  TEST_ADAPTERS,
+  WORKER_TAG,
+  createTestSql,
+  resetWorkspace,
+} from "./helpers.js";
 
 const WS = "drop-workspace-test";
 const OTHER_WS = "drop-workspace-other";
@@ -22,13 +37,18 @@ const TABLES = [
   "fs_chunk_embeddings",
 ] as const;
 
-const GONE = /does not exist in workspace/;
+const GONE = /does not exist in workspace/u;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 function gate(): { wait: Promise<void>; open: () => void } {
   let open!: () => void;
-  const wait = new Promise<void>((r) => (open = r));
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
   return { wait, open };
 }
 
@@ -44,28 +64,37 @@ async function waitForLockWaiters(client: SqlClient, n: number): Promise<void> {
   const deadline = Date.now() + 10_000;
   for (;;) {
     const r = await client.query<{ n: number | string }>(
-      `SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`,
+      `SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`
     );
-    if (Number(r.rows[0]?.n ?? 0) >= n) return;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${n} lock waiters`);
+    if (Number(r.rows[0]?.n ?? 0) >= n) {
+      return;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for ${n} lock waiters`);
+    }
     await sleep(10);
   }
 }
 
 /** A promise's settled value or error, without rejecting. */
-function settle<T>(p: Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
+function settle<T>(
+  p: Promise<T>
+): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
   return p.then(
     (value) => ({ ok: true as const, value }),
-    (error: unknown) => ({ ok: false as const, error }),
+    (error: unknown) => ({ ok: false as const, error })
   );
 }
 
-async function rowCounts(client: SqlClient, workspaceId: string): Promise<Record<string, number>> {
+async function rowCounts(
+  client: SqlClient,
+  workspaceId: string
+): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
   for (const table of TABLES) {
     const r = await client.query<{ n: number | string }>(
       `SELECT count(*) AS n FROM ${table} WHERE workspace_id = $1`,
-      [workspaceId],
+      [workspaceId]
     );
     out[table] = Number(r.rows[0]?.n ?? 0);
   }
@@ -74,9 +103,17 @@ async function rowCounts(client: SqlClient, workspaceId: string): Promise<Record
 
 const EMPTY = Object.fromEntries(TABLES.map((t) => [t, 0]));
 
-async function clearWorkspace(client: SqlClient, workspaceId: string): Promise<void> {
-  await client.query(`DELETE FROM fs_blob_chunks WHERE workspace_id = $1`, [workspaceId]);
-  await client.query(`DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1`, [workspaceId]);
+async function clearWorkspace(
+  client: SqlClient,
+  workspaceId: string
+): Promise<void> {
+  await client.query(`DELETE FROM fs_blob_chunks WHERE workspace_id = $1`, [
+    workspaceId,
+  ]);
+  await client.query(
+    `DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1`,
+    [workspaceId]
+  );
   await resetWorkspace(client, workspaceId);
 }
 
@@ -85,7 +122,10 @@ async function clearWorkspace(client: SqlClient, workspaceId: string): Promise<v
  * forks, a merge parent, a frozen + materialized version, a
  * deleted-but-retained one, chunks and a cached embedding.
  */
-async function populate(client: SqlClient, workspaceId: string): Promise<PgFileSystem> {
+async function populate(
+  client: SqlClient,
+  workspaceId: string
+): Promise<PgFileSystem> {
   const root = new PgFileSystem({
     db: client,
     workspaceId,
@@ -114,12 +154,16 @@ async function populate(client: SqlClient, workspaceId: string): Promise<PgFileS
   await art.writeFile("/a.json", '{"v":1}');
   const draft = await art.fork("draft");
   await draft.writeFile("/a.json", '{"v":2}');
-  await draft.promoteTo("main", { dropPrevious: true, freeze: true, materialize: true });
+  await draft.promoteTo("main", {
+    dropPrevious: true,
+    freeze: true,
+    materialize: true,
+  });
 
   await client.query(
     `INSERT INTO fs_chunk_embeddings (workspace_id, content_hash, embedding)
      VALUES ($1, '\\x01'::bytea, '[1,2,3]')`,
-    [workspaceId],
+    [workspaceId]
   );
   return root;
 }
@@ -131,8 +175,7 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
     // fs_chunk_embeddings exists only under vector search.
     await setup(client, {
       enableRLS: false,
@@ -158,10 +201,12 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
     await populate(client, OTHER_WS);
     const before = await rowCounts(client, WS);
     const other = await rowCounts(client, OTHER_WS);
-    for (const table of TABLES) expect(before[table], table).toBeGreaterThan(0);
+    for (const table of TABLES) {
+      expect(before[table], table).toBeGreaterThan(0);
+    }
     const bytes = await client.query<{ n: number | string }>(
       `SELECT COALESCE(sum(size_bytes), 0) AS n FROM fs_blobs WHERE workspace_id = $1`,
-      [WS],
+      [WS]
     );
 
     const r = await dropWorkspace(client, WS);
@@ -182,10 +227,19 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
 
   it("is idempotent: a missing or already dropped workspace returns zeros", async () => {
     const zeros = {
-      versionRoots: 0, versions: 0, versionAncestors: 0, versionMerges: 0,
-      entries: 0, blobs: 0, bytes: 0, chunks: 0, chunkEmbeddings: 0,
+      versionRoots: 0,
+      versions: 0,
+      versionAncestors: 0,
+      versionMerges: 0,
+      entries: 0,
+      blobs: 0,
+      bytes: 0,
+      chunks: 0,
+      chunkEmbeddings: 0,
     };
-    expect(await dropWorkspace(client, "drop-workspace-never-created")).toEqual(zeros);
+    expect(await dropWorkspace(client, "drop-workspace-never-created")).toEqual(
+      zeros
+    );
     await populate(client, WS);
     expect((await dropWorkspace(client, WS)).entries).toBeGreaterThan(0);
     expect(await dropWorkspace(client, WS)).toEqual(zeros);
@@ -200,7 +254,7 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
         await dropWorkspace(tx, WS);
         expect(await rowCounts(tx, WS)).toEqual(EMPTY);
         throw new Error("tenant delete failed");
-      }),
+      })
     ).rejects.toThrow("tenant delete failed");
     expect(await rowCounts(client, WS)).toEqual(before);
 
@@ -214,12 +268,12 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
       await tx.query(
         `SELECT set_config('app.workspace_id', $1, true),
                 set_config('statement_timeout', '1234', true)`,
-        [WS],
+        [WS]
       );
       await dropWorkspace(tx, WS);
       const r = await tx.query<{ ws: string; st: string }>(
         `SELECT current_setting('app.workspace_id') AS ws,
-                current_setting('statement_timeout') AS st`,
+                current_setting('statement_timeout') AS st`
       );
       return r.rows[0]!;
     });
@@ -231,10 +285,12 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
     const before = await rowCounts(client, WS);
     await expect(
       client.transaction(async (tx) => {
-        await tx.query(`SELECT set_config('app.workspace_id', $1, true)`, [OTHER_WS]);
+        await tx.query(`SELECT set_config('app.workspace_id', $1, true)`, [
+          OTHER_WS,
+        ]);
         await dropWorkspace(tx, WS);
-      }),
-    ).rejects.toThrow(/scoped to another workspace/);
+      })
+    ).rejects.toThrow(/scoped to another workspace/u);
     expect(await rowCounts(client, WS)).toEqual(before);
   });
 
@@ -246,23 +302,28 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
         client.transaction(async (tx) => {
           await tx.query(`SET TRANSACTION ISOLATION LEVEL ${level}`);
           await dropWorkspace(tx, WS);
-        }),
-      ).rejects.toThrow(/needs READ COMMITTED/);
+        })
+      ).rejects.toThrow(/needs READ COMMITTED/u);
     }
     expect(await rowCounts(client, WS)).toEqual(before);
   });
 
   it("rejects an empty workspace id", async () => {
-    await expect(dropWorkspace(client, "")).rejects.toThrow(/non-empty/);
+    await expect(dropWorkspace(client, "")).rejects.toThrow(/non-empty/u);
   });
 
   it("a handle open on the dropped workspace reads nothing, writes nothing, and init() recreates it empty", async () => {
     const fs = await populate(client, WS);
     const db = await fs.versioned("/databases/1");
+    // Resolved before the drop: its ids are cached.
+    expect(await db.exists("/")).toBe(true);
+    const unused = await fs.versioned("/databases/1");
     await dropWorkspace(client, WS);
 
     // Reads with ids cached before the drop find nothing.
-    await expect(fs.readFile("/readme.md")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.readFile("/readme.md")).rejects.toMatchObject({
+      code: "ENOENT",
+    });
     expect(await fs.exists("/")).toBe(false);
 
     // Every write path fails the way a never-created workspace does and
@@ -270,6 +331,10 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
     await expect(fs.writeFile("/new.md", "x")).rejects.toThrow(GONE);
     await expect(fs.writeFile("/deep/dir/new.md", "x")).rejects.toThrow(GONE);
     await expect(db.writeFile("/knowledge.md", "y")).rejects.toThrow(GONE);
+    // A handle that had not resolved its root finds none.
+    await expect(unused.writeFile("/knowledge.md", "y")).rejects.toMatchObject({
+      code: "ENOTVERSIONED",
+    });
     expect(await rowCounts(client, WS)).toEqual(EMPTY);
 
     const fresh = new PgFileSystem({ db: client, workspaceId: WS });
@@ -288,19 +353,34 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
 
   it("stale handles fail on every write path without leaving rows", async () => {
     await populate(client, WS);
-    const plain = new PgFileSystem({ db: client, workspaceId: WS, historyRetention: "retain" });
+    const plain = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      historyRetention: "retain",
+    });
     await plain.init();
-    await plain.writeFile("/warm.md", "warm"); // fast path armed
-    const quota = new PgFileSystem({ db: client, workspaceId: WS, maxWorkspaceBytes: 1e9 });
+    // fast path armed
+    await plain.writeFile("/warm.md", "warm");
+    const quota = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      maxWorkspaceBytes: 1e9,
+    });
     await quota.init();
     await dropWorkspace(client, WS);
 
-    const attempts: Array<[string, () => Promise<unknown>]> = [
+    const attempts: [string, () => Promise<unknown>][] = [
       ["writeFile fast", () => plain.writeFile("/f.md", "f")],
       ["writeFile tx", () => quota.writeFile("/t.md", "t")],
-      ["writeFileWithBase", () => quota.writeFileWithBase("/w.md", "w", { base: null })],
+      [
+        "writeFileWithBase",
+        () => quota.writeFileWithBase("/w.md", "w", { base: null }),
+      ],
       ["mkdir -p", () => quota.mkdir("/m/n", { recursive: true })],
-      ["transaction", () => quota.transaction((tx) => tx.writeFile("/x.md", "x"))],
+      [
+        "transaction",
+        () => quota.transaction((tx) => tx.writeFile("/x.md", "x")),
+      ],
       ["fork", () => quota.fork("branch")],
       ["freeze", () => plain.freeze()],
     ];
@@ -310,7 +390,11 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
       if (!out.ok) {
         const msg = messageOf(out.error);
         // A path that has to be resolved first (mkdir) sees an empty tree.
-        expect(GONE.test(msg) || (out.error instanceof FsError && out.error.code === "ENOENT"), `${label}: ${msg}`).toBe(true);
+        expect(
+          GONE.test(msg) ||
+            (out.error instanceof FsError && out.error.code === "ENOENT"),
+          `${label}: ${msg}`
+        ).toBe(true);
       }
     }
     expect(await rowCounts(client, WS)).toEqual(EMPTY);
@@ -325,7 +409,7 @@ describe.each(TEST_ADAPTERS)("dropWorkspace [%s]", (_name, factory) => {
         db.transaction(async (tx) => {
           await drizzleDropWorkspace(tx, WS);
           tx.rollback();
-        }),
+        })
       ).rejects.toThrow();
       expect((await rowCounts(client, WS)).fs_entries).toBeGreaterThan(0);
       const r = await db.transaction((tx) => drizzleDropWorkspace(tx, WS));
@@ -362,8 +446,15 @@ describe("dropWorkspace against concurrent writers", () => {
     await clearWorkspace(client, WS);
   });
 
-  async function open(extra: Partial<ConstructorParameters<typeof PgFileSystem>[0]> = {}) {
-    const fs = new PgFileSystem({ db: client, workspaceId: WS, historyRetention: "retain", ...extra });
+  async function open(
+    extra: Partial<ConstructorParameters<typeof PgFileSystem>[0]> = {}
+  ) {
+    const fs = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      historyRetention: "retain",
+      ...extra,
+    });
     await fs.init();
     return fs;
   }
@@ -381,13 +472,17 @@ describe("dropWorkspace against concurrent writers", () => {
     await written.wait;
 
     let done = false;
-    const drop = dropWorkspace(client, WS).then((r) => ((done = true), r));
+    const drop = dropWorkspace(client, WS).then((r) => {
+      done = true;
+      return r;
+    });
     await waitForLockWaiters(client, 1);
     expect(done).toBe(false);
     g.open();
     await holder;
     const r = await drop;
-    expect(r.entries).toBe(3); // "/", a.md, b.md
+    // "/", a.md, b.md
+    expect(r.entries).toBe(3);
     expect(r.blobs).toBe(2);
     expect(await rowCounts(client, WS)).toEqual(EMPTY);
   });
@@ -395,7 +490,8 @@ describe("dropWorkspace against concurrent writers", () => {
   it("writes that queue behind the drop fail once it commits and leave nothing", async () => {
     const fast = await open();
     await fast.writeFile("/a.md", "a");
-    const quota = await open({ maxWorkspaceBytes: 1e9 }); // transactional path
+    // transactional path
+    const quota = await open({ maxWorkspaceBytes: 1e9 });
     const g = gate();
     const dropped = gate();
     const dropper = client.transaction(async (tx) => {
@@ -413,7 +509,7 @@ describe("dropWorkspace against concurrent writers", () => {
       quota.writeFile("/d/e/f.md", "y"),
       quota.mkdir("/m/n", { recursive: true }),
       quota.rm("/a.md"),
-    ].map(settle);
+    ].map((p) => settle<unknown>(p));
     await waitForLockWaiters(client, writes.length);
     g.open();
     await dropper;
@@ -423,7 +519,10 @@ describe("dropWorkspace against concurrent writers", () => {
       if (!out.ok) {
         const e = out.error;
         const msg = messageOf(e);
-        expect(GONE.test(msg) || (e instanceof FsError && e.code === "ENOENT"), msg).toBe(true);
+        expect(
+          GONE.test(msg) || (e instanceof FsError && e.code === "ENOENT"),
+          msg
+        ).toBe(true);
       }
     }
     expect(await rowCounts(client, WS)).toEqual(EMPTY);
@@ -445,7 +544,10 @@ describe("dropWorkspace against concurrent writers", () => {
     expect(r).toMatchObject({ blobs: 0, complete: false });
     g.open();
     await dropper;
-    expect(await fs.collectOrphanBlobs({ minAgeMs: 0 })).toMatchObject({ blobs: 0, complete: true });
+    expect(await fs.collectOrphanBlobs({ minAgeMs: 0 })).toMatchObject({
+      blobs: 0,
+      complete: true,
+    });
     expect(await rowCounts(client, WS)).toEqual(EMPTY);
   });
 
@@ -456,13 +558,18 @@ describe("dropWorkspace against concurrent writers", () => {
     const locked = gate();
     // What collectOrphanBlobs holds for one batch: the guard, exclusive.
     const batch = client.transaction(async (tx) => {
-      await tx.query(`SELECT pg_try_advisory_xact_lock(hashtext($1), -2)`, [WS]);
+      await tx.query(`SELECT pg_try_advisory_xact_lock(hashtext($1), -2)`, [
+        WS,
+      ]);
       locked.open();
       await g.wait;
     });
     await locked.wait;
     let done = false;
-    const drop = dropWorkspace(client, WS).then((r) => ((done = true), r));
+    const drop = dropWorkspace(client, WS).then((r) => {
+      done = true;
+      return r;
+    });
     await waitForLockWaiters(client, 1);
     expect(done).toBe(false);
     g.open();
@@ -480,7 +587,11 @@ describe("dropWorkspace against concurrent writers", () => {
         await open({ chunking: true }),
       ];
       await handles[0]!.writeFile("/seed.md", "seed");
-      const art = new PgFileSystem({ db: client, workspaceId: WS, historyRetention: "retain" });
+      const art = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        historyRetention: "retain",
+      });
       await art.mkdir("/artifacts/1", { recursive: true, versioned: true });
       const artFs = await art.versioned("/artifacts/1");
       await artFs.writeFile("/a.json", "{}");
@@ -490,15 +601,22 @@ describe("dropWorkspace against concurrent writers", () => {
       const loop = async (i: number, fs: PgFileSystem) => {
         for (let n = 0; !stop; n++) {
           const ops = [
-            () => fs.writeFile(`/w${i}/f${n % 5}.md`, `# ${i}-${n}\n\nbody ${n}\n`),
+            () =>
+              fs.writeFile(`/w${i}/f${n % 5}.md`, `# ${i}-${n}\n\nbody ${n}\n`),
             () => fs.writeFile("/seed.md", `seed ${i} ${n}`),
-            () => fs.writeFileWithBase(`/b${i}.md`, `v${n}`, { base: null, resolve: () => ({ content: `m${n}` }) }),
+            () =>
+              fs.writeFileWithBase(`/b${i}.md`, `v${n}`, {
+                base: null,
+                resolve: () => ({ content: `m${n}` }),
+              }),
             () => fs.mkdir(`/d${i}/${n % 3}`, { recursive: true }),
             () => fs.rm(`/w${i}`, { recursive: true, force: true }),
             () => fs.cp("/seed.md", `/copy${i}.md`),
           ];
-          const out = await settle(ops[n % ops.length]!());
-          if (!out.ok) errors.push(out.error);
+          const out = await settle<unknown>(ops[n % ops.length]!());
+          if (!out.ok) {
+            errors.push(out.error);
+          }
           await sleep(Math.random() * 3);
         }
       };
@@ -507,8 +625,12 @@ describe("dropWorkspace against concurrent writers", () => {
         loop(9, artFs),
         (async () => {
           while (!stop) {
-            const out = await settle(handles[0]!.collectOrphanBlobs({ minAgeMs: 0, lockTimeoutMs: 20 }));
-            if (!out.ok) errors.push(out.error);
+            const out = await settle(
+              handles[0]!.collectOrphanBlobs({ minAgeMs: 0, lockTimeoutMs: 20 })
+            );
+            if (!out.ok) {
+              errors.push(out.error);
+            }
             await sleep(5);
           }
         })(),
@@ -522,12 +644,15 @@ describe("dropWorkspace against concurrent writers", () => {
 
       for (const e of errors) {
         const msg = messageOf(e);
-        expect(msg).not.toMatch(/deadlock/i);
+        expect(msg).not.toMatch(/deadlock/iu);
         const expected =
           GONE.test(msg) ||
           // A versioned-folder handle, once it has forgotten its version,
           // finds no root: what a never-created versioned folder answers.
-          (e instanceof FsError && ["ENOENT", "EEXIST", "ENOTDIR", "ENOTVERSIONED"].includes(e.code)) ||
+          (e instanceof FsError &&
+            ["ENOENT", "EEXIST", "ENOTDIR", "ENOTVERSIONED"].includes(
+              e.code
+            )) ||
           (e instanceof Error && e.name === "FsWriteConflictError");
         expect(expected, msg).toBe(true);
       }
@@ -537,7 +662,7 @@ describe("dropWorkspace against concurrent writers", () => {
 });
 
 describe("dropWorkspace under RLS", () => {
-  const ROLE = "bashgres_drop_rls_test";
+  const ROLE = `bashgres_drop_rls_test_${WORKER_TAG}`;
   const RLS_TABLES = TABLES;
   let sql: ReturnType<typeof createTestSql>;
   let client: SqlClient;
@@ -588,9 +713,11 @@ describe("dropWorkspace under RLS", () => {
       for (const table of RLS_TABLES) {
         await client.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
         await client.query(`ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY`);
-        await client.query(`REVOKE ALL ON ${table} FROM ${ROLE}`).catch(() => undefined);
+        await client
+          .query(`REVOKE ALL ON ${table} FROM ${ROLE}`)
+          .catch(() => {});
       }
-      await client.query(`DROP ROLE IF EXISTS ${ROLE}`).catch(() => undefined);
+      await client.query(`DROP ROLE IF EXISTS ${ROLE}`).catch(() => {});
     } finally {
       await clearWorkspace(client, WS);
       await clearWorkspace(client, OTHER_WS);
@@ -603,10 +730,12 @@ describe("dropWorkspace under RLS", () => {
     await expect(
       client.transaction(async (tx) => {
         await tx.query(`SET LOCAL ROLE ${ROLE}`);
-        await tx.query(`SELECT set_config('app.workspace_id', $1, true)`, [OTHER_WS]);
+        await tx.query(`SELECT set_config('app.workspace_id', $1, true)`, [
+          OTHER_WS,
+        ]);
         await dropWorkspace(tx, WS);
-      }),
-    ).rejects.toThrow(/scoped to another workspace/);
+      })
+    ).rejects.toThrow(/scoped to another workspace/u);
     expect(await rowCounts(client, WS)).toEqual(before);
   });
 

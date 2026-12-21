@@ -5,6 +5,171 @@ version and the target, oldest first.
 
 ---
 
+# 4.2 → 5.0
+
+Breaking: a UTF-8 database is required, bytes that are text are now stored
+as text, the just-bash adapter needs just-bash 3.6 or later,
+`versioned(path)` no longer throws for a path that is not a version root
+(the handle's first call does), and `merge` / `writeFileWithBase`
+resolvers run unlocked and may be called twice. No schema
+migration: `setup()` and the Drizzle schema add only the opt-in trigram
+index below, and every existing row keeps working. Most calls now cost one
+round trip (writes, version ops, merges, grep, history, diffs), with the
+same results; nothing to change for that beyond the `pg` and wrapper notes.
+
+- just-bash 3.6 or later is required (peer dependency `>=3.6.0`; 2.x and
+  3.0 to 3.4 fail the adapter's tests). Upgrade it with bash-gres.
+- With just-bash 3 under Bun, defense in depth (on by default) blocks the
+  database driver while a script runs. Either keep `new Bash({ fs,
+  defenseInDepth: false })`, or pass `runIo: trustedIo` (from
+  `bash-gres/just-bash`) to every `PgFileSystem` a `Bash` uses. Without
+  either, a command fails with "a sandbox blocked the database driver".
+  `createGrepCommand` and `createReadCommands` take `{ fs }`, the session's
+  filesystem: with defense in depth on, commands see it through a wrapper.
+- node-postgres: the `pg` peer dependency is now `>=8.23.0`. Create the pool
+  with `new pg.Pool({ ..., pipeline: true })` so a call sends its
+  transaction, settings, query and commit in one round trip; without it the
+  pool still works, at up to three round trips per call.
+- Custom `SqlClient` adapters and wrappers (tracing, metrics) keep working:
+  the new `queryWithSettings` method is optional. A wrapper that does not
+  forward it makes every read take the slower `transaction()` path, so
+  forward it with all four arguments, `plan` included, and return its
+  result unchanged (`settingsRow` included). A wrapper that forwards it but
+  drops `plan` now fails writes with an error instead of running them
+  without their locks.
+- Custom `SqlClient` adapters, wrappers and `runIo`: a transaction now
+  sends some statements without waiting for the one before (its first
+  statements behind its settings statement; `mkdir` with `versioned`,
+  `rm` with `deleteVersionRoot`). The server runs them in the order they
+  were sent, so the transaction client must accept a `query` while an
+  earlier one is pending and send them in call order (postgres.js, `pg`,
+  Bun SQL and Drizzle do: `pg` queues them). A custom `runIo` must call
+  `io` in the order calls arrive, synchronously, as `trustedIo` does; one
+  that queues calls with uneven delays (a semaphore, a rate limiter) can
+  reorder them.
+- New: `fs.grep(pattern, options)`, `fs.grepCount()` and `fs.grepFiles()`,
+  GNU grep semantics (`-G`/`-E`/`-F`, `-i -w -x -v -o -b`, context, `-m`) in
+  one statement; a malformed pattern throws `GrepPatternError` (exported).
+  `createGrepCommand({ fs })` from `bash-gres/just-bash` replaces the
+  session's `grep` with it (README "Grep").
+- Optional: `setup(client, { enableTrigramSearch: true })` (Drizzle:
+  `createSchema({ enableTrigramSearch: true })` and the same option to
+  `preMigrationSQL()`) creates the `pg_trgm` and `btree_gin` extensions and
+  a GIN index on `fs_blobs (workspace_id, content)`, which grep starts from
+  when a pattern holds three letters or digits in a row. Without it grep
+  reads the files in scope.
+- bash-gres needs a UTF-8 database: `setup()` and the Drizzle
+  `preMigrationSQL()` now refuse any other server encoding, before they
+  create anything. Check with `SHOW server_encoding;`; a database in
+  another encoding must be recreated with `ENCODING 'UTF8'` and its data
+  moved (`pg_dump` / `pg_restore`).
+- Text or binary now follows from a file's bytes, not from the type
+  written: valid UTF-8 without a NUL byte is stored as text, also when
+  written as a `Uint8Array` (before: always binary, so grep, `textSearch`,
+  semantic search and the chunk index skipped it). A string holding a NUL
+  byte is stored as binary instead of failing the write. `readFileBuffer`
+  returns the same bytes as before. One visible change: such bytes that
+  start with a UTF-8 byte-order mark now read back with it through
+  `readFile` (`"\uFEFF..."`), as `TextDecoder` with `ignoreBOM` gives; strip
+  it in the host if needed.
+- Optional, once per workspace: `await fs.convertTextBlobs()` stores the
+  blobs earlier releases wrote as binary but whose bytes are text as text.
+  It needs a handle on the whole workspace (no `mount`, `exclude` or
+  `rootDir`). Each transaction reads up to 1000 binary blobs or 16 MiB
+  (`{ batchSize }`), so a run reads every binary blob once; it is safe to
+  re-run and to run beside writes, and returns `{ blobs, bytes }`. On a
+  handle with `chunking` it also chunks them.
+- `FsStat` has a new optional `identity` (workspace, handle version, path):
+  just-bash 3's `cp` and `mv` need it to overwrite a file. Hosts that wrap
+  `stat` must pass it through.
+- Optional, for just-bash sessions: two new `PgFileSystem` options, both
+  off by default. `commandDirs: false` makes `/bin`, `/usr/bin` and every
+  path under them not exist for the handle (reads `ENOENT` without a query,
+  writes `ENOENT`), so just-bash skips the 2 to 3 lookups it makes before
+  every command; skip it if the host stores files there. `statCacheMs`
+  (0 to 1000) lets a directory listing answer `exists` / `stat` / `lstat`
+  of its children for that many milliseconds: a write through any
+  `PgFileSystem` of the workspace in the process (or `dropWorkspace`)
+  drops it at once, a write from another process is seen once it expires.
+  It also keeps each `exists` / `stat` / `lstat` answer for that long, so a
+  path stat'ed twice (`cp`, `mv`) costs one query. Not used inside
+  `transaction()`. A `dropWorkspace` inside your own transaction is seen
+  once it returns, before your COMMIT; a listing read in between is served
+  until it expires. Recommended for agent sessions: `{ commandDirs: false,
+  statCacheMs: 100 }`.
+- With `statCacheMs`, `readdir` / `readdirWithFileTypes` / `readdirWithStats`
+  answer from a cached listing too, and listing a directory right after its
+  parent (a walk: `ls -R`, `find`, `du`) fetches the parent's whole subtree
+  in that statement when it holds up to 2000 entry rows, caching a listing
+  for every directory in it. Same results.
+- New `PgFileSystem.prefetchFiles(paths)`: fetches many files in one
+  statement for the reads that follow (with `statCacheMs`; a no-op
+  without), up to 1000 paths and 1 MiB (a file over 512 KiB is left to its
+  read). Never fails for a path. It returns `release`: call it when the
+  reads are done to free the content. `createReadCommands({ fs })` from
+  `bash-gres/just-bash` wraps just-bash's `cat head tail wc sort diff cut nl
+  md5sum sha256sum` with it, so `cat *.ts` and `xargs cat` cost one read
+  query: add `...createReadCommands({ fs })` to `customCommands`.
+- Fix: `writeFile` / `appendFile` now honor a byte encoding (`"binary"`,
+  `"latin1"`, `"base64"`, `"hex"`) given with a string. just-bash's
+  redirects write a command's byte output as a `"binary"` string, which was
+  stored re-encoded as UTF-8: `cat x.bin > y` corrupted bytes over 0x7F.
+  Files written so are now byte-exact; files written earlier stay as they
+  are.
+- Fix: `createGrepCommand`'s fallback to the built-in grep kept its output
+  bytes only when they were valid UTF-8; binary output now passes through
+  unchanged.
+- `stat` of a symlink now looks each hop up the way `stat` looks up its
+  path, so the hops of concurrent `stat` calls share a query. Same results.
+- `writeFileWithBase`: a conflict is decided in one statement, and a
+  resolver now runs with nothing locked, its merged content written only if
+  the file still holds what it saw (2 statements instead of 7). If another
+  write lands meanwhile, the resolver is called again with the newer `ours`
+  (under the lock, as before). Make resolvers safe to call twice: one that
+  prompts a user may prompt again.
+- `merge({ resolve })`: the resolver now runs with nothing locked (2
+  statements instead of a 6-round-trip transaction). A write to the
+  destination no longer waits for the resolver, and is kept; a conflict it
+  changed is asked about again with the newer `ours`. Make resolvers safe to
+  call twice. To keep the destination locked through the resolver, run the
+  merge inside `fs.transaction()`.
+- `versioned(path)` makes no query: the handle looks its root up with its
+  first call (one round trip fewer). A path that is not a version root now
+  fails `ENOTVERSIONED` on that first call, not on `versioned()` itself.
+  Code that probes with `await fs.versioned(p)` in a `try` must probe with
+  a call on the handle instead (`(await fs.versioned(p)).readdir("/")`
+  rejects with `ENOTVERSIONED`). `versioned("/")` on a workspace that was
+  never initialised no longer throws: the handle behaves like a plain
+  handle on it (reads fail "does not exist … Call init()", `init()` creates
+  it).
+- `realpath` looks its path up the way `stat` does: with `statCacheMs` a
+  path in a cached listing costs no query, and only a symlink reads
+  further. Same results.
+- `appendFile` with a `Uint8Array` that is valid UTF-8 (shell redirects:
+  `echo x >> f`) appends in one statement, as a string does; a character
+  split across two appends still reads back whole. Same results.
+- Fix: `diffStream` skipped or repeated rows when paths sort differently
+  as text than as ltree (`/a-c` and `/ab`, `/B` and `/a`): batches now page
+  in ltree order. `diffStream` and `versionDiffStream` also no longer end
+  with an empty batch (one statement fewer when the last batch is full).
+  The full diff and the order within a batch are unchanged.
+- `backfillChunks()` no longer runs in one transaction: one statement reads
+  the blobs to chunk (a re-run with nothing to do is one round trip) and
+  one more inserts their rows; rows past one insert (4000 chunks or
+  16 MiB) still go in one transaction. A blob deleted between the two is
+  skipped, and the returned `blobs` / `chunks` count what the read found.
+- Fix: on node-postgres and Bun SQL, `backfillChunks()` and
+  `indexChunkEmbeddings()` could resolve before their insert committed,
+  so a search right after could miss the rows. They now resolve after
+  COMMIT.
+- Fewer round trips, same results: `promoteTo` under `"discard"` (1
+  statement; with `dropPrevious`, one transaction), `compactHistory` (2
+  statements in its transaction), `sweepHistory` (3), `mkdir` with
+  `versioned: true`, `rm` with `deleteVersionRoot`, and every
+  `transaction()` on a pipelining driver.
+
+---
+
 # 4.1 → 4.2
 
 Additive: no schema change, no migration, no change to any option default.

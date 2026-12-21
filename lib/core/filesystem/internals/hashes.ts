@@ -1,4 +1,4 @@
-import { createHash } from "crypto";
+import { createHash } from "node:crypto";
 
 export function sha256(bytes: Uint8Array): Uint8Array {
   return new Uint8Array(createHash("sha256").update(bytes).digest());
@@ -14,14 +14,47 @@ export interface PreparedBlob {
   binary: Uint8Array | null;
 }
 
+/** Strict UTF-8, BOM kept: decoding must give back the very bytes. */
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** A string is stored as text unless it holds a NUL (Postgres text cannot). */
+export function isTextString(content: string): boolean {
+  return !content.includes("\0");
+}
+
+/** `bytes` as the text `prepareBlob` stores them as, null when binary. */
+export function bytesText(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) {
+    return null;
+  }
+  try {
+    return UTF8.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Content as a blob row. Text or binary follows from the bytes, never from
+ * the type given, as GNU grep tells a text file: valid UTF-8 without a NUL
+ * byte is text (the `content` column: grep, search and chunks read it),
+ * anything else binary (Postgres text cannot hold NUL). Blobs are keyed by
+ * the hash of the bytes, so the same bytes must always make the same row.
+ */
 export function prepareBlob(content: string | Uint8Array): PreparedBlob {
-  const isText = typeof content === "string";
-  const bytes = isText ? new TextEncoder().encode(content) : content;
+  const bytes =
+    typeof content === "string" ? new TextEncoder().encode(content) : content;
+  let text: string | null = null;
+  if (typeof content !== "string") {
+    text = bytesText(bytes);
+  } else if (isTextString(content)) {
+    text = content;
+  }
   return {
     hash: sha256(bytes),
     sizeBytes: bytes.byteLength,
-    text: isText ? content : null,
-    binary: isText ? null : content,
+    text,
+    binary: text === null ? bytes : null,
   };
 }
 
@@ -36,13 +69,21 @@ export function hexToBytes(hex: string): Uint8Array {
 
 export function blobHashEqual(
   a: Uint8Array | null,
-  b: Uint8Array | null,
+  b: Uint8Array | null
 ): boolean {
-  if (a === null && b === null) return true;
-  if (a === null || b === null) return false;
-  if (a.byteLength !== b.byteLength) return false;
+  if (a === null && b === null) {
+    return true;
+  }
+  if (a === null || b === null) {
+    return false;
+  }
+  if (a.byteLength !== b.byteLength) {
+    return false;
+  }
   for (let i = 0; i < a.byteLength; i++) {
-    if (a[i] !== b[i]) return false;
+    if (a[i] !== b[i]) {
+      return false;
+    }
   }
   return true;
 }

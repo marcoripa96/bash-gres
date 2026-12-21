@@ -7,12 +7,12 @@ const MINI_ASCII = `██████╗  ██████╗
 
 export function Footer() {
   return (
-    <footer className="border-t border-border/50 mt-8">
-      <div className="max-w-[1400px] mx-auto px-6 lg:px-8 py-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <pre className="font-mono text-[4px] leading-[1.1] text-muted select-none">
+    <footer className="border-border/50 mt-8 border-t">
+      <div className="mx-auto flex max-w-[1400px] flex-col items-start justify-between gap-4 px-6 py-10 sm:flex-row sm:items-center lg:px-8">
+        <pre className="text-muted font-mono text-[4px] leading-[1.1] select-none">
           {MINI_ASCII}
         </pre>
-        <div className="flex items-center gap-6 text-sm text-muted-foreground">
+        <div className="text-muted-foreground flex items-center gap-6 text-sm">
           <a
             href="https://www.npmjs.com/package/bash-gres"
             className="hover:text-foreground transition-colors"

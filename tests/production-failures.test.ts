@@ -1,16 +1,23 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
+import { Pool } from "pg";
 import type postgres from "postgres";
-import pg from "pg";
+
+import { createNodePgClient } from "../lib/adapters/node-postgres/index.js";
+import { createPostgresClient } from "../lib/adapters/postgres/index.js";
+import { PgFileSystem } from "../lib/core/filesystem.js";
+import { FsError } from "../lib/core/types.js";
+import type { SqlClient } from "../lib/core/types.js";
 import { ensureSetup } from "./global-setup.js";
 import { createTestSql, resetWorkspace } from "./helpers.js";
-import { createPostgresClient } from "../lib/adapters/postgres/index.js";
-import { createNodePgClient } from "../lib/adapters/node-postgres/index.js";
-import { PgFileSystem } from "../lib/core/filesystem.js";
-import { FsError, type SqlClient } from "../lib/core/types.js";
-
-const TEST_DB_URL =
-  process.env["TEST_DATABASE_URL"] ??
-  "postgres://postgres:postgres@localhost:5433/bashgres_test";
+import { TEST_DB_URL, WORKER_TAG } from "./test-db.js";
 
 const RLS_TABLES = [
   "fs_versions",
@@ -51,8 +58,8 @@ describe("production failure modes", () => {
 
       await Promise.all(
         Array.from({ length: N }, (_, i) =>
-          fs.writeFile(`/file-${i}.txt`, `content-${i}`),
-        ),
+          fs.writeFile(`/file-${i}.txt`, `content-${i}`)
+        )
       );
 
       for (let i = 0; i < N; i++) {
@@ -77,8 +84,8 @@ describe("production failure modes", () => {
 
       await Promise.all(
         Array.from({ length: 12 }, () =>
-          fs.mkdir("/a/b/c/d/e", { recursive: true }),
-        ),
+          fs.mkdir("/a/b/c/d/e", { recursive: true })
+        )
       );
 
       const stat = await fs.stat("/a/b/c/d/e");
@@ -92,14 +99,16 @@ describe("production failure modes", () => {
       // Seed
       await Promise.all(
         Array.from({ length: 10 }, (_, i) =>
-          fs.writeFile(`/seed-${i}.txt`, `seed-${i}`),
-        ),
+          fs.writeFile(`/seed-${i}.txt`, `seed-${i}`)
+        )
       );
 
       const ops: Promise<unknown>[] = [];
       for (let i = 0; i < 10; i++) {
-        ops.push(fs.writeFile(`/new-${i}.txt`, `new-${i}`));
-        ops.push(fs.readFile(`/seed-${i}.txt`));
+        ops.push(
+          fs.writeFile(`/new-${i}.txt`, `new-${i}`),
+          fs.readFile(`/seed-${i}.txt`)
+        );
       }
       const results = await Promise.all(ops);
 
@@ -122,7 +131,7 @@ describe("production failure modes", () => {
     // queries under a dedicated NOBYPASSRLS role via `SET LOCAL ROLE`.
     const wsA = "ws-rls-a";
     const wsB = "ws-rls-b";
-    const ROLE = "bashgres_rls_test";
+    const ROLE = `bashgres_rls_test_${WORKER_TAG}`;
 
     async function setRls(enable: boolean): Promise<void> {
       for (const table of RLS_TABLES) {
@@ -143,11 +152,9 @@ describe("production failure modes", () => {
           `);
         } else {
           await client.query(
-            `ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`,
+            `ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`
           );
-          await client.query(
-            `ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY`,
-          );
+          await client.query(`ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY`);
         }
       }
     }
@@ -161,7 +168,9 @@ describe("production failure modes", () => {
         END $$;
       `);
       for (const table of RLS_TABLES) {
-        await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ${table} TO ${ROLE}`);
+        await client.query(
+          `GRANT SELECT, INSERT, UPDATE, DELETE ON ${table} TO ${ROLE}`
+        );
       }
 
       await resetWorkspace(client, wsA);
@@ -186,9 +195,9 @@ describe("production failure modes", () => {
         for (const table of RLS_TABLES) {
           await client
             .query(`REVOKE ALL ON ${table} FROM ${ROLE}`)
-            .catch(() => undefined);
+            .catch(() => {});
         }
-        await client.query(`DROP ROLE IF EXISTS ${ROLE}`).catch(() => undefined);
+        await client.query(`DROP ROLE IF EXISTS ${ROLE}`).catch(() => {});
       }
     });
 
@@ -196,7 +205,7 @@ describe("production failure modes", () => {
     async function selectAsRole<T>(
       gucWorkspace: string | null,
       query: string,
-      params: (string | number)[] = [],
+      params: (string | number)[] = []
     ): Promise<T[]> {
       const result = await client.transaction(async (tx) => {
         await tx.query(`SET LOCAL ROLE ${ROLE}`);
@@ -213,7 +222,7 @@ describe("production failure modes", () => {
     it("a query with no app.workspace_id GUC sees no rows", async () => {
       const rows = await selectAsRole<{ workspace_id: string }>(
         null,
-        "SELECT workspace_id FROM fs_entries",
+        "SELECT workspace_id FROM fs_entries"
       );
       expect(rows.length).toBe(0);
     });
@@ -222,7 +231,7 @@ describe("production failure modes", () => {
       const rows = await selectAsRole<{ count: string }>(
         wsB,
         "SELECT count(*)::text AS count FROM fs_entries WHERE workspace_id = $1",
-        [wsA],
+        [wsA]
       );
       expect(rows[0]?.count).toBe("0");
     });
@@ -231,7 +240,7 @@ describe("production failure modes", () => {
       const rows = await selectAsRole<{ count: string }>(
         wsB,
         "SELECT count(*)::text AS count FROM fs_blobs WHERE workspace_id = $1",
-        [wsA],
+        [wsA]
       );
       expect(rows[0]?.count).toBe("0");
     });
@@ -240,7 +249,7 @@ describe("production failure modes", () => {
       const rows = await selectAsRole<{ count: string }>(
         wsA,
         "SELECT count(*)::text AS count FROM fs_entries WHERE workspace_id = $1",
-        [wsA],
+        [wsA]
       );
       expect(Number(rows[0]?.count)).toBeGreaterThan(0);
     });
@@ -254,9 +263,9 @@ describe("production failure modes", () => {
           ]);
           await tx.query(
             "INSERT INTO fs_versions (workspace_id, label) VALUES ($1, $2)",
-            [wsA, "smuggled"],
+            [wsA, "smuggled"]
           );
-        }),
+        })
       ).rejects.toThrow();
     });
 
@@ -273,25 +282,25 @@ describe("production failure modes", () => {
   // --------------------------------------------------------------------------
 
   describe("DB disconnect mid-transaction", () => {
-    // Backed by node-postgres because pg.Pool handles a killed PoolClient
+    // Backed by node-postgres because Pool handles a killed PoolClient
     // cleanly (release(true) discards the bad client). postgres.js leaves a
     // null-socket race after pg_terminate_backend that surfaces as an
     // unhandled error on the next event-loop tick.
     const ws = "ws-disconnect";
-    let pool: pg.Pool;
+    let pool: Pool;
     let pgClient: SqlClient;
 
     beforeAll(async () => {
-      pool = new pg.Pool({ connectionString: TEST_DB_URL });
+      pool = new Pool({ connectionString: TEST_DB_URL });
       // pg_terminate_backend causes the underlying pg.Client to emit 'error'
       // asynchronously after the in-flight query has already rejected. The
       // pool only listens on idle clients, so without this the event surfaces
       // as an unhandled exception. Attach a noop listener per physical
       // connection.
-      pool.on("connect", (client) => {
-        client.on("error", () => undefined);
+      pool.on("connect", (conn) => {
+        conn.on("error", () => {});
       });
-      pool.on("error", () => undefined);
+      pool.on("error", () => {});
       pgClient = createNodePgClient(pool);
     });
 
@@ -309,7 +318,7 @@ describe("production failure modes", () => {
           await tx.query("SELECT pg_terminate_backend(pg_backend_pid())");
           // Unreachable: the backend is dead.
           await tx.query("SELECT 1");
-        }),
+        })
       ).rejects.toThrow();
     });
 
@@ -318,17 +327,17 @@ describe("production failure modes", () => {
         pgClient.transaction(async (tx) => {
           await tx.query(
             "INSERT INTO fs_versions (workspace_id, label) VALUES ($1, $2)",
-            [ws, "killme"],
+            [ws, "killme"]
           );
           await tx.query("SELECT pg_terminate_backend(pg_backend_pid())");
-        }),
+        })
       ).rejects.toThrow();
 
       // Verify rollback persisted nothing — query via the original client so
       // we exercise both connections.
       const r = await client.query(
         "SELECT 1 FROM fs_versions WHERE workspace_id = $1 AND label = $2",
-        [ws, "killme"],
+        [ws, "killme"]
       );
       expect(r.rowCount).toBe(0);
     });
@@ -373,7 +382,8 @@ describe("production failure modes", () => {
 
       // Build 12 MiB of repeating ASCII so we can verify by length + sampling.
       // Use a 1 KiB chunk so it divides 12 MiB cleanly.
-      const chunk = "0123456789abcdef".repeat(64); // 1 KiB
+      // 1 KiB
+      const chunk = "0123456789abcdef".repeat(64);
       const text = chunk.repeat(TWELVE_MB / chunk.length);
       expect(text.length).toBe(TWELVE_MB);
 
@@ -408,7 +418,9 @@ describe("production failure modes", () => {
       const buf = new Uint8Array(TWELVE_MB);
       // Patterned bytes within the printable ASCII range so readFileRange
       // (which decodes UTF-8) round-trips cleanly.
-      for (let i = 0; i < TWELVE_MB; i++) buf[i] = 0x41 + (i % 26);
+      for (let i = 0; i < TWELVE_MB; i++) {
+        buf[i] = 0x41 + (i % 26);
+      }
 
       await fs.writeFile("/big.bin", buf);
 
@@ -420,7 +432,7 @@ describe("production failure modes", () => {
         const slice = await fs.readFileRange("/big.bin", { offset, limit: 26 });
         let expected = "";
         for (let i = 0; i < 26; i++) {
-          expected += String.fromCharCode(0x41 + ((offset + i) % 26));
+          expected += String.fromCodePoint(0x41 + ((offset + i) % 26));
         }
         expect(slice).toBe(expected);
       }
@@ -437,7 +449,7 @@ describe("production failure modes", () => {
 
       const tooBig = "x".repeat(TWELVE_MB + 1);
       await expect(fs.writeFile("/oversized.txt", tooBig)).rejects.toThrow(
-        /too large/i,
+        /too large/iu
       );
 
       // Verify nothing was persisted under the file's parent.
@@ -458,7 +470,7 @@ describe("production failure modes", () => {
 
       // 9 bytes pushes us 1 byte over the limit.
       await expect(fs.appendFile("/grow.txt", "123456789")).rejects.toThrow(
-        /too large/i,
+        /too large/iu
       );
 
       const stat = await fs.stat("/grow.txt");

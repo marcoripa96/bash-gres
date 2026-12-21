@@ -1,12 +1,20 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import type {
   TraceEvent,
   TraceOpEvent,
   TraceQueryEvent,
 } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "trace-workspace";
@@ -28,8 +36,7 @@ describe.each(TEST_ADAPTERS)("trace [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
   });
 
   afterAll(async () => {
@@ -63,7 +70,9 @@ describe.each(TEST_ADAPTERS)("trace [%s]", (_name, factory) => {
     const qs = queries(events);
     expect(qs.length).toBeGreaterThan(0);
     expect(op!.queries).toBe(qs.length);
-    for (const q of qs) expect(q.op).toEqual({ id: op!.id, name: "readFile" });
+    for (const q of qs) {
+      expect(q.op).toEqual({ id: op!.id, name: "readFile" });
+    }
   });
 
   it("keeps concurrent calls apart", async () => {
@@ -110,7 +119,7 @@ describe.each(TEST_ADAPTERS)("trace [%s]", (_name, factory) => {
   });
 
   it("reports errors on both the op and the failing call", async () => {
-    await expect(fs.readFile("/missing.txt")).rejects.toThrow(/ENOENT/);
+    await expect(fs.readFile("/missing.txt")).rejects.toThrow(/ENOENT/u);
     const [op] = ops(events);
     expect(op!.name).toBe("readFile");
     expect(op!.error).toBeDefined();

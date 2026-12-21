@@ -4,24 +4,22 @@ export default function SchemaPage() {
   return (
     <div className="space-y-10">
       <header>
-        <h1 className="text-3xl md:text-4xl tracking-tighter font-semibold">
+        <h1 className="text-3xl font-semibold tracking-tighter md:text-4xl">
           Schema & Setup
         </h1>
-        <p className="mt-3 text-muted-foreground leading-relaxed">
+        <p className="text-muted-foreground mt-3 leading-relaxed">
           BashGres stores versioned filesystem state across small relational
           tables: version roots, version labels, ancestor closure rows, entries,
           and deduplicated blobs. Paths use PostgreSQL{" "}
-          <code className="font-mono text-foreground/80">ltree</code>, and RLS
+          <code className="text-foreground/80 font-mono">ltree</code>, and RLS
           isolates every table by workspace.
         </p>
       </header>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          setup()
-        </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          The <code className="font-mono text-foreground/80">setup()</code>{" "}
+        <h2 className="text-xl font-semibold tracking-tight">setup()</h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          The <code className="text-foreground/80 font-mono">setup()</code>{" "}
           function creates everything idempotently. Safe to call on every
           startup. It works with both adapters.
         </p>
@@ -39,49 +37,65 @@ await setup(sql, {
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          SetupOptions
-        </h2>
+        <h2 className="text-xl font-semibold tracking-tight">SetupOptions</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-border/50 text-left">
-                <th className="py-2 pr-4 font-mono font-medium text-foreground/80">Option</th>
-                <th className="py-2 pr-4 font-mono font-medium text-foreground/80">Type</th>
-                <th className="py-2 pr-4 font-mono font-medium text-foreground/80">Default</th>
-                <th className="py-2 font-medium text-foreground/80">Description</th>
+              <tr className="border-border/50 border-b text-left">
+                <th className="text-foreground/80 py-2 pr-4 font-mono font-medium">
+                  Option
+                </th>
+                <th className="text-foreground/80 py-2 pr-4 font-mono font-medium">
+                  Type
+                </th>
+                <th className="text-foreground/80 py-2 pr-4 font-mono font-medium">
+                  Default
+                </th>
+                <th className="text-foreground/80 py-2 font-medium">
+                  Description
+                </th>
               </tr>
             </thead>
             <tbody className="text-muted-foreground">
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">enableRLS</td>
                 <td className="py-2 pr-4 font-mono">boolean</td>
                 <td className="py-2 pr-4 font-mono">true</td>
-                <td className="py-2">Enable Row-Level Security for workspace isolation</td>
+                <td className="py-2">
+                  Enable Row-Level Security for workspace isolation
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">enableFullTextSearch</td>
                 <td className="py-2 pr-4 font-mono">boolean</td>
                 <td className="py-2 pr-4 font-mono">true</td>
-                <td className="py-2">Create BM25 index on content (requires pg_textsearch)</td>
+                <td className="py-2">
+                  Create BM25 index on content (requires pg_textsearch)
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">enableVectorSearch</td>
                 <td className="py-2 pr-4 font-mono">boolean</td>
                 <td className="py-2 pr-4 font-mono">false</td>
-                <td className="py-2">Add embedding column and HNSW index (requires pgvector)</td>
+                <td className="py-2">
+                  Add embedding column and HNSW index (requires pgvector)
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">embeddingDimensions</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2 pr-4 font-mono">-</td>
-                <td className="py-2">Vector dimensions (required when enableVectorSearch is true)</td>
+                <td className="py-2">
+                  Vector dimensions (required when enableVectorSearch is true)
+                </td>
               </tr>
               <tr>
                 <td className="py-2 pr-4 font-mono">skipExtensions</td>
                 <td className="py-2 pr-4 font-mono">boolean</td>
                 <td className="py-2 pr-4 font-mono">false</td>
-                <td className="py-2">Skip CREATE EXTENSION if extensions already exist</td>
+                <td className="py-2">
+                  Skip CREATE EXTENSION if extensions already exist
+                </td>
               </tr>
             </tbody>
           </table>
@@ -89,17 +103,16 @@ await setup(sql, {
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          Table Schema
-        </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <h2 className="text-xl font-semibold tracking-tight">Table Schema</h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
           The core tables separate the workspace isolation boundary from the
           versioning boundary. A version root is usually{" "}
-          <code className="font-mono text-foreground/80">/</code>, but a
+          <code className="text-foreground/80 font-mono">/</code>, but a
           directory created with{" "}
-          <code className="font-mono text-foreground/80">versioned: true</code>{" "}
+          <code className="text-foreground/80 font-mono">versioned: true</code>{" "}
           gets its own row in{" "}
-          <code className="font-mono text-foreground/80">fs_version_roots</code>.
+          <code className="text-foreground/80 font-mono">fs_version_roots</code>
+          .
         </p>
         <CodeBlock
           lang="sql"
@@ -179,15 +192,17 @@ CREATE TABLE fs_chunk_embeddings (
     PRIMARY KEY (workspace_id, content_hash)
 );`}
         />
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          <code className="font-mono text-foreground/80">fs_versions.label</code>{" "}
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          <code className="text-foreground/80 font-mono">
+            fs_versions.label
+          </code>{" "}
           is unique per version root, so two versioned directories in the same
           workspace can both have labels like{" "}
-          <code className="font-mono text-foreground/80">main</code> and{" "}
-          <code className="font-mono text-foreground/80">draft</code>. See{" "}
+          <code className="text-foreground/80 font-mono">main</code> and{" "}
+          <code className="text-foreground/80 font-mono">draft</code>. See{" "}
           <a
             href="/docs/versioning"
-            className="underline underline-offset-2 hover:text-foreground transition-colors"
+            className="hover:text-foreground underline underline-offset-2 transition-colors"
           >
             Versioning
           </a>{" "}
@@ -200,42 +215,71 @@ CREATE TABLE fs_chunk_embeddings (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-border/50 text-left">
-                <th className="py-2 pr-4 font-mono font-medium text-foreground/80">Index</th>
-                <th className="py-2 pr-4 font-medium text-foreground/80">Type</th>
-                <th className="py-2 font-medium text-foreground/80">Purpose</th>
+              <tr className="border-border/50 border-b text-left">
+                <th className="text-foreground/80 py-2 pr-4 font-mono font-medium">
+                  Index
+                </th>
+                <th className="text-foreground/80 py-2 pr-4 font-medium">
+                  Type
+                </th>
+                <th className="text-foreground/80 py-2 font-medium">Purpose</th>
               </tr>
             </thead>
             <tbody className="text-muted-foreground">
-              <tr className="border-b border-border/30">
-                <td className="py-2 pr-4 font-mono">idx_fs_entries_path_gist</td>
+              <tr className="border-border/30 border-b">
+                <td className="py-2 pr-4 font-mono">
+                  idx_fs_entries_path_gist
+                </td>
                 <td className="py-2 pr-4">GiST</td>
-                <td className="py-2">Subtree scans for directory listing, walk, glob, usage, and diff</td>
+                <td className="py-2">
+                  Subtree scans for directory listing, walk, glob, usage, and
+                  diff
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
-                <td className="py-2 pr-4 font-mono">unique_workspace_version_root_label</td>
+              <tr className="border-border/30 border-b">
+                <td className="py-2 pr-4 font-mono">
+                  unique_workspace_version_root_label
+                </td>
                 <td className="py-2 pr-4">B-tree</td>
-                <td className="py-2">Unique version labels inside each version root</td>
+                <td className="py-2">
+                  Unique version labels inside each version root
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
-                <td className="py-2 pr-4 font-mono">idx_fs_entries_path_version</td>
+              <tr className="border-border/30 border-b">
+                <td className="py-2 pr-4 font-mono">
+                  idx_fs_entries_path_version
+                </td>
                 <td className="py-2 pr-4">B-tree</td>
-                <td className="py-2">Visibility lookups by workspace, path, and version</td>
+                <td className="py-2">
+                  Visibility lookups by workspace, path, and version
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
-                <td className="py-2 pr-4 font-mono">idx_version_ancestors_depth</td>
+              <tr className="border-border/30 border-b">
+                <td className="py-2 pr-4 font-mono">
+                  idx_version_ancestors_depth
+                </td>
                 <td className="py-2 pr-4">B-tree</td>
-                <td className="py-2">Nearest-ancestor scans for copy-on-write visibility</td>
+                <td className="py-2">
+                  Nearest-ancestor scans for copy-on-write visibility
+                </td>
               </tr>
-              <tr className="border-b border-border/30">
-                <td className="py-2 pr-4 font-mono">idx_fs_blob_chunks_content_bm25</td>
+              <tr className="border-border/30 border-b">
+                <td className="py-2 pr-4 font-mono">
+                  idx_fs_blob_chunks_content_bm25
+                </td>
                 <td className="py-2 pr-4">BM25</td>
-                <td className="py-2">Full-text search on chunk content (optional)</td>
+                <td className="py-2">
+                  Full-text search on chunk content (optional)
+                </td>
               </tr>
               <tr>
-                <td className="py-2 pr-4 font-mono">idx_fs_chunk_embeddings_hnsw</td>
+                <td className="py-2 pr-4 font-mono">
+                  idx_fs_chunk_embeddings_hnsw
+                </td>
                 <td className="py-2 pr-4">HNSW</td>
-                <td className="py-2">Vector similarity over the chunk embedding cache (optional)</td>
+                <td className="py-2">
+                  Vector similarity over the chunk embedding cache (optional)
+                </td>
               </tr>
             </tbody>
           </table>
@@ -249,19 +293,23 @@ CREATE TABLE fs_chunk_embeddings (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-border/50 text-left">
-                <th className="py-2 pr-4 font-mono font-medium text-foreground/80">Extension</th>
-                <th className="py-2 pr-4 font-medium text-foreground/80">Required</th>
-                <th className="py-2 font-medium text-foreground/80">Purpose</th>
+              <tr className="border-border/50 border-b text-left">
+                <th className="text-foreground/80 py-2 pr-4 font-mono font-medium">
+                  Extension
+                </th>
+                <th className="text-foreground/80 py-2 pr-4 font-medium">
+                  Required
+                </th>
+                <th className="text-foreground/80 py-2 font-medium">Purpose</th>
               </tr>
             </thead>
             <tbody className="text-muted-foreground">
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">ltree</td>
                 <td className="py-2 pr-4">Always</td>
                 <td className="py-2">Hierarchical path storage and queries</td>
               </tr>
-              <tr className="border-b border-border/30">
+              <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">pg_textsearch</td>
                 <td className="py-2 pr-4">If enableFullTextSearch</td>
                 <td className="py-2">BM25-ranked full-text search</td>
@@ -277,15 +325,13 @@ CREATE TABLE fs_chunk_embeddings (
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">
-          Drizzle Schema
-        </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
+        <h2 className="text-xl font-semibold tracking-tight">Drizzle Schema</h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
           If you use Drizzle ORM, use{" "}
-          <code className="font-mono text-foreground/80">createSchema()</code>{" "}
+          <code className="text-foreground/80 font-mono">createSchema()</code>{" "}
           to generate the table definition so{" "}
-          <code className="font-mono text-foreground/80">drizzle-kit</code>{" "}
-          can manage migrations for you.
+          <code className="text-foreground/80 font-mono">drizzle-kit</code> can
+          manage migrations for you.
         </p>
         <CodeBlock
           filename="schema.ts"
@@ -303,8 +349,8 @@ export const schema = createSchema({
         <h2 className="text-xl font-semibold tracking-tight">
           Drizzle Migrations
         </h2>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          <code className="font-mono text-foreground/80">
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          <code className="text-foreground/80 font-mono">
             generateMigrationSQL()
           </code>{" "}
           produces SQL for extensions and RLS policies that Drizzle can&apos;t
@@ -333,7 +379,6 @@ npx drizzle-kit generate --custom
 npx drizzle-kit migrate`}
         />
       </section>
-
     </div>
   );
 }

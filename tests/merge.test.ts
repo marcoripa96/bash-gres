@@ -1,7 +1,15 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "merge-test";
@@ -13,8 +21,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
   });
 
   afterAll(async () => {
@@ -87,7 +94,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
       await main.init();
       await main.writeFile("/a.txt", "X");
       const branch1 = await main.fork("b1");
-      const branch2 = await main.fork("b2");
+      await main.fork("b2");
       await branch1.writeFile("/a.txt", "Y");
       // branch2 leaves /a.txt alone
 
@@ -140,9 +147,9 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
       expect(result.skipped).toEqual([]);
       expect(result.conflicts).toHaveLength(1);
       expect(result.conflicts[0]!.path).toBe("/a.txt");
-      expect(result.conflicts[0]!.base?.blobHash).toMatch(/^[0-9a-f]{64}$/);
-      expect(result.conflicts[0]!.ours?.blobHash).toMatch(/^[0-9a-f]{64}$/);
-      expect(result.conflicts[0]!.theirs?.blobHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(result.conflicts[0]!.base?.blobHash).toMatch(/^[0-9a-f]{64}$/u);
+      expect(result.conflicts[0]!.ours?.blobHash).toMatch(/^[0-9a-f]{64}$/u);
+      expect(result.conflicts[0]!.theirs?.blobHash).toMatch(/^[0-9a-f]{64}$/u);
       // Destination unchanged.
       expect(await b1.readFile("/a.txt")).toBe("Y");
     });
@@ -235,7 +242,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
           "/dir/a.txt",
           "/dir/b.txt",
           "/dir/c.txt",
-        ]),
+        ])
       );
 
       expect(await main.exists("/dir")).toBe(false);
@@ -261,9 +268,9 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
       await exp.writeFile("/keep.txt", "modified");
 
       const dry = await main.merge("exp", { dryRun: true });
-      const dryApplied = dry.applied.slice();
-      const drySkipped = dry.skipped.slice();
-      const dryConflicts = dry.conflicts.slice();
+      const dryApplied = [...dry.applied];
+      const drySkipped = [...dry.skipped];
+      const dryConflicts = [...dry.conflicts];
 
       // Destination is untouched.
       expect(await main.exists("/new.txt")).toBe(false);
@@ -320,7 +327,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
 
       const result = await main.merge("exp", { paths: ["/dir"] });
       expect(result.applied).toEqual(
-        expect.arrayContaining(["/dir/a", "/dir/c"]),
+        expect.arrayContaining(["/dir/a", "/dir/c"])
       );
       expect(result.applied).not.toContain("/other");
       expect(await main.readFile("/dir/a")).toBe("A2");
@@ -386,9 +393,9 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
       await exp.writeFile("/a.txt", "Y");
 
       // /a.txt is a file, not a directory, in destination.
-      await expect(
-        main.merge("exp", { pathScope: "/a.txt" }),
-      ).rejects.toThrow(/pathScope/);
+      await expect(main.merge("exp", { pathScope: "/a.txt" })).rejects.toThrow(
+        /pathScope/u
+      );
     });
   });
 
@@ -426,7 +433,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
         version: "main",
       });
       await main.init();
-      await expect(main.merge("")).rejects.toThrow(/non-empty/);
+      await expect(main.merge("")).rejects.toThrow(/non-empty/u);
     });
 
     it("rejects merging the current label into itself", async () => {
@@ -436,7 +443,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
         version: "main",
       });
       await main.init();
-      await expect(main.merge("main")).rejects.toThrow(/differ from current/);
+      await expect(main.merge("main")).rejects.toThrow(/differ from current/u);
     });
 
     it("rejects unknown source label", async () => {
@@ -446,7 +453,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.merge [%s]", (_name, factory) => {
         version: "main",
       });
       await main.init();
-      await expect(main.merge("nope")).rejects.toThrow(/does not exist/);
+      await expect(main.merge("nope")).rejects.toThrow(/does not exist/u);
     });
   });
 });

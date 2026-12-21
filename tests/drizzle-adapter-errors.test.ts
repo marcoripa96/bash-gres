@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
+
 import { DrizzleQueryError } from "drizzle-orm";
+
 import { createDrizzleClient } from "../lib/adapters/drizzle/adapter.js";
 import type { DrizzleDb } from "../lib/adapters/drizzle/adapter.js";
 import { SqlError } from "../lib/core/types.js";
@@ -7,8 +9,9 @@ import { SqlError } from "../lib/core/types.js";
 /** A drizzle db whose every query fails with `error`, wrapped as drizzle ≥0.44 does. */
 function failingDb(error: Error): DrizzleDb {
   const db: DrizzleDb = {
-    execute: () =>
-      Promise.reject(new DrizzleQueryError("insert into fs_entries", [], error)),
+    execute: async () => {
+      throw new DrizzleQueryError("insert into fs_entries", [], error);
+    },
     transaction: (fn) => fn(db),
   };
   return db;
@@ -16,7 +19,10 @@ function failingDb(error: Error): DrizzleDb {
 
 /** The driver error fields that matter, set the way each driver sets them. */
 function driverError(fields: Record<string, unknown>): Error {
-  return Object.assign(new Error("cannot execute INSERT in a read-only transaction"), fields);
+  return Object.assign(
+    new Error("cannot execute INSERT in a read-only transaction"),
+    fields
+  );
 }
 
 describe("drizzle adapter error mapping", () => {
@@ -27,7 +33,9 @@ describe("drizzle adapter error mapping", () => {
   ])("keeps the SQLSTATE of a %s error", async (_driver, fields) => {
     const client = createDrizzleClient(failingDb(driverError(fields)));
 
-    const failure = await client.query("insert into fs_entries values ($1)", [1]).catch((e: unknown) => e);
+    const failure = await client
+      .query("insert into fs_entries values ($1)", [1])
+      .catch((error: unknown) => error);
 
     expect(failure).toBeInstanceOf(SqlError);
     expect(failure).toMatchObject({ code: "25006" });
@@ -40,7 +48,9 @@ describe("drizzle adapter error mapping", () => {
     });
     const client = createDrizzleClient(failingDb(refused));
 
-    const failure = await client.query("select 1").catch((e: unknown) => e);
+    const failure = await client
+      .query("select 1")
+      .catch((error: unknown) => error);
 
     expect(failure).toMatchObject({ code: "ECONNREFUSED" });
   });

@@ -31,12 +31,12 @@ const CELLS: Cell[] = [];
 const NON_SPACE: number[] = [];
 // 2D grid: GRID[row][col] = index into CELLS (or -1 for spaces/newlines)
 const GRID: number[][] = Array.from({ length: ROWS }, () =>
-  new Array(COLS).fill(-1),
+  Array.from({ length: COLS }, () => -1)
 );
 
 {
-  let row = 0,
-    col = 0;
+  let col = 0;
+  let row = 0;
   for (const ch of ASCII) {
     if (ch === "\n") {
       CELLS.push({ char: ch, col: -1, row: -1 });
@@ -67,7 +67,8 @@ export function AsciiHeader() {
 
     // Pre-compute delay and state per cell
     const delays = new Float32Array(NON_SPACE.length);
-    const step = new Int8Array(NON_SPACE.length); // -1 = waiting, 0..STEPS-1 = animating, STEPS = done
+    // -1 = waiting, 0..STEPS-1 = animating, STEPS = done
+    const step = new Int8Array(NON_SPACE.length);
     step.fill(-1);
 
     for (let i = 0; i < NON_SPACE.length; i++) {
@@ -88,12 +89,18 @@ export function AsciiHeader() {
       const elapsed = now - start;
 
       for (let i = 0; i < NON_SPACE.length; i++) {
-        if (step[i] === STEPS) continue;
+        if (step[i] === STEPS) {
+          continue;
+        }
         const el = spans[NON_SPACE[i]];
-        if (!el) continue;
+        if (!el) {
+          continue;
+        }
 
         if (step[i] === -1) {
-          if (elapsed < delays[i]) continue;
+          if (elapsed < delays[i]) {
+            continue;
+          }
           step[i] = 0;
         }
 
@@ -125,7 +132,9 @@ export function AsciiHeader() {
   // Mouse proximity scramble
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container) {
+      return;
+    }
 
     let raf = 0;
     const cd = cooldowns.current;
@@ -149,19 +158,28 @@ export function AsciiHeader() {
           const gridRow = GRID[r];
           for (let c = cMin; c <= cMax; c++) {
             const idx = gridRow[c];
-            if (idx < 0 || cd[idx]) continue;
+            if (idx < 0 || cd[idx]) {
+              continue;
+            }
             const dx = mcol - (c + 0.5);
             const dy = mrow - (r + 0.5);
-            if (dx * dx + dy * dy >= RADIUS_SQ) continue;
+            if (dx * dx + dy * dy >= RADIUS_SQ) {
+              continue;
+            }
             const el = spans[idx];
-            if (!el) continue;
+            if (!el) {
+              continue;
+            }
             el.textContent = rg();
             el.style.opacity = "0.4";
-            cd[idx] = setTimeout(() => {
-              el.textContent = CELLS[idx].char;
-              el.style.opacity = "1";
-              cd[idx] = null;
-            }, 80 + Math.random() * 120);
+            cd[idx] = setTimeout(
+              () => {
+                el.textContent = CELLS[idx].char;
+                el.style.opacity = "1";
+                cd[idx] = null;
+              },
+              80 + Math.random() * 120
+            );
           }
         }
       });
@@ -172,7 +190,9 @@ export function AsciiHeader() {
       container.removeEventListener("mousemove", onMove);
       cancelAnimationFrame(raf);
       for (const t of cd) {
-        if (t) clearTimeout(t);
+        if (t) {
+          clearTimeout(t);
+        }
       }
     };
   }, []);
@@ -180,9 +200,9 @@ export function AsciiHeader() {
   return (
     <div
       ref={containerRef}
-      className="relative select-none overflow-hidden cursor-crosshair w-fit"
+      className="relative w-fit cursor-crosshair overflow-hidden select-none"
     >
-      <pre className="font-mono text-[6px] sm:text-[8px] md:text-[10px] leading-[1.2] text-foreground whitespace-pre">
+      <pre className="text-foreground font-mono text-[6px] leading-[1.2] whitespace-pre sm:text-[8px] md:text-[10px]">
         {CELLS.map((c, i) =>
           c.char === "\n" ? (
             "\n"
@@ -195,7 +215,7 @@ export function AsciiHeader() {
             >
               {c.char}
             </span>
-          ),
+          )
         )}
       </pre>
     </div>

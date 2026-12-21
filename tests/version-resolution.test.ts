@@ -1,8 +1,16 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
 import type { SqlClient, TraceEvent } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 
 const WS = "version-resolution";
 const FRESH_WS = "version-resolution-never-initialized";
@@ -16,8 +24,7 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
   });
 
   afterAll(async () => {
@@ -34,7 +41,7 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
     events = [];
   });
 
-  it("resolves root and label in one statement on a fresh instance", async () => {
+  it("resolves root and label inside the first statement on a fresh instance", async () => {
     const fs = new PgFileSystem({
       db: client,
       workspaceId: WS,
@@ -42,23 +49,29 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
       trace: (e) => events.push(e),
     });
     expect(await fs.readFile("/a.txt")).toBe("alpha");
-    expect(statements()).toBe(2); // version lookup + read
+    // the read resolves the version itself
+    expect(statements()).toBe(1);
     events.length = 0;
     await fs.readFile("/a.txt");
-    expect(statements()).toBe(1); // cached
+    // cached
+    expect(statements()).toBe(1);
   });
 
   it("keeps the error for a label with no live version", async () => {
-    const fs = new PgFileSystem({ db: client, workspaceId: WS, version: "nope" });
+    const fs = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "nope",
+    });
     await expect(fs.readFile("/a.txt")).rejects.toThrow(
-      `Version 'nope' does not exist in workspace '${WS}'. Call init() or fork() first.`,
+      `Version 'nope' does not exist in workspace '${WS}'. Call init() or fork() first.`
     );
   });
 
   it("keeps the error for a workspace that was never initialized", async () => {
     const fs = new PgFileSystem({ db: client, workspaceId: FRESH_WS });
     await expect(fs.readFile("/a.txt")).rejects.toThrow(
-      `Version 'main' does not exist in workspace '${FRESH_WS}'. Call init() or fork() first.`,
+      `Version 'main' does not exist in workspace '${FRESH_WS}'. Call init() or fork() first.`
     );
     // init() still works afterwards.
     await fs.init();
@@ -66,7 +79,11 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
   });
 
   it("init() on a fresh instance resolves the existing version", async () => {
-    const fs = new PgFileSystem({ db: client, workspaceId: WS, version: "other" });
+    const fs = new PgFileSystem({
+      db: client,
+      workspaceId: WS,
+      version: "other",
+    });
     await fs.init();
     await fs.writeFile("/b.txt", "beta");
     const main = new PgFileSystem({ db: client, workspaceId: WS });
@@ -81,7 +98,7 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
            FROM fs_entries e
            JOIN fs_versions v ON v.workspace_id = e.workspace_id AND v.id = e.version_id
           WHERE e.workspace_id = $1 AND v.label = $2 AND nlevel(e.path) = 1`,
-        [WS, label],
+        [WS, label]
       );
       return r.rows[0]!.n;
     };
@@ -104,7 +121,11 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
 
     it("still writes the root row for a fork that doesn't own one", async () => {
       expect(await ownRootRows("other")).toBe(0);
-      await new PgFileSystem({ db: client, workspaceId: WS, version: "other" }).init();
+      await new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "other",
+      }).init();
       expect(await ownRootRows("other")).toBe(1);
     });
 
@@ -120,7 +141,11 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
     it("keeps the full path inside a transaction and with a rootDir", async () => {
       const fs = new PgFileSystem({ db: client, workspaceId: WS });
       await fs.transaction((tx) => tx.init());
-      const scoped = new PgFileSystem({ db: client, workspaceId: WS, rootDir: "/scoped" });
+      const scoped = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        rootDir: "/scoped",
+      });
       await scoped.init();
       expect(await fs.stat("/scoped").then((s) => s.isDirectory)).toBe(true);
     });
@@ -136,7 +161,8 @@ describe.each(TEST_ADAPTERS)("version resolution [%s]", (_name, factory) => {
       rootDir: "/scope",
       trace: (e) => events.push(e),
     });
-    await fs.exists("/"); // resolve and cache the version id first
+    // resolve and cache the version id first
+    await fs.exists("/");
     events.length = 0;
     expect(await fs.walk("/")).toMatchObject([
       { path: "/x", depth: 1, isDirectory: true },

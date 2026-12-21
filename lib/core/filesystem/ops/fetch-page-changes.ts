@@ -1,9 +1,9 @@
-import type { SqlClient, SqlParam, VersionDiffEntry } from "../../types.js";
 import { ltreeToPath } from "../../path-encoding.js";
+import type { SqlParam, VersionDiffEntry } from "../../types.js";
 import { mapDiffSide } from "../internals/entry-shapes.js";
-import { op, type FilesystemOpsContext } from "./context.js";
+import type { FilesystemOpsContext } from "./context.js";
 
-interface BatchRow {
+export interface PageChangeRow {
   owner_v: number | string;
   path: string;
   o_type: string | null;
@@ -42,38 +42,36 @@ const FULL_O_SHAPE = `
   (CASE WHEN w.o_node_type = 'tombstone' THEN NULL ELSE w.o_mtime          END) AS o_mtime`;
 
 const FULL_P_SHAPE = `
-  pv.p_blob_hash      AS p_hash,
-  pv.p_symlink_target AS p_link,
-  pv.p_mode           AS p_mode,
-  pv.p_size_bytes     AS p_size,
-  pv.p_mtime          AS p_mtime`;
+  w.p_blob_hash      AS p_hash,
+  w.p_symlink_target AS p_link,
+  w.p_mode           AS p_mode,
+  w.p_size_bytes     AS p_size,
+  w.p_mtime          AS p_mtime`;
 
 /**
- * Single batched query that computes per-version changes for an entire
- * `listHistory` page. Replaces the N round trips one would make by calling
- * `fetchVersionChanges` per entry. Uses the COW shortcut on the "after"
- * side and resolves parent visibility per (owner_version, path).
+ * The per-version changes of a whole `listHistory` page, as SQL for the
+ * page's own statement: CTEs (`ctes`, to follow the page's) and a SELECT
+ * of `PageChangeRow`s in (owner_v, path) order. The
+ * page's versions come from `pageIds`, a query of their ids (`id`)
+ * evaluated once. Uses the COW shortcut on the "after" side and resolves
+ * parent visibility per (owner_version, path).
  *
  * Root entries (parent_version_id IS NULL) flow through the same query —
- * the closure-table join naturally yields no parent rows for them, so all
- * their writes surface as `added`.
+ * the parent lookup is skipped for them, so all their writes surface as
+ * `added`.
  *
- * Returns a map keyed by `versionId` for easy zip-up with the page rows.
- * Versions in `versionIds` with no changes get an empty array; missing
- * versions are omitted.
+ * `params` already holds `$1` (workspace id); the scope ltree and the
+ * exclude and mount parameters are appended.
  */
-export const fetchPageChanges = op(async <TFs>(
+export function pageChangesSql<TFs>(
   ctx: FilesystemOpsContext<TFs>,
-  tx: SqlClient,
-  versionIds: number[],
+  params: SqlParam[],
+  pageIds: string,
   scopeLtree: string,
-  pathsOnly: boolean,
-): Promise<Map<number, VersionDiffEntry[]>> => {
-  const grouped = new Map<number, VersionDiffEntry[]>();
-  for (const id of versionIds) grouped.set(id, []);
-  if (versionIds.length === 0) return grouped;
-
-  const params: SqlParam[] = [ctx.workspaceId, versionIds, scopeLtree];
+  pathsOnly: boolean
+): { ctes: string; select: string } {
+  params.push(scopeLtree);
+  const scope = `$${params.length}::ltree`;
   const exc = ctx.buildExcludeClause("e.path", params.length + 1);
   params.push(...exc.params);
   const mnt = ctx.buildMountClause("e.path", params.length + 1);
@@ -81,15 +79,25 @@ export const fetchPageChanges = op(async <TFs>(
   const oShape = pathsOnly ? NULL_O_SHAPE : FULL_O_SHAPE;
   const pShape = pathsOnly ? NULL_P_SHAPE : FULL_P_SHAPE;
 
-  const sql = `
-    WITH page_versions AS (
-      SELECT v.id AS owner_v, v.parent_version_id
+  // The writes of each page version: a range scan of the primary key
+  // per version (OFFSET 0 keeps it apart: as a join, a low estimate of
+  // the workspace's entries drives it from the entries). The parent's
+  // visible entry at each written path is found set-based, per ancestor
+  // of the parent one primary-key scan over that version's written paths
+  // (`path = ANY (paths)`), so cost follows the writes times the ancestor
+  // depth. Root versions have no parent: all their writes are added.
+  // FULL JOIN: see PARENT_VISIBLE_JOIN.
+  const ctes = `
+    page_versions AS MATERIALIZED (
+      SELECT v.id AS owner_v, v.parent_version_id AS parent_v
       FROM fs_versions v
-      WHERE v.workspace_id = $1 AND v.id = ANY($2::bigint[])
+      WHERE v.workspace_id = $1
+        AND v.id = ANY (ARRAY(SELECT p.id FROM (${pageIds}) p))
     ),
-    v_writes AS (
+    v_writes AS MATERIALIZED (
       SELECT
-        e.version_id            AS owner_v,
+        pg.owner_v,
+        pg.parent_v,
         e.path,
         e.node_type             AS o_node_type,
         e.blob_hash             AS o_blob_hash,
@@ -97,92 +105,128 @@ export const fetchPageChanges = op(async <TFs>(
         e.mode                  AS o_mode,
         e.size_bytes            AS o_size_bytes,
         e.mtime                 AS o_mtime
-      FROM fs_entries e
-      WHERE e.workspace_id = $1
-        AND e.version_id = ANY($2::bigint[])
-        AND e.path <@ $3::ltree
-        AND ${exc.sql}
-        AND ${mnt.sql}
+      FROM page_versions pg
+      CROSS JOIN LATERAL (
+        SELECT e.* FROM fs_entries e
+        WHERE e.workspace_id = $1
+          AND e.version_id = pg.owner_v
+          AND e.path <@ ${scope}
+          AND ${exc.sql}
+          AND ${mnt.sql}
+        OFFSET 0
+      ) e
     ),
-    -- For each (owner_v, path) in v_writes whose owner has a parent,
-    -- find the deepest-ancestor entry of the parent that covers that path.
-    parent_visible_raw AS (
-      SELECT DISTINCT ON (w.owner_v, w.path)
-        w.owner_v          AS owner_v,
-        w.path             AS path,
-        e.node_type        AS p_node_type,
-        e.blob_hash        AS p_blob_hash,
-        e.symlink_target   AS p_symlink_target,
-        e.mode             AS p_mode,
-        e.size_bytes       AS p_size_bytes,
-        e.mtime            AS p_mtime,
-        a.depth            AS depth
-      FROM v_writes w
-      JOIN page_versions pv ON pv.owner_v = w.owner_v
-                            AND pv.parent_version_id IS NOT NULL
-      JOIN version_ancestors a
-        ON a.workspace_id = $1 AND a.descendant_id = pv.parent_version_id
-      JOIN fs_entries e
-        ON e.workspace_id = $1
-       AND e.version_id   = a.ancestor_id
-       AND e.path         = w.path
-      ORDER BY w.owner_v, w.path, a.depth ASC
+    written_paths AS MATERIALIZED (
+      SELECT pg.owner_v, pg.parent_v,
+             ARRAY(SELECT w.path FROM v_writes w WHERE w.owner_v = pg.owner_v) AS paths
+      FROM page_versions pg
+      WHERE pg.parent_v IS NOT NULL
     ),
-    parent_visible AS (
-      SELECT owner_v, path,
-             p_node_type, p_blob_hash, p_symlink_target,
-             p_mode, p_size_bytes, p_mtime
-      FROM parent_visible_raw
-      WHERE p_node_type != 'tombstone'
-    )
+    parent_visible AS MATERIALIZED (
+      SELECT * FROM (
+        SELECT DISTINCT ON (wp.owner_v, e.path)
+          wp.owner_v,
+          e.path,
+          e.node_type        AS p_node_type,
+          e.blob_hash        AS p_blob_hash,
+          e.symlink_target   AS p_symlink_target,
+          e.mode             AS p_mode,
+          e.size_bytes       AS p_size_bytes,
+          e.mtime            AS p_mtime
+        FROM written_paths wp
+        CROSS JOIN LATERAL (
+          SELECT a.ancestor_id, a.depth FROM version_ancestors a
+          WHERE a.workspace_id = $1 AND a.descendant_id = wp.parent_v
+          OFFSET 0
+        ) a
+        CROSS JOIN LATERAL (
+          SELECT e.* FROM fs_entries e
+          WHERE e.workspace_id = $1
+            AND e.version_id = a.ancestor_id
+            AND e.path = ANY (wp.paths)
+          OFFSET 0
+        ) e
+        ORDER BY wp.owner_v, e.path, a.depth
+      ) nearest
+      WHERE nearest.p_node_type != 'tombstone'
+    )`;
+  // Sorted before the output columns are computed: narrower rows to sort.
+  const select = `
     SELECT
       w.owner_v::bigint AS owner_v,
       w.path::text      AS path,
       (CASE WHEN w.o_node_type = 'tombstone' THEN NULL ELSE w.o_node_type END) AS o_type,
       ${oShape},
-      pv.p_node_type AS p_type,
+      w.p_node_type AS p_type,
       ${pShape}
-    FROM v_writes w
-    LEFT JOIN parent_visible pv
-      ON pv.owner_v = w.owner_v AND pv.path = w.path
-    WHERE (w.o_node_type != 'tombstone' OR pv.p_node_type IS NOT NULL)
-      AND (
-        w.o_node_type = 'tombstone'
-        OR pv.p_node_type IS NULL
-        OR w.o_node_type != pv.p_node_type
-        OR w.o_mode != pv.p_mode
-        OR w.o_symlink_target IS DISTINCT FROM pv.p_symlink_target
-        OR w.o_blob_hash IS DISTINCT FROM pv.p_blob_hash
-      )
-    ORDER BY w.owner_v, w.path
-  `;
+    FROM (
+      SELECT
+        w.owner_v, w.path, w.o_node_type, w.o_blob_hash, w.o_symlink_target,
+        w.o_mode, w.o_size_bytes, w.o_mtime,
+        pv.p_node_type, pv.p_blob_hash, pv.p_symlink_target,
+        pv.p_mode, pv.p_size_bytes, pv.p_mtime
+      FROM v_writes w
+      FULL JOIN parent_visible pv
+        ON pv.owner_v = w.owner_v AND pv.path = w.path
+      WHERE (w.o_node_type != 'tombstone' OR pv.p_node_type IS NOT NULL)
+        AND (
+          w.o_node_type = 'tombstone'
+          OR pv.p_node_type IS NULL
+          OR w.o_node_type != pv.p_node_type
+          OR w.o_mode != pv.p_mode
+          OR w.o_symlink_target IS DISTINCT FROM pv.p_symlink_target
+          OR w.o_blob_hash IS DISTINCT FROM pv.p_blob_hash
+        )
+      ORDER BY w.owner_v, w.path
+    ) w`;
+  return { ctes, select };
+}
 
-  const result = await tx.query<BatchRow>(sql, params);
-  for (const row of result.rows) {
-    const before = pathsOnly
-      ? null
-      : mapDiffSide(row.p_type, row.p_hash, row.p_link, row.p_mode, row.p_size,
-          row.p_mtime === null ? null : new Date(row.p_mtime));
-    const after = pathsOnly
-      ? null
-      : mapDiffSide(row.o_type, row.o_hash, row.o_link, row.o_mode, row.o_size,
-          row.o_mtime === null ? null : new Date(row.o_mtime));
-    const change: VersionDiffEntry["change"] =
-      row.p_type === null
-        ? "added"
-        : row.o_type === null
-          ? "removed"
-          : row.o_type !== row.p_type
-            ? "type-changed"
-            : "modified";
-    const entry: VersionDiffEntry = {
-      path: ctx.toUserPath(ltreeToPath(row.path)),
-      change,
-      before,
-      after,
-    };
-    const ownerV = Number(row.owner_v);
-    grouped.get(ownerV)?.push(entry);
+/** A `pageChangesSql` row as the entry `listHistory` returns. */
+export function mapPageChange<TFs>(
+  ctx: FilesystemOpsContext<TFs>,
+  row: PageChangeRow,
+  pathsOnly: boolean
+): VersionDiffEntry {
+  const before = pathsOnly
+    ? null
+    : mapDiffSide(
+        row.p_type,
+        row.p_hash,
+        row.p_link,
+        row.p_mode,
+        row.p_size,
+        row.p_mtime === null ? null : new Date(row.p_mtime)
+      );
+  const after = pathsOnly
+    ? null
+    : mapDiffSide(
+        row.o_type,
+        row.o_hash,
+        row.o_link,
+        row.o_mode,
+        row.o_size,
+        row.o_mtime === null ? null : new Date(row.o_mtime)
+      );
+  const change = changeKind(row.p_type, row.o_type);
+  return {
+    path: ctx.toUserPath(ltreeToPath(row.path)),
+    change,
+    before,
+    after,
+  };
+}
+
+/** A change's kind from the node type before (parent) and after (own). */
+export function changeKind(
+  before: string | null,
+  after: string | null
+): VersionDiffEntry["change"] {
+  if (before === null) {
+    return "added";
   }
-  return grouped;
-});
+  if (after === null) {
+    return "removed";
+  }
+  return after === before ? "modified" : "type-changed";
+}

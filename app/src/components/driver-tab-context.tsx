@@ -1,11 +1,11 @@
 "use client";
 
-import { createContext, useContext, useState, useCallback } from "react";
+import { createContext, useContext, useState } from "react";
 
-type DriverTabContextValue = {
+interface DriverTabContextValue {
   activeLabel: string;
   setActiveLabel: (label: string) => void;
-};
+}
 
 const DriverTabContext = createContext<DriverTabContextValue | null>(null);
 

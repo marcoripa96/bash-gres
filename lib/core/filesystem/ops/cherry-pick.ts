@@ -1,13 +1,7 @@
-import type { MergeResult } from "../../types.js";
 import { pathToLtree, normalizePath } from "../../path-encoding.js";
-import {
-  entryShapeEqual,
-  type InternalEntryShape,
-  sortByInternalPath,
-} from "../internals/entry-shapes.js";
+import type { MergeResult } from "../../types.js";
 import { op } from "./context.js";
-import { expandParentDirectories } from "./expand-parent-directories.js";
-import { validateBatchNodeCount } from "./validate-batch-node-count.js";
+import { pickChanges } from "./pick-changes.js";
 
 /**
  * Copy selected visible paths from `source` into the current version.
@@ -24,17 +18,14 @@ import { validateBatchNodeCount } from "./validate-batch-node-count.js";
  * those ancestors are copied from the source view (theirs preferred, then
  * ours) and reported in `applied`.
  */
-export const cherryPick = op(async (
-  ctx,
-  source: string,
-  paths: string[],
-): Promise<MergeResult> => {
+export const cherryPick = op(
+  async (ctx, source: string, paths: string[]): Promise<MergeResult> => {
     if (!source || source.length === 0) {
       throw new Error("cherryPick: source must be a non-empty version label");
     }
     if (source === ctx.versionLabel) {
       throw new Error(
-        `cherryPick: source must differ from current version '${ctx.versionLabel}'`,
+        `cherryPick: source must differ from current version '${ctx.versionLabel}'`
       );
     }
     if (!paths || paths.length === 0) {
@@ -47,75 +38,12 @@ export const cherryPick = op(async (
       pathFilters.push(ctx.toInternalPath(normalizePath(p)));
     }
 
-    return ctx.withWorkspace(async (tx) => {
-      const ourId = await ctx.getCurrentVersionId(tx);
-      const theirId = await ctx.requireVersionIdByLabel(tx, source);
-      const rootLtree = pathToLtree("/", ctx.workspaceId);
-
-      const oursMap = await ctx.fetchVisibleEntryMap(tx, ourId, rootLtree);
-      const theirsMap = await ctx.fetchVisibleEntryMap(tx, theirId, rootLtree);
-
-      // Candidate paths = union(ours, theirs) restricted to filter. Filter `f`
-      // matches `c` iff `c === f` or `c` is a strict descendant of `f`.
-      const candidatePaths = new Set<string>();
-      for (const p of oursMap.keys()) candidatePaths.add(p);
-      for (const p of theirsMap.keys()) candidatePaths.add(p);
-
-      const candidates = [...candidatePaths]
-        .filter((c) =>
-          pathFilters.some((f) =>
-            c === f ||
-            (f === "/" ? c.startsWith("/") : c.startsWith(f + "/")),
-          ),
-        )
-        .sort();
-
-      const applied: string[] = [];
-      const skipped: string[] = [];
-      const writes: Array<{
-        internalPath: string;
-        shape: InternalEntryShape | null;
-      }> = [];
-      const writePathSet = new Set<string>();
-
-      for (const internalPath of candidates) {
-        const ours = oursMap.get(internalPath) ?? null;
-        const theirs = theirsMap.get(internalPath) ?? null;
-        const userPath = ctx.toUserPath(internalPath);
-
-        if (entryShapeEqual(ours, theirs)) {
-          skipped.push(userPath);
-          continue;
-        }
-        // Source wins. `theirs === null` becomes a tombstone.
-        writes.push({ internalPath, shape: theirs });
-        writePathSet.add(internalPath);
-        applied.push(userPath);
-      }
-
-      expandParentDirectories(
-        ctx,
-        writes,
-        writePathSet,
-        applied,
-        oursMap,
-        [theirsMap, oursMap],
-        "cherryPick",
-      );
-
-      await validateBatchNodeCount(ctx, tx, ourId, writes, oursMap);
-
-      applied.sort();
-      skipped.sort();
-
-      if (writes.length === 0) {
-        return { applied, conflicts: [], skipped, resolved: [] };
-      }
-
-      await ctx.lockVersions(tx, [ourId]);
-      sortByInternalPath(writes);
-      await ctx.writeEntryShapes(tx, ourId, writes);
-
-      return { applied, conflicts: [], skipped, resolved: [] };
-    });
-  });
+    return pickChanges(
+      ctx,
+      "cherryPick",
+      source,
+      pathToLtree("/", ctx.workspaceId),
+      pathFilters.map((f) => pathToLtree(f, ctx.workspaceId))
+    );
+  }
+);

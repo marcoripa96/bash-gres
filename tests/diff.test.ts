@@ -1,14 +1,22 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
-import type { SqlClient } from "./helpers.js";
 import type { VersionDiffEntry } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
+import type { SqlClient } from "./helpers.js";
 
 const WS = "diff-test";
 
 function byPath(a: VersionDiffEntry, b: VersionDiffEntry): number {
-  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+  return a.path < b.path ? -1 : Number(a.path > b.path);
 }
 
 describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
@@ -18,8 +26,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
   });
 
   afterAll(async () => {
@@ -43,7 +50,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
       expect(diff[0]!.change).toBe("added");
       expect(diff[0]!.before).toBeNull();
       expect(diff[0]!.after?.type).toBe("file");
-      expect(diff[0]!.after?.blobHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(diff[0]!.after?.blobHash).toMatch(/^[0-9a-f]{64}$/u);
     });
 
     it("reports a removed file as before=current's entry, after=null", async () => {
@@ -126,7 +133,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
       await a.init();
       await a.writeFile("/same.txt", "unchanged");
       await a.writeFile("/also-same.txt", "unchanged");
-      const b = await a.fork("b");
+      await a.fork("b");
       // No edits in b.
 
       const diff = await a.diff("b");
@@ -148,7 +155,11 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
 
   describe("sibling versions (no ancestor relationship)", () => {
     it("diffs two siblings forked from the same parent", async () => {
-      const root = new PgFileSystem({ db: client, workspaceId: WS, version: "root" });
+      const root = new PgFileSystem({
+        db: client,
+        workspaceId: WS,
+        version: "root",
+      });
       await root.init();
       await root.writeFile("/shared.txt", "from-root");
 
@@ -222,13 +233,15 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
     it("rejects diff against an unknown version", async () => {
       const fs = new PgFileSystem({ db: client, workspaceId: WS });
       await fs.init();
-      await expect(fs.diff("does-not-exist")).rejects.toThrow(/does not exist/);
+      await expect(fs.diff("does-not-exist")).rejects.toThrow(
+        /does not exist/u
+      );
     });
 
     it("rejects an empty `other` label", async () => {
       const fs = new PgFileSystem({ db: client, workspaceId: WS });
       await fs.init();
-      await expect(fs.diff("")).rejects.toThrow(/non-empty/);
+      await expect(fs.diff("")).rejects.toThrow(/non-empty/u);
     });
   });
 
@@ -240,7 +253,10 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
 
       // Generate enough divergence to span multiple batches.
       for (let i = 0; i < 25; i++) {
-        await b.writeFile(`/file-${String(i).padStart(2, "0")}.txt`, `content-${i}`);
+        await b.writeFile(
+          `/file-${String(i).padStart(2, "0")}.txt`,
+          `content-${i}`
+        );
       }
 
       const flat = await a.diff("b");
@@ -251,6 +267,31 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
 
       expect(streamed.map((d) => d.path)).toEqual(flat.map((d) => d.path));
       expect(streamed.map((d) => d.change)).toEqual(flat.map((d) => d.change));
+
+      // Batches that divide the diff exactly: none repeated, none missed.
+      const exact: string[] = [];
+      for await (const e of a.diffStream("b", { batchSize: 5 })) {
+        exact.push(e.path);
+      }
+      expect(exact).toEqual(flat.map((d) => d.path));
+    });
+
+    it("pages in path order when text order differs (case, punctuation)", async () => {
+      const a = new PgFileSystem({ db: client, workspaceId: WS, version: "a" });
+      await a.init();
+      const b = await a.fork("b");
+      // Collation (text) order and ltree order disagree on these.
+      for (const p of ["/B", "/a", "/a-c", "/ab", "/README.md", "/src/x"]) {
+        await b.writeFile(p, p);
+      }
+      const flat = (await a.diff("b")).map((d) => d.path);
+      for (const batchSize of [1, 2, 3]) {
+        const streamed: string[] = [];
+        for await (const e of a.diffStream("b", { batchSize })) {
+          streamed.push(e.path);
+        }
+        expect({ batchSize, streamed }).toEqual({ batchSize, streamed: flat });
+      }
     });
 
     it("clamps batchSize and still terminates on small diffs", async () => {
@@ -317,7 +358,7 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
     it("rejects an empty `other` label", async () => {
       const fs = new PgFileSystem({ db: client, workspaceId: WS });
       await fs.init();
-      await expect(fs.diffCount("")).rejects.toThrow(/non-empty/);
+      await expect(fs.diffCount("")).rejects.toThrow(/non-empty/u);
     });
   });
 
@@ -349,12 +390,14 @@ describe.each(TEST_ADAPTERS)("PgFileSystem.diff [%s]", (_name, factory) => {
       expect(diff).toHaveLength(3);
 
       const doomed = diff.find((e) => e.path === "/doomed.txt")!;
-      expect(doomed.change).toBe("removed"); // present in a, deleted in b
+      // present in a, deleted in b
+      expect(doomed.change).toBe("removed");
       expect(doomed.beforeContent).toBe("doomed");
       expect(doomed.afterContent).toBeNull();
 
       const fresh = diff.find((e) => e.path === "/fresh.txt")!;
-      expect(fresh.change).toBe("added"); // absent in a, added in b
+      // absent in a, added in b
+      expect(fresh.change).toBe("added");
       expect(fresh.beforeContent).toBeNull();
       expect(fresh.afterContent).toBe("fresh");
 

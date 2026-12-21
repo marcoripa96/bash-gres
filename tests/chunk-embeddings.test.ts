@@ -1,9 +1,18 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
-import { ensureSetup } from "./global-setup.js";
-import { setup } from "../lib/core/setup.js";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+} from "bun:test";
+
 import { PgFileSystem } from "../lib/core/filesystem.js";
+import { setup } from "../lib/core/setup.js";
+import { queryWithSettings } from "../lib/core/tx-settings.js";
 import { SqlError } from "../lib/core/types.js";
+import { ensureSetup } from "./global-setup.js";
+import { TEST_ADAPTERS, resetWorkspace } from "./helpers.js";
 import type { SqlClient } from "./helpers.js";
 
 const WS = "chunk-embed-workspace";
@@ -33,7 +42,9 @@ function fakeEmbedder(dims = 3) {
     calls,
     embed: async (texts: string[]): Promise<number[][]> => {
       calls.push(texts);
-      return texts.map((t) => Array.from({ length: dims }, (_, i) => (t.length % (i + 3)) / 10));
+      return texts.map((t) =>
+        Array.from({ length: dims }, (_, i) => (t.length % (i + 3)) / 10)
+      );
     },
   };
 }
@@ -41,7 +52,7 @@ function fakeEmbedder(dims = 3) {
 async function cacheRowCount(client: SqlClient, ws: string): Promise<number> {
   const r = await client.query<{ count: number | string }>(
     "SELECT COUNT(*) AS count FROM fs_chunk_embeddings WHERE workspace_id = $1",
-    [ws],
+    [ws]
   );
   return Number(r.rows[0]?.count ?? 0);
 }
@@ -53,7 +64,7 @@ function missingEmbeddingTableClient(real: SqlClient): SqlClient {
       if (text.includes("fs_chunk_embeddings")) {
         throw new SqlError(
           'relation "fs_chunk_embeddings" does not exist',
-          "42P01",
+          "42P01"
         );
       }
       return real.query(text, params);
@@ -80,8 +91,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
   beforeAll(async () => {
     await ensureSetup();
     const test = factory();
-    client = test.client;
-    teardown = test.teardown;
+    ({ client, teardown } = test);
     await setup(client, {
       enableRLS: false,
       enableFullTextSearch: false,
@@ -100,8 +110,46 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     // doesn't reach it — clear it explicitly.
     await client.query(
       "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
-      [WS],
+      [WS]
     );
+  });
+
+  it("one read, then one statement per embedded batch", async () => {
+    const { embed } = fakeEmbedder();
+    await makeFs(embed).init();
+    await makeFs(embed).writeFile("/a.md", PAGE("2026-01-01"));
+    for (const cold of [true, false]) {
+      const counter = { n: 0 };
+      const fs = new PgFileSystem({
+        db: {
+          query: (t, p) => {
+            counter.n++;
+            return client.query(t, p);
+          },
+          transaction: (fn) => {
+            counter.n += 2;
+            return client.transaction(fn);
+          },
+          queryWithSettings: (s, t, p, plan) => {
+            counter.n++;
+            return queryWithSettings(client, s, t, p, plan);
+          },
+        },
+        workspaceId: WS,
+        chunking: { volatileFrontmatterKeys: ["fetchedAt"] },
+        embed,
+        embeddingDimensions: 3,
+      });
+      if (!cold) {
+        await fs.exists("/");
+      }
+      counter.n = 0;
+      const result = await fs.indexChunkEmbeddings();
+      // The first pass embeds (one batch), the second finds all cached.
+      expect({ n: counter.n, embedded: result.embedded > 0 }).toEqual(
+        cold ? { n: 2, embedded: true } : { n: 1, embedded: false }
+      );
+    }
   });
 
   it("embeds every distinct chunk content once, in one batch", async () => {
@@ -116,7 +164,8 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
       embedded: result.chunks,
       cacheHits: 0,
     });
-    expect(calls).toHaveLength(1); // one batch, not one call per chunk
+    // one batch, not one call per chunk
+    expect(calls).toHaveLength(1);
     expect(await cacheRowCount(client, WS)).toBe(result.chunks);
   });
 
@@ -207,7 +256,8 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     await fs.init();
     await fs.writeFile("/a.md", PAGE("2026-01-01"));
     await fs.writeFile("/stale.md", "# Stale\n\nsuperseded on the branch");
-    await fs.indexChunkEmbeddings(); // main fully cached
+    // main fully cached
+    await fs.indexChunkEmbeddings();
 
     const branch = await fs.fork("crawl");
     await branch.writeFile("/stale.md", "# Fresh\n\nfresh crawl body");
@@ -229,7 +279,8 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     const newChunks = (await branch.readFileChunks("/new.md")).length;
     expect(res).toEqual({
       chunks: aChunks + freshChunks + newChunks,
-      cacheHits: aChunks, // unchanged-from-main content
+      // unchanged-from-main content
+      cacheHits: aChunks,
       embedded: freshChunks + newChunks,
     });
 
@@ -271,7 +322,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     calls.length = 0;
     await client.query(
       "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
-      [WS],
+      [WS]
     );
     const mounted = new PgFileSystem({
       db: client,
@@ -291,7 +342,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     await resetWorkspace(client, OTHER);
     await client.query(
       "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
-      [OTHER],
+      [OTHER]
     );
     const a = fakeEmbedder();
     const fs = makeFs(a.embed);
@@ -310,32 +361,33 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
     await other.init();
     await other.writeFile("/a.md", PAGE("2026-01-01"));
     const result = await other.indexChunkEmbeddings();
-    expect(result.cacheHits).toBe(0); // same content, but no cross-workspace hits
+    // same content, but no cross-workspace hits
+    expect(result.cacheHits).toBe(0);
     expect(result.embedded).toBe(result.chunks);
     await resetWorkspace(client, OTHER);
     await client.query(
       "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
-      [OTHER],
+      [OTHER]
     );
   });
 
   it("validates the embedder's output shape", async () => {
-    const fs = makeFs(async (texts) => texts.map(() => [1, 2])); // wrong dims
+    // wrong dims
+    const fs = makeFs(async (texts) => texts.map(() => [1, 2]));
     await fs.init();
     await fs.writeFile("/a.md", PAGE("2026-01-01"));
     await expect(fs.indexChunkEmbeddings()).rejects.toThrow(
-      /dimension mismatch/i,
+      /dimension mismatch/iu
     );
 
-    const short = makeFs(async () => [[1, 2, 3]]); // one vector for N texts
-    await expect(short.indexChunkEmbeddings()).rejects.toThrow(
-      /vectors for/,
-    );
+    // one vector for N texts
+    const short = makeFs(async () => [[1, 2, 3]]);
+    await expect(short.indexChunkEmbeddings()).rejects.toThrow(/vectors for/u);
   });
 
   it("guards: requires the embedder, write permission, and the cache table", async () => {
     const none = makeFs(undefined);
-    await expect(none.indexChunkEmbeddings()).rejects.toThrow(/embed/);
+    await expect(none.indexChunkEmbeddings()).rejects.toThrow(/embed/u);
 
     const readonly = new PgFileSystem({
       db: client,
@@ -344,7 +396,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
       permissions: { read: true, write: false },
     });
     await expect(readonly.indexChunkEmbeddings()).rejects.toThrow(
-      /EPERM|read-only/,
+      /EPERM|read-only/u
     );
 
     const fs = makeFs(fakeEmbedder().embed);
@@ -356,7 +408,7 @@ describe.each(TEST_ADAPTERS)("indexChunkEmbeddings [%s]", (_name, factory) => {
       embed: async (t) => t.map(() => [0, 0, 0]),
     });
     await expect(old.indexChunkEmbeddings()).rejects.toThrow(
-      /enableVectorSearch/,
+      /enableVectorSearch/u
     );
   });
 });

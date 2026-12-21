@@ -2,6 +2,12 @@
 
 import { useState, useRef, useEffect } from "react";
 
+const LINE_COLORS = {
+  input: "#7ec8e3",
+  stderr: "#ff6b6b",
+  stdout: "#e0e0e0",
+} as const;
+
 interface Line {
   type: "input" | "stdout" | "stderr";
   text: string;
@@ -20,7 +26,9 @@ export default function Home() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const cmd = input.trim();
-    if (!cmd) return;
+    if (!cmd) {
+      return;
+    }
 
     setLines((prev) => [...prev, { type: "input", text: `$ ${cmd}` }]);
     setInput("");
@@ -36,15 +44,16 @@ export default function Home() {
 
       setLines((prev) => {
         const next = [...prev];
-        if (data.stdout) next.push({ type: "stdout", text: data.stdout });
-        if (data.stderr) next.push({ type: "stderr", text: data.stderr });
+        if (data.stdout) {
+          next.push({ type: "stdout", text: data.stdout });
+        }
+        if (data.stderr) {
+          next.push({ type: "stderr", text: data.stderr });
+        }
         return next;
       });
-    } catch (err) {
-      setLines((prev) => [
-        ...prev,
-        { type: "stderr", text: String(err) },
-      ]);
+    } catch (error) {
+      setLines((prev) => [...prev, { type: "stderr", text: String(error) }]);
     } finally {
       setLoading(false);
     }
@@ -82,12 +91,7 @@ export default function Home() {
           <div
             key={i}
             style={{
-              color:
-                line.type === "input"
-                  ? "#7ec8e3"
-                  : line.type === "stderr"
-                    ? "#ff6b6b"
-                    : "#e0e0e0",
+              color: LINE_COLORS[line.type],
               whiteSpace: "pre-wrap",
               wordBreak: "break-all",
             }}

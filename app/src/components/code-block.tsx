@@ -1,4 +1,5 @@
 import { highlight } from "@/lib/highlight";
+
 import { CopyButton } from "./copy-button";
 
 export async function CodeBlock({
@@ -13,10 +14,10 @@ export async function CodeBlock({
   const html = await highlight(code, lang);
 
   return (
-    <div className="bg-surface/50 border border-border/50 rounded-xl overflow-hidden">
+    <div className="bg-surface/50 border-border/50 overflow-hidden rounded-xl border">
       {filename && (
-        <div className="flex items-center justify-between px-4 py-2.5 border-b border-border/50">
-          <span className="text-xs font-mono text-muted">{filename}</span>
+        <div className="border-border/50 flex items-center justify-between border-b px-4 py-2.5">
+          <span className="text-muted font-mono text-xs">{filename}</span>
           <CopyButton text={code} />
         </div>
       )}
@@ -25,7 +26,7 @@ export async function CodeBlock({
           <CopyButton text={code} />
         </div>
       )}
-      <div className="p-4 overflow-x-auto [&_code]:text-[13px] [&_code]:leading-relaxed">
+      <div className="overflow-x-auto p-4 [&_code]:text-[13px] [&_code]:leading-relaxed">
         <div dangerouslySetInnerHTML={{ __html: html }} />
       </div>
     </div>

@@ -1,4 +1,5 @@
-export const DEFAULT_MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
+// 10 MB
+export const DEFAULT_MAX_FILE_SIZE = 10 * 1024 * 1024;
 export const DEFAULT_MAX_FILES = 10_000;
 export const DEFAULT_MAX_DEPTH = 50;
 export const DEFAULT_STATEMENT_TIMEOUT_MS = 5000;
@@ -16,7 +17,6 @@ export const DIFF_MAX_BATCH_SIZE = 5000;
  * from a read-only transaction.
  */
 export const FROZEN_VERSION_DETAIL = "bash-gres: frozen version";
-
 
 /** The error a write that would pass `maxFiles` visible nodes throws. */
 export function nodeLimitError(maxFiles: number): Error {

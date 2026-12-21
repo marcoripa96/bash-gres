@@ -1,18 +1,20 @@
-import { afterAll, describe, expect, it } from "vitest";
-import postgres from "postgres";
+import { afterAll, describe, expect, it } from "bun:test";
+
 import {
   generateDrizzleJson,
   generateMigration,
 } from "drizzle-kit/api-postgres";
-import { createSchema } from "../lib/adapters/drizzle/schema.js";
-import type { SchemaOptions } from "../lib/adapters/drizzle/schema.js";
+import postgres from "postgres";
+
 import {
   postMigrationSQL,
   preMigrationSQL,
 } from "../lib/adapters/drizzle/migration.js";
+import { createSchema } from "../lib/adapters/drizzle/schema.js";
+import type { SchemaOptions } from "../lib/adapters/drizzle/schema.js";
 import { createPostgresClient } from "../lib/adapters/postgres/index.js";
 import { setup } from "../lib/core/setup.js";
-import { TEST_DB_URL } from "./helpers.js";
+import { TEST_DB_URL, WORKER_TAG } from "./helpers.js";
 
 // A database built by drizzle-kit from createSchema(), plus the pre/post
 // custom migrations, must be the database setup() builds: same columns,
@@ -67,7 +69,11 @@ WHERE p.proname LIKE 'fs\\_%'
 ORDER BY 1, 2
 `;
 
-type SnapshotRow = { kind: string; name: string; def: string };
+interface SnapshotRow {
+  kind: string;
+  name: string;
+  def: string;
+}
 
 async function snapshot(database: string): Promise<SnapshotRow[]> {
   const sql = postgres(urlFor(database), { onnotice: () => {} });
@@ -103,12 +109,13 @@ afterAll(async () => {
 
 const CASES: { name: string; options: SchemaOptions }[] = [
   {
-    name: "rls, full-text and vector search",
+    name: "rls, full-text, vector and trigram search",
     options: {
       enableRLS: true,
       enableFullTextSearch: true,
       enableVectorSearch: true,
       embeddingDimensions: 3,
+      enableTrigramSearch: true,
     },
   },
   {
@@ -123,7 +130,8 @@ const CASES: { name: string; options: SchemaOptions }[] = [
 
 describe("createSchema() + custom migrations match setup()", () => {
   it.each(CASES)("$name", async ({ options }) => {
-    const suffix = created.length;
+    // Databases are server-wide: one set per worker.
+    const suffix = `${WORKER_TAG}_${created.length}`;
     const viaSetup = await freshDatabase(`bashgres_parity_setup_${suffix}`);
     try {
       await setup(createPostgresClient(viaSetup), options);
