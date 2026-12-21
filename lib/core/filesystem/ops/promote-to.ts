@@ -12,6 +12,10 @@ import { moveLabel } from "./rename-version.js";
  * `freeze` and `materialize` apply to the promoted version inside the same
  * transaction: a publish that must never change again and must not read
  * through (or pay for) the chain behind it.
+ *
+ * Under `historyRetention: "discard"` promotion detaches: detach, label
+ * swap and freeze are one statement (one round trip); `dropPrevious` adds
+ * the displaced version's deletion, in one transaction with it.
  */
 export const promoteTo = op(
   async (ctx, label: string, opts?: PromoteOptions): Promise<PromoteResult> => {
@@ -57,19 +61,33 @@ export const promoteTo = op(
           };
     }
 
+    // Detach, label swap and freeze: one statement, sent with the version
+    // row lock (`moveLabel`'s `detach`).
+    const detachAndMove = (client: SqlClient) =>
+      moveLabel(ctx, client, label, {
+        swap: true,
+        detach: true,
+        freeze: opts?.freeze ?? false,
+      });
+    if (!dropPrevious) {
+      const renamed = await ctx.withVersionOp({ lock: true }, detachAndMove);
+      ctx.setVersionLabelAfterRename(renamed.label);
+      return {
+        label: renamed.label,
+        displacedLabel: renamed.displacedLabel,
+        droppedPrevious: false,
+      };
+    }
+    // Under "discard" the displaced version is deleted outright: its own
+    // statements, in the same transaction.
     return ctx.transaction(async (tx) => {
-      await tx.detach();
-      const renamed = await tx.renameVersion(label, { swap: true });
-      if (dropPrevious && renamed.displacedLabel) {
+      const renamed = await tx.promoteTo(label, { freeze: opts?.freeze });
+      if (renamed.displacedLabel) {
         await tx.deleteVersion(renamed.displacedLabel);
-      }
-      if (opts?.freeze) {
-        await tx.freeze();
       }
       return {
         label: renamed.label,
-        displacedLabel: dropPrevious ? undefined : renamed.displacedLabel,
-        droppedPrevious: Boolean(dropPrevious && renamed.displacedLabel),
+        droppedPrevious: Boolean(renamed.displacedLabel),
       };
     });
   }

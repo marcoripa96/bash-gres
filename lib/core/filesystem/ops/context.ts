@@ -1,5 +1,11 @@
 import type { ChunkingOptions, MarkdownChunk } from "../../chunking.js";
-import type { RenameVersionResult, SqlClient, SqlParam } from "../../types.js";
+import type {
+  PromoteOptions,
+  PromoteResult,
+  RenameVersionResult,
+  SqlClient,
+  SqlParam,
+} from "../../types.js";
 import type { VersionOpOptions } from "../base/fused-writes.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
 import type { PreparedBlob } from "../internals/hashes.js";
@@ -33,6 +39,7 @@ export interface FilesystemTransactionOps {
     opts?: { swap?: boolean }
   ) => Promise<RenameVersionResult>;
   deleteVersion: (version: string) => Promise<void>;
+  promoteTo: (label: string, opts?: PromoteOptions) => Promise<PromoteResult>;
 }
 
 export interface FilesystemOpsContext<TFs> {

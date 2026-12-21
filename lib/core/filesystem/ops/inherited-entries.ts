@@ -92,9 +92,26 @@ export async function copyInheritedEntries<TFs>(
  * and nothing is written).
  */
 export function settleVersionSql(opts: { detach: boolean }): string {
+  return `WITH ${settleVersionCtes({ ...opts, ownRow: true })}
+       SELECT EXISTS (SELECT 1 FROM sub) AS found,
+              ${PLAN_APPLIED_SQL} AS plan_applied`;
+}
+
+/**
+ * `settleVersionSql`'s CTEs (`sub`, `locked`, `adv`, `gate`, then the
+ * writes), for a statement that adds its own. Without `ownRow`, `detach`
+ * leaves the version's own row alone (parent, `last_write_at`): a statement
+ * that updates that row itself must do it in its own UPDATE, since a row
+ * updated twice in one statement keeps only one of the updates.
+ */
+export function settleVersionCtes(opts: {
+  detach: boolean;
+  ownRow: boolean;
+}): string {
   const V = versionIdSql(2);
-  const detach = opts.detach
-    ? `,
+  const ownRow =
+    opts.detach && opts.ownRow
+      ? `,
        bump_live AS (
          UPDATE fs_versions
          SET parent_version_id = NULL, last_write_at = now()
@@ -105,7 +122,10 @@ export function settleVersionSql(opts: { detach: boolean }): string {
          UPDATE fs_versions SET parent_version_id = NULL
          WHERE workspace_id = $1 AND id = ${V} AND frozen_at IS NOT NULL
            AND (SELECT n FROM gate) >= 0
-       ),
+       )`
+      : "";
+  const detach = opts.detach
+    ? `,
        tombstones AS (
          DELETE FROM fs_entries
          WHERE workspace_id = $1 AND version_id = ${V}
@@ -113,7 +133,7 @@ export function settleVersionSql(opts: { detach: boolean }): string {
            AND (SELECT n FROM gate) >= 0
        )`
     : "";
-  return `WITH sub AS MATERIALIZED (
+  return `sub AS MATERIALIZED (
          SELECT descendant_id AS id FROM version_ancestors
          WHERE workspace_id = $1 AND ancestor_id = ${V}
        ),
@@ -162,7 +182,5 @@ export function settleVersionSql(opts: { detach: boolean }): string {
            AND descendant_id = ANY (ARRAY(SELECT id FROM sub))
            AND NOT (ancestor_id = ANY (ARRAY(SELECT id FROM sub)))
            AND (SELECT n FROM gate) >= 0
-       )${detach}
-       SELECT EXISTS (SELECT 1 FROM sub) AS found,
-              ${PLAN_APPLIED_SQL} AS plan_applied`;
+       )${ownRow}${detach}`;
 }

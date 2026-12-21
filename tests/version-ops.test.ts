@@ -219,8 +219,8 @@ describe.each(TEST_ADAPTERS)("version ops [%s]", (_name, factory) => {
           await fs.promoteTo("main", { freeze: true });
           counts.push({ ...counter });
         }
-        // detach, renameVersion (swap) and freeze in one transaction.
-        expect(counts[0]).toEqual({ statements: 5, transactions: 1 });
+        // detach, label swap and freeze: one statement.
+        expect(counts[0]).toEqual({ statements: 1, transactions: 0 });
         expect(counts[1]).toEqual(counts[0]!);
       });
 

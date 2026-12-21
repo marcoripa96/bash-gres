@@ -1,8 +1,10 @@
+import { PLAN_APPLIED_SQL } from "../../tx-settings.js";
 import type { RenameVersionResult, SqlClient } from "../../types.js";
 import { mapVersionLabelUniqueViolation } from "../internals/version-labels.js";
 import { versionIdSql, versionRootIdSql } from "../internals/version-sql.js";
 import { op } from "./context.js";
 import type { FilesystemOpsContext } from "./context.js";
+import { settleVersionCtes } from "./inherited-entries.js";
 
 /**
  * Rename the current version's label. With `swap: true`, atomically move an
@@ -62,13 +64,30 @@ export const renameVersion = op(
  * so the unique label index never sees the label twice. `freeze` also sets
  * the current version's `frozen_at` (also when the label is already its
  * own). A current version row that is gone throws `forgetVersionError()`.
+ *
+ * `detach` (with `swap` only, so the statement never refuses after it has
+ * written) also detaches the current version, as `detach()` does, in the
+ * same statement: `settleVersionCtes` locks the subtree first, the label's
+ * holder after it (the order of `detach()` then `renameVersion()`), and the
+ * current row's one UPDATE also clears its parent and, unfrozen, stamps
+ * `last_write_at`. Send it with the version-row lock
+ * (`withVersionOp({ lock: true })`), whose plan it checks.
  */
 export async function moveLabel<TFs>(
   ctx: FilesystemOpsContext<TFs>,
   client: SqlClient,
   newLabel: string,
-  opts: { swap: boolean; dropDisplaced?: boolean; freeze?: boolean }
+  opts: {
+    swap: boolean;
+    dropDisplaced?: boolean;
+    freeze?: boolean;
+    detach?: boolean;
+  }
 ): Promise<RenameVersionResult> {
+  const detach = opts.detach ?? false;
+  if (detach && !opts.swap) {
+    throw new Error("moveLabel: detach requires swap");
+  }
   const versionId = await ctx.versionIdParam(client);
   const versionRootId = await ctx.versionRootIdParam(client);
   const V = versionIdSql(2);
@@ -80,13 +99,15 @@ export async function moveLabel<TFs>(
   let row: Row;
   try {
     const r = await client.query<Row>(
-      `WITH cur AS MATERIALIZED (
+      `WITH ${detach ? `${settleVersionCtes({ detach: true, ownRow: false })},` : ""}
+       cur AS MATERIALIZED (
          SELECT id FROM fs_versions WHERE workspace_id = $1 AND id = ${V}
        ),
        target AS MATERIALIZED (
          SELECT id FROM fs_versions
          WHERE workspace_id = $1 AND version_root_id = ${R} AND label = $4
            AND deleted_at IS NULL
+           ${detach ? "AND (SELECT n FROM gate) >= 0" : ""}
          FOR UPDATE
        ),
        plan AS MATERIALIZED (
@@ -98,7 +119,7 @@ export async function moveLabel<TFs>(
            ELSE 'taken'
          END AS action
        ),
-       adv AS MATERIALIZED (
+       label_adv AS MATERIALIZED (
          SELECT pg_advisory_xact_lock(hashtext($1), s.id::int)
          FROM (
            SELECT id FROM cur
@@ -118,7 +139,7 @@ export async function moveLabel<TFs>(
                                ELSE deleted_at END
          WHERE workspace_id = $1 AND id = (SELECT id FROM target)
            AND (SELECT action FROM plan) = 'swap'
-           AND (SELECT count(*) FROM adv) >= 0
+           AND (SELECT count(*) FROM label_adv) >= 0
          RETURNING label
        ),
        moved AS (
@@ -127,17 +148,48 @@ export async function moveLabel<TFs>(
                           THEN $4 ELSE label END,
              frozen_at = CASE WHEN $7::boolean
                               THEN COALESCE(frozen_at, now())
-                              ELSE frozen_at END
+                              ELSE frozen_at END${
+                                detach
+                                  ? `,
+             parent_version_id = NULL,
+             last_write_at = now()`
+                                  : ""
+                              }
          WHERE workspace_id = $1 AND id = (SELECT id FROM cur)
            AND ((SELECT action FROM plan) IN ('rename', 'swap')
-                OR ((SELECT action FROM plan) = 'same' AND $7::boolean))
+                OR ((SELECT action FROM plan) = 'same'
+                    AND (${detach ? "true" : "$7::boolean"})))
+           ${detach ? "AND frozen_at IS NULL" : ""}
            AND (SELECT count(*) FROM displaced) >= 0
-           AND (SELECT count(*) FROM adv) >= 0
+           AND (SELECT count(*) FROM label_adv) >= 0
          RETURNING 1
-       )
+       )${
+         detach
+           ? `,
+       -- A frozen row: the same without last_write_at, which its guard
+       -- refuses (frozen_at is already set, so freeze changes nothing).
+       moved_frozen AS (
+         UPDATE fs_versions
+         SET label = CASE WHEN (SELECT action FROM plan) IN ('rename', 'swap')
+                          THEN $4 ELSE label END,
+             parent_version_id = NULL
+         WHERE workspace_id = $1 AND id = (SELECT id FROM cur)
+           AND frozen_at IS NOT NULL
+           AND (SELECT count(*) FROM displaced) >= 0
+           AND (SELECT count(*) FROM label_adv) >= 0
+         RETURNING 1
+       )`
+           : ""
+       }
        SELECT (SELECT action FROM plan) AS action,
               (SELECT label FROM displaced) AS displaced_label,
-              (SELECT count(*) FROM moved) AS moved`,
+              (SELECT count(*) FROM moved) AS moved${
+                detach
+                  ? `,
+              (SELECT count(*) FROM moved_frozen) AS moved_frozen,
+              ${PLAN_APPLIED_SQL} AS plan_applied`
+                  : ""
+              }`,
       [
         ctx.workspaceId,
         versionId,
