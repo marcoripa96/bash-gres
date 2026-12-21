@@ -28,3 +28,6 @@ export { writeFileWithBase } from "./write-file-with-base.js";
 export { writeFiles } from "./write-files.js";
 export { readFiles, readFilesBuffer } from "./read-files.js";
 export { collectOrphanBlobs } from "./collect-orphan-blobs.js";
+export { backfillChunks } from "./backfill-chunks.js";
+export { convertTextBlobs } from "./convert-text-blobs.js";
+export { indexChunkEmbeddings } from "./index-chunk-embeddings.js";

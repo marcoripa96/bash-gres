@@ -1,11 +1,13 @@
-import { chunkMarkdown } from "./chunking.js";
 import { FsFusedWritesBase } from "./filesystem/base/fused-writes.js";
 import {
   mapDirChildToDirent,
   mapDirChildToStatEntry,
   statFromEntry,
 } from "./filesystem/base/visibility.js";
-import { rethrowMissingChunkTable } from "./filesystem/base/write-ops.js";
+import {
+  rethrowMissingChunkTable,
+  rethrowMissingEmbeddingTable,
+} from "./filesystem/base/write-ops.js";
 import { VERSION_LOCKED_CTE } from "./filesystem/internals/bump-version.js";
 import type { BumpedRow } from "./filesystem/internals/bump-version.js";
 import { Coalescer } from "./filesystem/internals/coalescer.js";
@@ -17,7 +19,6 @@ import {
   globLiteralPrefix,
   analyzeGlobPattern,
 } from "./filesystem/internals/glob.js";
-import { bytesKey, prepareBlob } from "./filesystem/internals/hashes.js";
 import {
   checkReadRow,
   fetchReadRows,
@@ -73,7 +74,6 @@ import {
   chunkTextSearch,
   chunkSemanticSearch,
   chunkHybridSearch,
-  validateEmbedding,
   visibleEntriesSql,
 } from "./search.js";
 import type { ChunkSearchOpts } from "./search.js";
@@ -95,10 +95,6 @@ import type {
   ChunkSearchResult,
   PgFileSystemOptions,
   BlobChunk,
-  BackfillChunksResult,
-  ConvertTextBlobsOptions,
-  ConvertTextBlobsResult,
-  IndexChunkEmbeddingsResult,
   GrepOptions,
   GrepLinesOptions,
   GrepMatch,
@@ -161,9 +157,6 @@ function clampGrepCount(value: number | undefined, fallback: number): number {
  * rootDir, mounts and permissions.
  */
 
-/** Bytes of blobs `convertTextBlobs()` reads per transaction, at most. */
-const CONVERT_BATCH_BYTES = 16 * 1024 * 1024;
-
 const DEV_NULL_STAT: Readonly<FsStat> = {
   isFile: false,
   isDirectory: false,
@@ -206,6 +199,27 @@ export class PgFileSystem extends FsFusedWritesBase {
       get maxSymlinkDepth() {
         return self.maxSymlinkDepth;
       },
+      get writable() {
+        return self.permissions.write;
+      },
+      get wholeWorkspace() {
+        return self.mounts.empty && self.excludes.empty && self.rootDir === "/";
+      },
+      get chunking() {
+        return self.chunking;
+      },
+      get embed() {
+        return self.embed;
+      },
+      get embeddingDimensions() {
+        return self.embeddingDimensions;
+      },
+      visibleEntriesSql: (paramStart) =>
+        visibleEntriesSql(self.excludes, self.mounts, paramStart),
+      chunkBlobs: (tx, blobs) => self.chunkBlobs(tx, blobs),
+      insertChunkRows: (tx, blobs) => self.insertChunkRowsFor(tx, blobs),
+      guardedStatementClient: () =>
+        self.txClient ?? self.readClientWith([], { blobGuard: "shared" }),
       guardRead: (userPath) => self.guardRead(userPath),
       isHiddenFromReads: (internalPath) => self.isHiddenFromReads(internalPath),
       resolveLinkTargetPath: (linkPath, target) =>
@@ -1096,10 +1110,17 @@ export class PgFileSystem extends FsFusedWritesBase {
                 c.chunk_index, c.start_line, c.end_line, c.heading_path,
                 c.content
          FROM picked p
-         LEFT JOIN fs_blob_chunks c
-           ON c.workspace_id = $1
-          AND c.blob_hash = p.blob_hash
-          AND p.node_type = 'file'
+         -- One index lookup on the blob's chunks: as a plain join, a low
+         -- estimate of the workspace's chunks scans them all.
+         LEFT JOIN LATERAL (
+           SELECT c.chunk_index, c.start_line, c.end_line, c.heading_path,
+                  c.content
+           FROM fs_blob_chunks c
+           WHERE c.workspace_id = $1
+             AND c.blob_hash = p.blob_hash
+             AND p.node_type = 'file'
+           OFFSET 0
+         ) c ON true
          ORDER BY c.chunk_index`,
         [this.workspaceId, pathToLtree(internal, this.workspaceId), versionId]
       );
@@ -1131,330 +1152,6 @@ export class PgFileSystem extends FsFusedWritesBase {
       });
     }
     return { entry: first, chunks };
-  }
-
-  /**
-   * Chunk every text blob that predates the `chunking` option: blobs
-   * visible at this instance's current version (the same depth-resolved
-   * projection the searches use — shadowed blobs and other versions' content
-   * don't count) that have no chunk rows yet. Honors the instance's
-   * excludes/mounts. Content-addressed, so it never re-chunks and is safe
-   * to re-run; runs in one transaction. Requires the `chunking` option,
-   * since the rows it writes must match what the write path would produce.
-   */
-  async backfillChunks(): Promise<BackfillChunksResult> {
-    if (!this.chunking) {
-      throw new Error(
-        "backfillChunks requires the `chunking` option to be enabled"
-      );
-    }
-    if (!this.permissions.write) {
-      throw new FsError("EPERM", "read-only file system", "/");
-    }
-    return this.withWorkspace(async (tx) => {
-      const versionId = await this.getCurrentVersionId(tx);
-      const scopeLtree = pathToLtree(
-        this.toInternalPath("/"),
-        this.workspaceId
-      );
-      const vis = visibleEntriesSql(this.excludes, this.mounts, 4);
-      let r;
-      try {
-        r = await tx.query<{ hash: Uint8Array; content: string }>(
-          `WITH visible AS (
-             ${vis.sql}
-           )
-           SELECT b.hash, b.content
-           FROM fs_blobs b
-           WHERE b.workspace_id = $1
-             AND b.content IS NOT NULL AND b.content <> ''
-             AND b.binary_data IS NULL
-             AND EXISTS (
-               SELECT 1 FROM visible v
-               WHERE v.node_type = 'file' AND v.blob_hash = b.hash
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM fs_blob_chunks c
-               WHERE c.workspace_id = $1 AND c.blob_hash = b.hash
-             )`,
-          [this.workspaceId, versionId, scopeLtree, ...vis.params]
-        );
-      } catch (error) {
-        rethrowMissingChunkTable(error);
-      }
-      // Every blob's rows in multi-row inserts: the statement count follows
-      // the rows (4000 a statement), not the blobs.
-      const blobs = r.rows.map((row) => ({
-        hash: row.hash,
-        chunks: chunkMarkdown(row.content, this.chunking ?? undefined),
-      }));
-      await this.insertChunkRowsFor(tx, blobs);
-      const chunks = blobs.reduce((n, b) => n + b.chunks.length, 0);
-      return { blobs: r.rows.length, chunks };
-    });
-  }
-
-  /**
-   * Store as text the workspace's binary blobs whose bytes are text (valid
-   * UTF-8 without a NUL byte), as every write now stores them: earlier
-   * releases stored bytes written as a `Uint8Array` as binary whatever they
-   * held, so grep, search and the chunk index skipped them. The bytes, the
-   * hash and every read stay the same. Workspace-wide (blobs are shared by
-   * every version and path), so it needs a handle on the whole workspace:
-   * no `mount`, `exclude` or `rootDir`. Each transaction reads up to
-   * `batchSize` binary blobs, at most 16 MiB of them (one blob always),
-   * and the next goes on after the last blob read, so a workspace of
-   * binary files costs one read of each, never a stall. With `chunking`
-   * on, the converted blobs are chunked in the same transaction. Safe to
-   * re-run (a run reads every binary blob again) and beside writes.
-   * Needs a UTF-8 database.
-   */
-  async convertTextBlobs(
-    options: ConvertTextBlobsOptions = {}
-  ): Promise<ConvertTextBlobsResult> {
-    if (!this.permissions.write) {
-      throw new FsError("EPERM", "read-only file system", "/");
-    }
-    if (!this.mounts.empty || !this.excludes.empty || this.rootDir !== "/") {
-      throw new FsError(
-        "EPERM",
-        "convertTextBlobs changes blobs of the whole workspace: use a handle without mount, exclude or rootDir",
-        "/"
-      );
-    }
-    const batchSize = options.batchSize ?? 1000;
-    if (!Number.isInteger(batchSize) || batchSize < 1) {
-      throw new RangeError(
-        `convertTextBlobs: batchSize must be a positive integer, got ${batchSize}`
-      );
-    }
-    let after: Uint8Array = new Uint8Array(0);
-    let blobs = 0;
-    let bytes = 0;
-    for (;;) {
-      const from = after;
-      const batch = await this.withWorkspace(async (tx) => {
-        // The next binary blobs by hash, cut where their running size
-        // passes the byte bound; the bytes are fetched for those only
-        // (`binary_data IS NOT NULL` reads no value). Null bytes come back
-        // when a concurrent run converted the blob meanwhile.
-        const r = await tx.query<{
-          hash: Uint8Array;
-          binary_data: Uint8Array | null;
-          utf8: boolean;
-        }>(
-          `SELECT w.hash, d.binary_data,
-                  current_setting('server_encoding') = 'UTF8' AS utf8
-           FROM (
-             SELECT c.hash,
-                    sum(c.size_bytes) OVER (ORDER BY c.hash) AS run,
-                    row_number() OVER (ORDER BY c.hash) AS n
-             FROM (
-               SELECT hash, size_bytes
-               FROM fs_blobs
-               WHERE workspace_id = $1 AND hash > $2
-                 AND binary_data IS NOT NULL
-               ORDER BY hash
-               LIMIT $3
-             ) c
-           ) w
-           CROSS JOIN LATERAL (
-             SELECT b.binary_data FROM fs_blobs b
-             WHERE b.workspace_id = $1 AND b.hash = w.hash
-             OFFSET 0
-           ) d
-           WHERE w.n = 1 OR w.run <= $4
-           ORDER BY w.hash`,
-          [this.workspaceId, from, batchSize, CONVERT_BATCH_BYTES]
-        );
-        if (r.rows.length > 0 && !r.rows[0]!.utf8) {
-          throw new Error(
-            "convertTextBlobs needs a UTF-8 database (server_encoding UTF8)"
-          );
-        }
-        const text: { hash: Uint8Array; text: string; size: number }[] = [];
-        for (const row of r.rows) {
-          if (row.binary_data === null) {
-            continue;
-          }
-          const blob = prepareBlob(row.binary_data);
-          if (blob.text !== null) {
-            text.push({
-              hash: row.hash,
-              text: blob.text,
-              size: blob.sizeBytes,
-            });
-          }
-        }
-        if (text.length === 0) {
-          return { last: r.rows.at(-1)?.hash ?? null, converted: 0, size: 0 };
-        }
-        // Still binary: a concurrent run may have converted it.
-        const u = await tx.query<{ hash: Uint8Array }>(
-          `UPDATE fs_blobs
-           SET content = convert_from(binary_data, 'UTF8'), binary_data = NULL
-           WHERE workspace_id = $1
-             AND hash = ANY (ARRAY(SELECT decode(h, 'hex') FROM unnest($2::text[]) AS h))
-             AND binary_data IS NOT NULL
-           RETURNING hash`,
-          [this.workspaceId, text.map((t) => bytesKey(t.hash))]
-        );
-        const done = new Set(u.rows.map((row) => bytesKey(row.hash)));
-        const mine = text.filter((t) => done.has(bytesKey(t.hash)));
-        await this.chunkBlobs(tx, mine);
-        return {
-          last: r.rows.at(-1)!.hash,
-          converted: mine.length,
-          size: mine.reduce((n, t) => n + t.size, 0),
-        };
-      });
-      if (batch.last === null) {
-        return { blobs, bytes };
-      }
-      blobs += batch.converted;
-      bytes += batch.size;
-      after = batch.last;
-    }
-  }
-
-  /**
-   * Embed every distinct chunk content visible at this instance's current
-   * version that misses the per-content embedding cache
-   * (`fs_chunk_embeddings`), in batches through the injected `embed`.
-   * Version-scoped like every other operation on the handle — the target
-   * flow is `fork("crawl")` → writes → `branch.indexChunkEmbeddings()` →
-   * `promoteTo("main")`, so main is fully indexed the moment it becomes
-   * visible and stale or abandoned versions never cost an embedding call.
-   * Honors the instance's excludes/mounts. Content-addressed on top: an
-   * edit to one section of a ten-section page costs one embedding call —
-   * the other nine cache-hit (the cache itself stays workspace-wide and
-   * append-only, which is what makes promotion free). Safe to re-run.
-   */
-  async indexChunkEmbeddings(): Promise<IndexChunkEmbeddingsResult> {
-    const embedBatch = this.embed;
-    if (!embedBatch) {
-      throw new Error(
-        "indexChunkEmbeddings requires the `embed` option (batch embedder)"
-      );
-    }
-    if (!this.permissions.write) {
-      throw new FsError("EPERM", "read-only file system", "/");
-    }
-
-    // Read the misses up front instead of holding one transaction across
-    // the embedder's network calls; the cache is append-only and inserts
-    // use ON CONFLICT DO NOTHING, so concurrent passes are safe.
-    const { total, misses } = await this.withReadOnlyWorkspace(async (tx) => {
-      const versionId = await this.versionIdParam(tx);
-      const scopeLtree = pathToLtree(
-        this.toInternalPath("/"),
-        this.workspaceId
-      );
-      const vis = visibleEntriesSql(this.excludes, this.mounts, 4);
-      const visParams = [
-        this.workspaceId,
-        versionId,
-        scopeLtree,
-        ...vis.params,
-      ];
-      try {
-        // One statement: the visible chunks' keys (no content) once, their
-        // distinct count, and the content of each distinct miss, fetched
-        // back by primary key. Always one row: `total`, with the misses as
-        // further rows (`content_hash` NULL when there are none).
-        const r = await tx.query<{
-          total: number | string;
-          content_hash: Uint8Array | null;
-          content: string | null;
-        }>(
-          `WITH visible AS (
-             ${vis.sql}
-           ),
-           vc AS MATERIALIZED (
-             SELECT c.content_hash, c.blob_hash, c.chunk_index
-             FROM fs_blob_chunks c
-             WHERE c.workspace_id = $1
-               AND EXISTS (
-                 SELECT 1 FROM visible v
-                 WHERE v.node_type = 'file' AND v.blob_hash = c.blob_hash
-               )
-           ),
-           misses AS (
-             SELECT DISTINCT ON (vc.content_hash) vc.content_hash, c.content
-             FROM vc
-             JOIN fs_blob_chunks c
-               ON c.workspace_id = $1 AND c.blob_hash = vc.blob_hash
-              AND c.chunk_index = vc.chunk_index
-             WHERE NOT EXISTS (
-               SELECT 1 FROM fs_chunk_embeddings emb
-               WHERE emb.workspace_id = $1 AND emb.content_hash = vc.content_hash
-             )
-             ORDER BY vc.content_hash
-           )
-           SELECT (SELECT COUNT(DISTINCT content_hash) FROM vc) AS total,
-                  m.content_hash, m.content
-           FROM (SELECT 1) one
-           LEFT JOIN misses m ON true
-           ORDER BY m.content_hash`,
-          visParams
-        );
-        const found: { content_hash: Uint8Array; content: string }[] = [];
-        for (const row of r.rows) {
-          if (row.content_hash !== null && row.content !== null) {
-            found.push({
-              content_hash: row.content_hash,
-              content: row.content,
-            });
-          }
-        }
-        return { total: Number(r.rows[0]?.total ?? 0), misses: found };
-      } catch (error) {
-        rethrowMissingEmbeddingTable(error);
-      }
-    });
-
-    const BATCH = 64;
-    let embedded = 0;
-    for (let i = 0; i < misses.length; i += BATCH) {
-      const batch = misses.slice(i, i + BATCH);
-      const vectors = await embedBatch(batch.map((m) => m.content));
-      if (!Array.isArray(vectors) || vectors.length !== batch.length) {
-        throw new Error(
-          `embed returned ${Array.isArray(vectors) ? vectors.length : "no"} vectors for ${batch.length} texts`
-        );
-      }
-      for (const vector of vectors) {
-        validateEmbedding(vector, this.embeddingDimensions);
-      }
-      const params: SqlParam[] = [this.workspaceId];
-      const tuples: string[] = [];
-      for (let j = 0; j < batch.length; j++) {
-        params.push(batch[j]!.content_hash, `[${vectors[j]!.join(",")}]`);
-        tuples.push(`($1, $${params.length - 1}, $${params.length}::vector)`);
-      }
-      // One statement, sent with its settings; they take the blob guard
-      // shared, as a write transaction's first statement does (so
-      // dropWorkspace waits for it). In a facade, its transaction.
-      const client =
-        this.txClient ?? this.readClientWith([], { blobGuard: "shared" });
-      try {
-        await client.query(
-          // The select fails if the blob guard was not taken (a dropped
-          // plan), which undoes the insert.
-          `WITH ins AS (
-             INSERT INTO fs_chunk_embeddings (workspace_id, content_hash, embedding)
-             VALUES ${tuples.join(", ")}
-             ON CONFLICT (workspace_id, content_hash) DO NOTHING
-           )
-           SELECT ${PLAN_APPLIED_SQL} AS plan_applied`,
-          params
-        );
-      } catch (error) {
-        rethrowMissingEmbeddingTable(error);
-      }
-      embedded += batch.length;
-    }
-    return { chunks: total, cacheHits: total - misses.length, embedded };
   }
 
   async readFileBuffer(path: string): Promise<Uint8Array> {
@@ -2677,22 +2374,3 @@ export class PgFileSystem extends FsFusedWritesBase {
 export interface PgFileSystem extends FilesystemOpsApi<PgFileSystem> {}
 
 installFilesystemOps(PgFileSystem.prototype);
-
-/**
- * Like `rethrowMissingChunkTable`, but for the embedding cache: the table
- * only ships when setup() runs with vector search enabled.
- */
-function rethrowMissingEmbeddingTable(e: unknown): never {
-  if (
-    e instanceof SqlError &&
-    e.code === "42P01" &&
-    /fs_chunk_embeddings/u.test(e.message)
-  ) {
-    throw new Error(
-      "the fs_chunk_embeddings table does not exist in this database — " +
-        "re-run setup() (idempotent) with enableVectorSearch: true and " +
-        "embeddingDimensions to migrate it in"
-    );
-  }
-  throw e;
-}

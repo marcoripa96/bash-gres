@@ -214,6 +214,18 @@ describe("plans for a workspace the statistics do not know", () => {
     await seed(client, KNOWN);
     await client.query(`ANALYZE ${TABLES.join(", ")}`);
     await seed(client, NEW);
+    // Chunk rows for indexChunkEmbeddings' read, on the new tenant only.
+    await setup(client, {
+      enableRLS: false,
+      enableFullTextSearch: false,
+      enableVectorSearch: true,
+      embeddingDimensions: 3,
+    });
+    await new PgFileSystem({
+      db: client,
+      workspaceId: NEW,
+      chunking: true,
+    }).backfillChunks();
     fs = new PgFileSystem({ db: explaining(client, log), workspaceId: NEW });
   });
 
@@ -224,6 +236,10 @@ describe("plans for a workspace the statistics do not know", () => {
     await client.query(`DROP INDEX IF EXISTS ${GREP_TRGM_INDEX}`);
     await resetWorkspace(client, KNOWN);
     await resetWorkspace(client, NEW);
+    await client.query(
+      "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
+      [NEW]
+    );
     await sql.end();
   });
 
@@ -345,6 +361,34 @@ describe("plans for a workspace the statistics do not know", () => {
           [NEW]
         );
         return h.convertTextBlobs();
+      },
+    ],
+    // Every blob is chunked by now: the read still tests each against the
+    // visible tree.
+    [
+      "backfillChunks",
+      FILES,
+      () =>
+        new PgFileSystem({
+          db: explaining(client, log),
+          workspaceId: NEW,
+          chunking: true,
+        }).backfillChunks(),
+    ],
+    [
+      "indexChunkEmbeddings (every chunk a miss)",
+      FILES,
+      async () => {
+        await client.query(
+          "DELETE FROM fs_chunk_embeddings WHERE workspace_id = $1",
+          [NEW]
+        );
+        return new PgFileSystem({
+          db: explaining(client, log),
+          workspaceId: NEW,
+          embed: async (texts) => texts.map((t) => [t.length % 5, 0.5, 0.2]),
+          embeddingDimensions: 3,
+        }).indexChunkEmbeddings();
       },
     ],
     ["grepCount", FILES, (h) => h.grepCount("TODO revisit", { path: "/" })],

@@ -13,6 +13,7 @@ import {
   versionExistsColumn,
 } from "../internals/bump-version.js";
 import { TOMBSTONE } from "../internals/constants.js";
+import { blobLookup } from "../internals/entry-shapes.js";
 import {
   bytesKey,
   bytesText,
@@ -1956,7 +1957,7 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
          t AS MATERIALIZED (SELECT * FROM live WHERE path = $4::ltree),
          old AS MATERIALIZED (
            SELECT b.content, b.binary_data
-           FROM t JOIN fs_blobs b ON b.workspace_id = $1 AND b.hash = t.blob_hash
+           FROM t ${blobLookup("b", "t.blob_hash")}
          ),
          ${nodes.cte}
          checked AS MATERIALIZED (

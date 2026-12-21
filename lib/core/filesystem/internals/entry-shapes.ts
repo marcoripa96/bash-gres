@@ -192,7 +192,6 @@ export function blobLookup(alias: string, hash: string): string {
        ) ${alias} ON true`;
 }
 
-/** An `fs_blobs` row's two content columns. */
 /**
  * One side of a conflict as a `MergeResolver` receives it: the public shape
  * plus its text (`null` for non-files and non-UTF-8 blobs). Shared by

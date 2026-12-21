@@ -1564,3 +1564,22 @@ export function rethrowMissingChunkTable(e: unknown): never {
 function noUndo(): void {
   // Nothing to undo.
 }
+
+/**
+ * Like `rethrowMissingChunkTable`, but for the embedding cache: the table
+ * only ships when setup() runs with vector search enabled.
+ */
+export function rethrowMissingEmbeddingTable(e: unknown): never {
+  if (
+    e instanceof SqlError &&
+    e.code === "42P01" &&
+    /fs_chunk_embeddings/u.test(e.message)
+  ) {
+    throw new Error(
+      "the fs_chunk_embeddings table does not exist in this database — " +
+        "re-run setup() (idempotent) with enableVectorSearch: true and " +
+        "embeddingDimensions to migrate it in"
+    );
+  }
+  throw e;
+}

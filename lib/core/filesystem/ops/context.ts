@@ -1,3 +1,4 @@
+import type { ChunkingOptions, MarkdownChunk } from "../../chunking.js";
 import type { RenameVersionResult, SqlClient, SqlParam } from "../../types.js";
 import type { VersionOpOptions } from "../base/fused-writes.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
@@ -48,6 +49,37 @@ export interface FilesystemOpsContext<TFs> {
    */
   readonly blobsNeedUpkeep: boolean;
   readonly maxSymlinkDepth: number;
+  readonly writable: boolean;
+  /** No `mount`, `exclude` or `rootDir`: the handle sees the whole workspace. */
+  readonly wholeWorkspace: boolean;
+  readonly chunking: ChunkingOptions | null;
+  readonly embed: ((texts: string[]) => Promise<number[][]>) | undefined;
+  readonly embeddingDimensions: number | undefined;
+  /**
+   * The search's `visible` CTE body for this handle (excludes and mounts
+   * applied): `$1` workspace, `$2` version, `$3` scope, its own parameters
+   * from `$paramStart`.
+   */
+  visibleEntriesSql: (paramStart: number) => {
+    sql: string;
+    params: SqlParam[];
+  };
+  /** Chunk rows for text blobs not chunked yet; no-op without `chunking`. */
+  chunkBlobs: (
+    tx: SqlClient,
+    blobs: { hash: Uint8Array; text: string }[]
+  ) => Promise<void>;
+  /** Insert already-split chunk rows in multi-row statements. */
+  insertChunkRows: (
+    tx: SqlClient,
+    blobs: { hash: Uint8Array; chunks: MarkdownChunk[] }[]
+  ) => Promise<void>;
+  /**
+   * A client for one write statement sent alone: its settings take the
+   * blob guard shared, as a write transaction's first statement does (its
+   * statement must select PLAN_APPLIED_SQL). In a facade, its transaction.
+   */
+  guardedStatementClient: () => SqlClient;
 
   guardRead: (userPath: string) => string;
   /** True when excludes or mounts make the internal path invisible to reads. */

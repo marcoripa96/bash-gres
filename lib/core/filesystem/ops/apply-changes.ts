@@ -115,19 +115,19 @@ interface Row {
   resolvable: boolean | null;
   sig: string | null;
   settle_k: Settlement["k"] | null;
-  o_type: string | null;
+  o_type: InternalEntryShape["type"] | null;
   o_hash: Uint8Array | null;
   o_link: string | null;
   o_mode: number | null;
   o_size: number | string | null;
   o_mtime: Date | string | null;
-  t_type: string | null;
+  t_type: InternalEntryShape["type"] | null;
   t_hash: Uint8Array | null;
   t_link: string | null;
   t_mode: number | null;
   t_size: number | string | null;
   t_mtime: Date | string | null;
-  b_type: string | null;
+  b_type: InternalEntryShape["type"] | null;
   b_hash: Uint8Array | null;
   b_link: string | null;
   b_mode: number | null;
@@ -498,7 +498,7 @@ function shapeOf(row: Row, side: Side): InternalEntryShape | null {
   }
   const mtime = row[`${side}_mtime`];
   return {
-    type: type as InternalEntryShape["type"],
+    type,
     blobHash: row[`${side}_hash`],
     symlinkTarget: row[`${side}_link`],
     mode: Number(row[`${side}_mode`]),

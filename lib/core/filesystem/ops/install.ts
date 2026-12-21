@@ -1,8 +1,10 @@
+import { backfillChunks } from "./backfill-chunks.js";
 import { cherryPick } from "./cherry-pick.js";
 import { collectOrphanBlobs } from "./collect-orphan-blobs.js";
 import { compactHistory } from "./compact-history.js";
 import { filesystemOpsContext } from "./context.js";
 import type { FilesystemOpsContext, FilesystemOpsHost } from "./context.js";
+import { convertTextBlobs } from "./convert-text-blobs.js";
 import { deleteVersion } from "./delete-version.js";
 import { detach } from "./detach.js";
 import { diffCount } from "./diff-count.js";
@@ -13,6 +15,7 @@ import { fork } from "./fork.js";
 import { freeze } from "./freeze.js";
 import { getLastModified } from "./get-last-modified.js";
 import { getUsage } from "./get-usage.js";
+import { indexChunkEmbeddings } from "./index-chunk-embeddings.js";
 import { listHistory } from "./list-history.js";
 import { listVersions } from "./list-versions.js";
 import { materialize } from "./materialize.js";
@@ -64,6 +67,9 @@ export interface FilesystemOpsApi<TFs> {
   readFiles: DropContext<typeof readFiles<TFs>>;
   readFilesBuffer: DropContext<typeof readFilesBuffer<TFs>>;
   collectOrphanBlobs: DropContext<typeof collectOrphanBlobs<TFs>>;
+  backfillChunks: DropContext<typeof backfillChunks<TFs>>;
+  convertTextBlobs: DropContext<typeof convertTextBlobs<TFs>>;
+  indexChunkEmbeddings: DropContext<typeof indexChunkEmbeddings<TFs>>;
 }
 
 type FilesystemOperation<TFs, TArgs extends unknown[], TResult> = (
@@ -130,4 +136,7 @@ export function installFilesystemOps<
   installOp(prototype, "readFiles", readFiles<TFs>);
   installOp(prototype, "readFilesBuffer", readFilesBuffer<TFs>);
   installOp(prototype, "collectOrphanBlobs", collectOrphanBlobs<TFs>);
+  installOp(prototype, "backfillChunks", backfillChunks<TFs>);
+  installOp(prototype, "convertTextBlobs", convertTextBlobs<TFs>);
+  installOp(prototype, "indexChunkEmbeddings", indexChunkEmbeddings<TFs>);
 }
