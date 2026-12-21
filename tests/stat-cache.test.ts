@@ -429,6 +429,7 @@ describe.each(TEST_ADAPTERS)("stat cache [%s]", (_name, factory) => {
           "find /d -type f | wc -l",
           "cp /d/a.txt /d/c.txt",
           "mv /d/c.txt /d/e.txt",
+          "echo y >> /d/e.txt; cat /d/e.txt",
           "cp -r /d/sub /e",
           "cat /d/e.txt; ls /e | wc -l",
         ]) {
@@ -453,9 +454,42 @@ describe.each(TEST_ADAPTERS)("stat cache [%s]", (_name, factory) => {
       expect(before["cp /d/a.txt /d/c.txt"]!.n).toBeGreaterThan(6);
       expect(after["cp /d/a.txt /d/c.txt"]!.n).toBeLessThanOrEqual(3);
       expect(before["mv /d/c.txt /d/e.txt"]!.n).toBeGreaterThan(6);
-      expect(after["mv /d/c.txt /d/e.txt"]!.n).toBeLessThanOrEqual(5);
+      expect(after["mv /d/c.txt /d/e.txt"]!.n).toBeLessThanOrEqual(4);
+      // The redirect's bytes append in one statement each (empty, then y).
+      expect(after["echo y >> /d/e.txt; cat /d/e.txt"]!.stdout).toBe("aaay\n");
+      expect(after["echo y >> /d/e.txt; cat /d/e.txt"]!.n).toBeLessThanOrEqual(
+        4
+      );
       expect(before["cp -r /d/sub /e"]!.n).toBeGreaterThan(15);
       expect(after["cp -r /d/sub /e"]!.n).toBeLessThanOrEqual(8);
+    });
+  });
+
+  describe("realpath", () => {
+    it("answers from the cache as an uncached handle does", async () => {
+      await (await handle()).fs.symlink("/d/link", "/d/link2");
+      const paths = [
+        "/",
+        "/d",
+        "/d/a.txt",
+        "/d/link",
+        "/d/link2",
+        "/d/sub",
+        "/d/none",
+      ];
+      const answer = (fs: PgFileSystem) =>
+        Promise.all(paths.map((p) => fs.realpath(p).then((r) => r, String)));
+      const plain = await answer((await handle()).fs);
+      const { fs, counter } = await handle({ statCacheMs: 1000 });
+      await fs.readdir("/d");
+      await fs.readdir("/");
+      counter.n = 0;
+      expect(await answer(fs)).toEqual(plain);
+      expect(plain[2]).toBe("/d/a.txt");
+      expect(plain[4]).toBe("/d/a.txt");
+      expect(plain[6]).toContain("ENOENT");
+      // Only the two symlinks need a statement each.
+      expect(counter.n).toBe(2);
     });
   });
 

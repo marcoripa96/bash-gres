@@ -139,6 +139,27 @@ describe.each(TEST_ADAPTERS)("blob text or binary [%s]", (_name, factory) => {
     expect(await fs.readFile("/c.txt")).toBe("start more");
   });
 
+  it("appended bytes join the stored bytes, split characters included", async () => {
+    // "é" is c3 a9: each half alone is invalid UTF-8, the two together text.
+    await fs.writeFile("/s.txt", "caf");
+    await fs.appendFile("/s.txt", new Uint8Array([0xc3]));
+    await fs.appendFile("/s.txt", new Uint8Array([0xa9]));
+    await fs.writeFile("/b.bin", new Uint8Array([0, 1]));
+    await fs.appendFile("/b.bin", enc.encode("ok"));
+    await fs.appendFile("/new.txt", new Uint8Array());
+    await fs.appendFile("/new.txt", enc.encode("x"), "binary");
+    expect(await stored()).toEqual({
+      "s.txt": true,
+      "b.bin": false,
+      "new.txt": true,
+    });
+    expect(await fs.readFile("/s.txt")).toBe("café");
+    expect(await fs.readFileBuffer("/b.bin")).toEqual(
+      new Uint8Array([0, 1, 111, 107])
+    );
+    expect(await fs.readFile("/new.txt")).toBe("x");
+  });
+
   describe("convertTextBlobs", () => {
     /** Store a text file's blob as binary, as earlier releases did for bytes. */
     async function asLegacyBinary(): Promise<void> {

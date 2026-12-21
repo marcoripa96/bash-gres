@@ -1697,21 +1697,37 @@ export class PgFileSystem extends FsFusedWritesBase {
       return "/dev/null";
     }
     const internal = this.guardRead(path);
-    return this.withReadOnlyWorkspace(async (tx) => {
-      const resolved = await this.internalRealpath(tx, internal);
-      return this.toUserPath(resolved);
-    });
+    // The first lookup goes through lookupEntry: cached, and coalesced with
+    // the stat cp/mv send for the same path. Only a symlink reads further.
+    const first = this.isHiddenFromReads(internal)
+      ? null
+      : await this.lookupEntry(internal);
+    if (!first) {
+      throw new FsError(
+        "ENOENT",
+        "no such file or directory, realpath",
+        internal
+      );
+    }
+    if (first.node_type !== "symlink" || !first.symlink_target) {
+      return this.toUserPath(ltreeToPath(first.path));
+    }
+    const resolved = await this.withReadOnlyWorkspace((tx) =>
+      this.internalRealpath(tx, internal, first)
+    );
+    return this.toUserPath(resolved);
   }
 
   /**
-   * `path` is looked up alone (`resolveEntry`, cheap to plan: realpath runs
-   * on every cwd); when it is a symlink, the links from its target are read
-   * in one statement (`fetchSymlinkChain`), so any number of links costs two
-   * round trips. A hop that statement did not reach is looked up on its own.
+   * Where `path` leads, given its entry `first`: when that is a symlink, the
+   * links from its target are read in one statement (`fetchSymlinkChain`),
+   * so any number of links costs one round trip. A hop that statement did
+   * not reach is looked up on its own.
    */
   private async internalRealpath(
     tx: SqlClient,
     path: string,
+    first: DirChildRow,
     maxDepth: number = this.maxSymlinkDepth
   ): Promise<string> {
     let hops: ChainHops | null = null;
@@ -1719,11 +1735,11 @@ export class PgFileSystem extends FsFusedWritesBase {
     const visible = async (
       at: string,
       hopsLeft: number
-    ): Promise<EntryRow | null> => {
+    ): Promise<DirChildRow | null> => {
       if (this.isHiddenFromReads(at)) {
         return null;
       }
-      if (at !== path && hops === null) {
+      if (hops === null) {
         ({ hops } = await fetchSymlinkChain(tx, {
           workspaceId: this.workspaceId,
           versionId: await this.versionIdParam(tx),
@@ -1736,7 +1752,7 @@ export class PgFileSystem extends FsFusedWritesBase {
         }));
       }
       const lt = pathToLtree(at, this.workspaceId);
-      if (!hops?.has(lt)) {
+      if (!hops.has(lt)) {
         return this.resolveEntry(tx, at);
       }
       const row = hops.get(lt) ?? null;
@@ -1744,8 +1760,8 @@ export class PgFileSystem extends FsFusedWritesBase {
     };
     let at = path;
     let depth = maxDepth;
+    let node: DirChildRow | null = first;
     for (;;) {
-      const node = await visible(at, depth);
       if (!node) {
         throw new FsError("ENOENT", "no such file or directory, realpath", at);
       }
@@ -1761,6 +1777,7 @@ export class PgFileSystem extends FsFusedWritesBase {
       }
       at = this.resolveLinkTargetPath(at, node.symlink_target);
       depth--;
+      node = await visible(at, depth);
     }
   }
 

@@ -15,6 +15,7 @@ import {
 import { TOMBSTONE } from "../internals/constants.js";
 import {
   bytesKey,
+  bytesText,
   isTextString,
   prepareBlob,
   sha256,
@@ -1894,12 +1895,16 @@ export class FsFusedWritesBase extends FsWriteOpsBase {
    */
   protected async tryFusedAppend(
     path: string,
-    content: string | Uint8Array
+    data: string | Uint8Array
   ): Promise<boolean> {
     const quota = this.maxWorkspaceBytes;
-    // A NUL makes the result binary: the transactional path stores it.
+    // Bytes that are text append as that text (shell redirects write
+    // bytes): text plus valid UTF-8 is the same bytes as their concatenation.
+    // A NUL or invalid UTF-8 makes the result binary: the transactional
+    // path stores it.
+    const content = typeof data === "string" ? data : bytesText(data);
     if (
-      typeof content !== "string" ||
+      content === null ||
       !isTextString(content) ||
       path === "/" ||
       this.chunking

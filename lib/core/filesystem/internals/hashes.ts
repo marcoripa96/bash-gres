@@ -22,6 +22,18 @@ export function isTextString(content: string): boolean {
   return !content.includes("\0");
 }
 
+/** `bytes` as the text `prepareBlob` stores them as, null when binary. */
+export function bytesText(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) {
+    return null;
+  }
+  try {
+    return UTF8.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Content as a blob row. Text or binary follows from the bytes, never from
  * the type given, as GNU grep tells a text file: valid UTF-8 without a NUL
@@ -33,14 +45,10 @@ export function prepareBlob(content: string | Uint8Array): PreparedBlob {
   const bytes =
     typeof content === "string" ? new TextEncoder().encode(content) : content;
   let text: string | null = null;
-  if (typeof content === "string") {
-    text = isTextString(content) ? content : null;
-  } else if (!bytes.includes(0)) {
-    try {
-      text = UTF8.decode(bytes);
-    } catch {
-      text = null;
-    }
+  if (typeof content !== "string") {
+    text = bytesText(bytes);
+  } else if (isTextString(content)) {
+    text = content;
   }
   return {
     hash: sha256(bytes),
