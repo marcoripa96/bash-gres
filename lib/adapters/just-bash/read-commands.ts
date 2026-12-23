@@ -102,7 +102,12 @@ export function createReadCommands(
     async execute(args, ctx) {
       const release = await prefetch(options.fs ?? ctx.fs, args, ctx);
       try {
-        return await runBuiltin(name, args, ctx);
+        // just-bash hands a command the built-in it replaces: no nested
+        // shell, no copy of the output. Absent when `execute` is called
+        // from a command under a name that is no built-in's.
+        return await (ctx.origCommand
+          ? ctx.origCommand(args)
+          : runBuiltin(name, args, ctx));
       } finally {
         release();
       }

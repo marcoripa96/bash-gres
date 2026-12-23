@@ -2,6 +2,8 @@
  * just-bash's built-in commands, run from a command that replaces one
  * (grep's fallback, the read commands), with their stdout kept byte-exact.
  */
+import { Buffer } from "node:buffer";
+
 import type { CommandContext, ExecResult, IFileSystem } from "just-bash";
 
 import { writtenBytes } from "../../core/filesystem/internals/written-content.js";
@@ -12,13 +14,15 @@ const CAPTURE_PATH = "/dev/.bash-gres-builtin-stdout";
 /** A command name safe to put in the nested script as is. */
 const COMMAND_NAME = /^[\w.+-]+$/u;
 
-/** `bytes` as a latin1 string, one char per byte (just-bash's byte view). */
+/**
+ * `bytes` as a latin1 string, one char per byte (just-bash's byte view).
+ * Buffer's native conversion: a `String.fromCodePoint(...chunk)` loop
+ * blocks the process about 20 ms per MB while a script runs.
+ */
 function latin1(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 8192) {
-    out += String.fromCodePoint(...bytes.subarray(i, i + 8192));
-  }
-  return out;
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
+    "latin1"
+  );
 }
 
 /** What a redirect writes, as latin1 bytes. */
@@ -89,7 +93,9 @@ function capturingFs(fs: IFileSystem): {
  * binary file's output (`cat x.bin | od`) would come back re-encoded. So the
  * nested script redirects the command to CAPTURE_PATH, a file only the
  * nested shell sees (`capturingFs`), which a redirect writes as exact
- * bytes; `args` go to the script's first command, `name`.
+ * bytes; `args` go to the script's first command, `name`. The nested
+ * shell gets the session's execution limits and abort signal, so it stops
+ * where the built-in would.
  */
 export async function runBuiltin(
   name: string,
@@ -107,6 +113,7 @@ export async function runBuiltin(
     fs: capture.fs,
     cwd: ctx.cwd,
     env: Object.fromEntries(ctx.env),
+    executionLimits: ctx.limits,
   });
   // just-bash 3 carries stdin as a ByteString, a latin1 byte view: String()
   // reveals it unchanged (and is the string itself on 2.x, which ignores
@@ -116,6 +123,7 @@ export async function runBuiltin(
     stdin: String(ctx.stdin),
     stdinKind: "bytes",
     cwd: ctx.cwd,
+    ...(ctx.signal && { signal: ctx.signal }),
   });
   return {
     stdout: capture.stdout(),

@@ -5,6 +5,23 @@ version and the target, oldest first.
 
 ---
 
+# 5.0.0 → 5.0.1
+
+No API or schema change, nothing to edit.
+
+- Fix: `createReadCommands` (and `createGrepCommand`'s fallback to the
+  built-in grep) converted captured output one byte at a time, which blocked
+  the process: `cat` of a 32 MB file for about 0.9 s. The read
+  commands now run the built-in just-bash hands them, with no nested shell
+  and no copy, and cost what the built-in costs. A host that left
+  `createReadCommands` out because of this can add it back.
+- Fix: both ignored the session's `executionLimits`: a `cat` past
+  `maxOutputSize` did all its work before being refused. They now stop where
+  the built-in stops. Reading a very large file still takes time in just-bash
+  itself; set `maxOutputSize` to bound it.
+
+---
+
 # 4.2 → 5.0
 
 Breaking: a UTF-8 database is required, bytes that are text are now stored
