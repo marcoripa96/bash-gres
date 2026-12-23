@@ -256,6 +256,86 @@ describe.each(TEST_ADAPTERS)("workspace usage [%s]", (_name, factory) => {
     await expect(limited.exists(`/recovered.txt`)).resolves.toBe(true);
   });
 
+  // Limits reach the statements as int / bigint parameters. 5.0 sent them
+  // as given, so every write of an unlimited handle failed (22P02, 22003).
+  it.each([
+    ["Infinity", Infinity],
+    ["MAX_SAFE_INTEGER", Number.MAX_SAFE_INTEGER],
+    ["2^31", 2 ** 31],
+  ])("takes %s for every limit", async (_label, max) => {
+    await fs.mkdir("/d/sub", { recursive: true });
+    await fs.writeFile("/d/a", "a");
+    await fs.writeFile("/d/sub/b", "b");
+    await fs.symlink("/d/sub/b", "/d/link1");
+    await fs.symlink("/d/link1", "/d/link");
+    const limits = {
+      maxFiles: max,
+      maxFileSize: max,
+      maxWorkspaceBytes: max,
+    };
+    let n = 0;
+    // With and without the quota: it picks other statements.
+    for (const quota of [true, false]) {
+      const { maxWorkspaceBytes, ...unmetered } = limits;
+      const statements: string[] = [];
+      const open = () =>
+        new PgFileSystem({
+          trace: (e) => {
+            if (e.type === "query") {
+              statements.push(e.sql);
+            }
+          },
+          db: client,
+          workspaceId: "usage-workspace",
+          ...unmetered,
+          ...(quota && { maxWorkspaceBytes }),
+          maxReadSize: max,
+          maxDepth: max,
+          maxSymlinkDepth: max,
+          maxCpNodes: max,
+          statCacheMs: 100,
+        });
+      const warm = open();
+      await warm.writeFile("/d/warm", "w");
+      const freshPath = () => `/d/n${n++}`;
+      const writes: ((f: PgFileSystem) => Promise<unknown>)[] = [
+        (f) => f.writeFile(freshPath(), "x"),
+        (f) => f.appendFile("/d/a", "x"),
+        (f) => f.appendFile(freshPath(), "x"),
+        (f) => f.cp("/d/a", freshPath()),
+        (f) => f.cp("/d/sub", freshPath(), { recursive: true }),
+        (f) => f.mkdir(`${freshPath()}/a/b`, { recursive: true }),
+        (f) => f.symlink("/d/a", freshPath()),
+        (f) => f.link("/d/a", freshPath()),
+        (f) => f.writeFiles([{ path: freshPath(), content: "x" }]),
+        (f) => f.writeFileWithBase(freshPath(), "x", { base: null }),
+        async (f) => {
+          const label = `b${n++}`;
+          const branch = await f.fork(label);
+          await branch.writeFile(freshPath(), "x");
+          await f.merge(label);
+        },
+        (f) => f.transaction((tx) => tx.writeFile(freshPath(), "x")),
+      ];
+      for (const operation of writes) {
+        // A new handle counts in its statement, a warm one from its cache.
+        await operation(open());
+        await operation(warm);
+      }
+      // Counting reads every entry of the workspace: skipped without a limit.
+      expect(statements.length).toBeGreaterThan(0);
+      expect(statements.filter((s) => /COUNT\(\*\)::int/u.test(s))).toEqual([]);
+      const cold = open();
+      expect(await cold.readFile("/d/sub/b")).toBe("b");
+      expect(await cold.readFile("/d/link")).toBe("b");
+      expect(await cold.readFiles(["/d/sub/b", "/d/link"])).toEqual(["b", "b"]);
+      (await cold.prefetchFiles(["/d/a", "/d/sub/b"]))();
+      expect((await cold.getUsage()).limits).toEqual(
+        quota ? limits : unmetered
+      );
+    }
+  });
+
   it("recovers from cache drift after delete bursts", async () => {
     // The cached node count never decrements, so after a large delete burst
     // it overestimates the actual count. This test exercises that drift:

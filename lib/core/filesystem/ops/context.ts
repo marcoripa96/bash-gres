@@ -5,6 +5,7 @@ import type {
   RenameVersionResult,
   SqlClient,
   SqlParam,
+  WorkspaceUsage,
 } from "../../types.js";
 import type { VersionOpOptions } from "../base/fused-writes.js";
 import type { InternalEntryShape } from "../internals/entry-shapes.js";
@@ -46,8 +47,8 @@ export interface FilesystemOpsContext<TFs> {
   readonly workspaceId: string;
   readonly versionLabel: string;
   readonly maxFiles: number;
-  readonly maxFileSize: number;
-  readonly maxWorkspaceBytes: number | undefined;
+  /** The limits as configured (`maxFiles` above is what statements take). */
+  readonly limits: WorkspaceUsage["limits"];
   readonly historyRetention: "retain" | "discard";
   readonly maxReadSize: number | undefined;
   /**
@@ -162,6 +163,7 @@ export interface FilesystemOpsContext<TFs> {
   /**
    * `globalVisibleCount` as a scalar subquery on the version `versionSql`
    * names; appends its parameters to `params` (`$1` is the workspace).
+   * `0` without a node limit: nothing to compare a count with.
    */
   visibleCountSql: (versionSql: string, params: SqlParam[]) => string;
   fetchVisibleEntryMap: (

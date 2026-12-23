@@ -184,11 +184,8 @@ export class PgFileSystem extends FsFusedWritesBase {
       get maxFiles() {
         return self.maxFiles;
       },
-      get maxFileSize() {
-        return self.maxFileSize;
-      },
-      get maxWorkspaceBytes() {
-        return self.maxWorkspaceBytes;
+      get limits() {
+        return self.limits;
       },
       get historyRetention() {
         return self.historyRetention;
@@ -265,7 +262,7 @@ export class PgFileSystem extends FsFusedWritesBase {
       globalVisibleCount: (tx, versionId) =>
         self.globalVisibleCount(tx, versionId),
       visibleCountSql: (versionSql, params) =>
-        self.visibleCountSql(versionSql, params),
+        self.nodesUnlimited ? "0" : self.visibleCountSql(versionSql, params),
       fetchVisibleEntryMap: (tx, versionId, scopeLtree) =>
         self.fetchVisibleEntryMap(tx, versionId, scopeLtree),
       writeEntryShape: (tx, versionId, posixPath, shape) =>

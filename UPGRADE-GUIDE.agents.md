@@ -5,6 +5,31 @@ version and the target, oldest first.
 
 ---
 
+# 5.0.1 → 5.0.2
+
+No API or schema change.
+
+- Fix: since 5.0, a handle with `maxFiles: Infinity`, or any value over
+  2147483647, failed most writes with "invalid input syntax for type
+  integer" or "out of range for type integer". `Infinity` works again for
+  every limit: `maxFiles`, `maxFileSize`, `maxWorkspaceBytes`,
+  `maxReadSize`, `maxCpNodes`, `maxSymlinkDepth`. Remove a finite stand-in
+  added to work around it. `getUsage().limits` reports the values as
+  configured.
+- With `maxFiles: Infinity`, writes no longer count the workspace's files.
+  With a finite `maxFiles`, the first write of each new handle counts them:
+  about 7 ms at 10,000 files, 90 ms at 50,000 (1.7 ms without the limit). A
+  host that opens a handle per request and needs no node limit should pass
+  `Infinity`.
+- `maxWorkspaceBytes` costs more with size too: every write adds up the
+  workspace's stored bytes, and writes in a workspace wait for each other.
+  Set it only where a byte quota is needed.
+- The package no longer ships files left from old builds (`core/cache.js`,
+  `core/bash/`, `just-bash/`, ...). None was reachable through the
+  package's exports.
+
+---
+
 # 5.0.0 → 5.0.1
 
 No API or schema change, nothing to edit.

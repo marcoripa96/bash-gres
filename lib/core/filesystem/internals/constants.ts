@@ -6,6 +6,9 @@ export const DEFAULT_STATEMENT_TIMEOUT_MS = 5000;
 export const DEFAULT_MAX_SYMLINK_DEPTH = 16;
 export const DEFAULT_MAX_CP_NODES = 10_000;
 
+/** The largest limit a statement can take as an `int` parameter. */
+export const MAX_INT4 = 2 ** 31 - 1;
+
 export const DEFAULT_VERSION = "main";
 export const TOMBSTONE = "tombstone";
 export const DIFF_DEFAULT_BATCH_SIZE = 500;

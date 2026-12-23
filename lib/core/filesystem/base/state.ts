@@ -27,6 +27,7 @@ import type {
   SqlParam,
   TxPlan,
   TxSettings,
+  WorkspaceUsage,
 } from "../../types.js";
 import { FsError, SqlError } from "../../types.js";
 import { wrapSqlClient } from "../../wrap-sql-client.js";
@@ -39,6 +40,7 @@ import {
   DEFAULT_MAX_SYMLINK_DEPTH,
   DEFAULT_STATEMENT_TIMEOUT_MS,
   DEFAULT_VERSION,
+  MAX_INT4,
   FROZEN_VERSION_DETAIL,
 } from "../internals/constants.js";
 import {
@@ -75,6 +77,8 @@ export class FsStateBase {
    */
   protected versionLabel: string;
   readonly permissions: { read: boolean; write: boolean };
+  /** The limits as configured, for `getUsage()`. */
+  protected limits: WorkspaceUsage["limits"];
   protected maxFileSize: number;
   protected maxReadSize: number | undefined;
   protected maxFiles: number;
@@ -111,7 +115,8 @@ export class FsStateBase {
    * write while there's still comfortable headroom under `maxFiles`. May
    * drift upward when entries are removed (we never decrement); the drift
    * is self-correcting because as the cache approaches `maxFiles` we fall
-   * back to the real `COUNT` and reset.
+   * back to the real `COUNT` and reset. `null`: not counted yet. Without a
+   * node limit it starts at 0 (`uncountedNodes`), so nothing ever counts.
    */
   protected cachedNodeCount: number | null = null;
   /**
@@ -186,13 +191,37 @@ export class FsStateBase {
     if (this.versionLabel.length === 0) {
       throw new Error("version must be a non-empty string");
     }
-    this.maxFileSize = options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE;
-    this.maxReadSize = options.maxReadSize;
-    this.maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
-    this.maxWorkspaceBytes = options.maxWorkspaceBytes;
+    this.limits = {
+      maxFiles: options.maxFiles ?? DEFAULT_MAX_FILES,
+      maxFileSize: options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE,
+      ...(options.maxWorkspaceBytes !== undefined && {
+        maxWorkspaceBytes: options.maxWorkspaceBytes,
+      }),
+    };
+    // Statements take these as `int` (node counts) and `bigint` (bytes)
+    // parameters, which hold no `Infinity`: a limit past the type's range
+    // becomes its maximum, an unlimited optional one is left out.
+    this.maxFileSize = Math.min(
+      this.limits.maxFileSize,
+      Number.MAX_SAFE_INTEGER
+    );
+    this.maxReadSize =
+      options.maxReadSize === Infinity ? undefined : options.maxReadSize;
+    this.maxFiles = Math.min(this.limits.maxFiles, MAX_INT4);
+    this.cachedNodeCount = this.uncountedNodes();
+    this.maxWorkspaceBytes =
+      options.maxWorkspaceBytes === Infinity
+        ? undefined
+        : options.maxWorkspaceBytes;
     this.maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
-    this.maxSymlinkDepth = options.maxSymlinkDepth ?? DEFAULT_MAX_SYMLINK_DEPTH;
-    this.maxCpNodes = options.maxCpNodes ?? DEFAULT_MAX_CP_NODES;
+    this.maxSymlinkDepth = Math.min(
+      options.maxSymlinkDepth ?? DEFAULT_MAX_SYMLINK_DEPTH,
+      MAX_INT4
+    );
+    this.maxCpNodes = Math.min(
+      options.maxCpNodes ?? DEFAULT_MAX_CP_NODES,
+      MAX_INT4
+    );
     this.statementTimeoutMs =
       options.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS;
     this.commandDirs = options.commandDirs ?? true;
@@ -227,6 +256,16 @@ export class FsStateBase {
       versionRoot: this.versionRootPath,
       historyRetention: this.historyRetention,
     };
+  }
+
+  /** No node limit: writes skip counting the workspace's nodes. */
+  protected get nodesUnlimited(): boolean {
+    return this.maxFiles >= MAX_INT4;
+  }
+
+  /** `cachedNodeCount` before any count: nothing to count without a limit. */
+  protected uncountedNodes(): number | null {
+    return this.nodesUnlimited ? 0 : null;
   }
 
   /**

@@ -161,7 +161,7 @@ export class FsVersionBase extends FsStateBase {
         continue;
       }
       fs.forgetCachedVersion();
-      fs.cachedNodeCount = null;
+      fs.cachedNodeCount = fs.uncountedNodes();
     }
     return missingVersionError(this.versionLabel, this.workspaceId);
   }

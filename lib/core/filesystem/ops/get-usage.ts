@@ -152,13 +152,7 @@ export const getUsage = op(
               },
             }
           : {}),
-        limits: {
-          maxFiles: ctx.maxFiles,
-          maxFileSize: ctx.maxFileSize,
-          ...(ctx.maxWorkspaceBytes === undefined
-            ? {}
-            : { maxWorkspaceBytes: ctx.maxWorkspaceBytes }),
-        },
+        limits: { ...ctx.limits },
       };
     });
   }

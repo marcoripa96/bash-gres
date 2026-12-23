@@ -47,7 +47,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "rm -rf dist && tsc",
     "test": "bun scripts/test.ts",
     "test:quick": "TEST_ADAPTERS=postgres bun scripts/test.ts",
     "test:db": "docker compose up -d --wait postgres-fast",
@@ -57,7 +57,7 @@
     "bench:writefile": "bun bench/writefile-profile.ts",
     "bench:agent": "bun bench/agent-session.ts",
     "bench:read-api": "bun bench/read-api-sweep.ts",
-    "prepublishOnly": "tsc",
+    "prepublishOnly": "bun run build",
     "check": "ultracite check",
     "fix": "ultracite fix"
   },

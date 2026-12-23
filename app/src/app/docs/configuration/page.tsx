@@ -123,7 +123,12 @@ export default function ConfigurationPage() {
                 <td className="py-2 pr-4 font-mono">maxFiles</td>
                 <td className="py-2 pr-4 font-mono">number</td>
                 <td className="py-2 pr-4 font-mono">10,000</td>
-                <td className="py-2">Maximum files per workspace</td>
+                <td className="py-2">
+                  Maximum files per workspace (
+                  <code className="font-mono">Infinity</code> for no limit,
+                  which also saves counting the files on a new handle&apos;s
+                  first write)
+                </td>
               </tr>
               <tr className="border-border/30 border-b">
                 <td className="py-2 pr-4 font-mono">maxDepth</td>

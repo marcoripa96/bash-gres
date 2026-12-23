@@ -862,7 +862,7 @@ export interface PgFileSystemOptions {
   maxFileSize?: number;
   /** If set, `readFile` rejects files larger than this many bytes. Default: unlimited. */
   maxReadSize?: number;
-  /** Maximum number of entries (files + directories) per workspace. Default: 10000. */
+  /** Maximum number of entries (files + directories) per workspace, `Infinity` for no limit. Default: 10000. */
   maxFiles?: number;
   /** Maximum deduplicated blob bytes per workspace. Default: unlimited. */
   maxWorkspaceBytes?: number;

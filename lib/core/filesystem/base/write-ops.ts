@@ -1394,7 +1394,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
             `cp: too many nodes (exceeds limit of ${this.maxCpNodes})`
           );
         }
-        if (copied.files > 0) {
+        if (copied.files > 0 && !this.nodesUnlimited) {
           const currentCount = await this.globalVisibleCount(tx, versionId);
           if (currentCount + copied.files > this.maxFiles) {
             throw nodeLimitError(this.maxFiles);
@@ -1418,7 +1418,7 @@ export class FsWriteOpsBase extends FsVisibilityBase {
               `cp: too many nodes (exceeds limit of ${this.maxCpNodes})`
             );
           }
-          if (copied.files > 0) {
+          if (copied.files > 0 && !this.nodesUnlimited) {
             const currentCount = await this.globalVisibleCount(tx, versionId);
             if (currentCount + copied.files > this.maxFiles) {
               throw nodeLimitError(this.maxFiles);
